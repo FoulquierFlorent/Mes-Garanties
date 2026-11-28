@@ -1,0 +1,478 @@
+name: iOS Release (Signed IPA & Optional TestFlight)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_testflight:
+        description: "Envoyer le fichier .ipa vers TestFlight (désactivé par défaut)"
+        required: true
+        default: false
+        type: boolean
+      build_number:
+        description: "Numéro de build iOS optionnel (CFBundleVersion, ex. 2 ; vide = valeur du projet)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-sign-ios:
+    name: Compilation iOS signée (App Store / TestFlight)
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+
+    steps:
+      - name: Vérification de la branche main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Ce workflow sensible ne peut être déclenché manuellement que depuis la branche main (branche actuelle : ${GITHUB_REF})."
+            exit 1
+          fi
+          echo "Branche autorisée confirmée : ${GITHUB_REF}"
+
+      - name: Vérification de la présence des secrets requis
+        shell: bash
+        env:
+          HAS_CERT: ${{ secrets.IOS_CERTIFICATE_BASE64 != '' }}
+          HAS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD != '' }}
+          HAS_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
+          HAS_ASC_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID != '' }}
+          HAS_ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID != '' }}
+          HAS_ASC_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY != '' }}
+          UPLOAD_TF: ${{ inputs.upload_to_testflight }}
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for pair in \
+            "IOS_CERTIFICATE_BASE64:$HAS_CERT" \
+            "IOS_CERTIFICATE_PASSWORD:$HAS_CERT_PASS" \
+            "IOS_PROVISIONING_PROFILE_BASE64:$HAS_PROFILE"; do
+            name="${pair%%:*}"
+            present="${pair#*:}"
+            if [ "$present" != "true" ]; then
+              echo "::error::Secret GitHub manquant : $name"
+              missing=1
+            fi
+          done
+          if [ "$UPLOAD_TF" = "true" ]; then
+            for pair in \
+              "APP_STORE_CONNECT_ISSUER_ID:$HAS_ASC_ISSUER" \
+              "APP_STORE_CONNECT_KEY_ID:$HAS_ASC_KEY_ID" \
+              "APP_STORE_CONNECT_PRIVATE_KEY:$HAS_ASC_KEY"; do
+              name="${pair%%:*}"
+              present="${pair#*:}"
+              if [ "$present" != "true" ]; then
+                echo "::error::Secret GitHub manquant pour TestFlight : $name"
+                missing=1
+              fi
+            done
+          fi
+          if [ -n "$BUILD_NUMBER_INPUT" ] && ! [[ "$BUILD_NUMBER_INPUT" =~ ^[0-9]+$ ]]; then
+            echo "::error::Le numéro de build (build_number) doit être un entier positif."
+            exit 1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Tous les secrets requis sont présents."
+
+      - name: Récupération du code source
+        uses: actions/checkout@v4
+
+      - name: Sélection obligatoire de la dernière version stable de Xcode 26 ou supérieur
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::Environnement macOS et installations Xcode"
+          sw_vers
+          uname -m
+          ls -ld /Applications/Xcode*.app
+          echo "::endgroup::"
+          BEST_XCODE=$(python3 - <<'PY'
+          import glob
+          import os
+          import re
+          import subprocess
+          import sys
+
+          candidates = []
+          for path in glob.glob('/Applications/Xcode*.app'):
+              path = os.path.realpath(path)
+              if re.search(r'beta|preview|rc', os.path.basename(path), re.I):
+                  continue
+              env = dict(os.environ, DEVELOPER_DIR=path + '/Contents/Developer')
+              result = subprocess.run(['xcodebuild', '-version'], env=env,
+                                      capture_output=True, text=True)
+              print(f'{path}: {result.stdout.strip() or result.stderr.strip()}', file=sys.stderr)
+              match = re.search(r'^Xcode (\d+(?:\.\d+)*)\s*$', result.stdout, re.M)
+              if result.returncode == 0 and match:
+                  version = tuple(int(part) for part in match.group(1).split('.'))
+                  if version[0] >= 26:
+                      candidates.append((version, path))
+          if not candidates:
+              sys.exit('Aucune version stable de Xcode >= 26 disponible sur ce runner.')
+          print(max(candidates)[1])
+          PY
+          )
+          export DEVELOPER_DIR="$BEST_XCODE/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          echo "Sélection de : $DEVELOPER_DIR"
+          sudo env DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -runFirstLaunch
+          echo "::group::SDK et outils actifs"
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun --find ibtool
+          xcrun --sdk iphoneos --show-sdk-path
+          SDK_VERSION=$(xcrun --sdk iphoneos --show-sdk-version)
+          if [ "${SDK_VERSION%%.*}" -lt 26 ]; then
+            echo "::error::SDK iPhoneOS $SDK_VERSION incompatible : iOS 26 ou supérieur requis."
+            exit 1
+          fi
+          xcrun simctl list runtimes
+          echo "::endgroup::"
+
+      - name: Installation de Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Installation des dépendances JavaScript
+        run: bun install --frozen-lockfile
+
+      - name: Exécution des tests automatisés
+        run: bunx vitest run
+
+      - name: Synchronisation Capacitor iOS et CocoaPods
+        run: |
+          bunx cap sync ios
+          cd ios/App
+          pod install --repo-update
+
+      - name: Vérification effective de la plateforme iOS et d'Interface Builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECK_DIR=$(mktemp -d "$RUNNER_TEMP/ios-platform-check.XXXXXX")
+          trap 'rm -rf "$CHECK_DIR"' EXIT
+          check_storyboard() {
+            xcrun --sdk iphoneos ibtool \
+              --compile "$CHECK_DIR/LaunchScreen.storyboardc" \
+              ios/App/App/Base.lproj/LaunchScreen.storyboard \
+              --target-device iphone --target-device ipad \
+              --errors --warnings --notices
+          }
+          if ! check_storyboard > "$CHECK_DIR/ibtool.log" 2>&1; then
+            cat "$CHECK_DIR/ibtool.log"
+            if ! grep -Ei 'Platform Not Installed|runtime.*(not found|not installed|unavailable)|No available simulator runtimes|Failed to find.*runtime' "$CHECK_DIR/ibtool.log"; then
+              echo "::error::Échec Interface Builder non lié à une plateforme manquante."
+              exit 1
+            fi
+            echo "::notice::Installation des composants iOS manquants pour le Xcode sélectionné."
+            xcodebuild -downloadPlatform iOS
+            sudo env DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -runFirstLaunch
+            xcrun simctl list runtimes
+            check_storyboard
+          else
+            cat "$CHECK_DIR/ibtool.log"
+          fi
+
+      - name: Configuration du trousseau temporaire, du certificat et du profil de distribution
+        shell: bash
+        env:
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          SIGN_DIR="$RUNNER_TEMP/ios-signing"
+          mkdir -p "$SIGN_DIR"
+          chmod 700 "$SIGN_DIR"
+
+          KEYCHAIN_PATH="$SIGN_DIR/mesgaranties-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          P12_PATH="$SIGN_DIR/distribution.p12"
+          PROFILE_PATH="$SIGN_DIR/distribution.mobileprovision"
+          PROFILE_PLIST="$SIGN_DIR/profile.plist"
+
+          echo "IOS_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          printf '%s' "$IOS_CERTIFICATE_BASE64" | tr -d '\r\n ' | base64 --decode > "$P12_PATH"
+          printf '%s' "$IOS_PROVISIONING_PROFILE_BASE64" | tr -d '\r\n ' | base64 --decode > "$PROFILE_PATH"
+          chmod 600 "$P12_PATH" "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$P12_PATH" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$IOS_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security \
+            -A
+
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" \
+            "$KEYCHAIN_PATH" >/dev/null
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            cleaned=$(echo "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+            if [ -n "$cleaned" ] && [ "$cleaned" != "$KEYCHAIN_PATH" ]; then
+              EXISTING_KEYCHAINS+=("$cleaned")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+
+          python3 - "$KEYCHAIN_PATH" "$PROFILE_PLIST" "$GITHUB_ENV" "build/signing-check.log" <<'PY'
+          import datetime
+          import hashlib
+          import plistlib
+          import re
+          import subprocess
+          import sys
+
+          keychain_path, profile_plist_path, github_env_path, log_path = sys.argv[1:5]
+          expected_bundle_id = "com.mesgaranties.app"
+          log_lines = []
+
+          def log(msg):
+              print(msg)
+              log_lines.append(msg)
+
+          with open(profile_plist_path, "rb") as f:
+              profile = plistlib.load(f)
+
+          uuid = profile.get("UUID", "")
+          name = profile.get("Name", "")
+          team_ids = profile.get("TeamIdentifier") or []
+          team_id = team_ids[0] if team_ids else ""
+          expiration = profile.get("ExpirationDate")
+          entitlements = profile.get("Entitlements") or {}
+          app_id = entitlements.get("application-identifier", "")
+          get_task_allow = entitlements.get("get-task-allow", False)
+          provisions_all = profile.get("ProvisionsAllDevices", False)
+          provisioned_devices = profile.get("ProvisionedDevices") or []
+          dev_certs = profile.get("DeveloperCertificates") or []
+
+          log(f"Profil détecté : {name}")
+          log(f"UUID du profil : {uuid}")
+          log(f"Team ID : {team_id}")
+          log(f"Application Identifier : {app_id}")
+          log(f"Expiration du profil : {expiration}")
+          log(f"get-task-allow : {get_task_allow}")
+          log(f"ProvisionsAllDevices : {provisions_all}")
+          log(f"Nombre d'appareils listés (doit être 0 pour App Store) : {len(provisioned_devices)}")
+
+          errors = []
+          if not uuid or not name or not team_id:
+              errors.append("Métadonnées essentielles manquantes dans le profil (UUID, Name ou TeamIdentifier).")
+
+          now = datetime.datetime.now(datetime.timezone.utc)
+          if isinstance(expiration, datetime.datetime):
+              exp_utc = expiration if expiration.tzinfo else expiration.replace(tzinfo=datetime.timezone.utc)
+              if exp_utc <= now:
+                  errors.append(f"Le profil de distribution est expiré ({exp_utc.isoformat()}).")
+          else:
+              errors.append("Date d'expiration du profil introuvable.")
+
+          expected_app_ids = {f"{team_id}.{expected_bundle_id}", f"{team_id}.*"}
+          if app_id not in expected_app_ids:
+              errors.append(f"Bundle ID incompatible : attendu {team_id}.{expected_bundle_id}, trouvé {app_id}.")
+
+          if get_task_allow:
+              errors.append("Le profil autorise get-task-allow (profil Development au lieu d'App Store Distribution).")
+          if provisions_all or len(provisioned_devices) > 0:
+              errors.append("Le profil semble être Ad Hoc ou Enterprise au lieu d'App Store Distribution.")
+
+          profile_cert_sha1s = {hashlib.sha1(cert_bytes).hexdigest().upper() for cert_bytes in dev_certs}
+          log(f"Nombre de certificats associés au profil : {len(profile_cert_sha1s)}")
+
+          identities_res = subprocess.run(
+              ["security", "find-identity", "-v", "-p", "codesigning", keychain_path],
+              capture_output=True, text=True, check=False
+          )
+          identities_out = identities_res.stdout.strip()
+          log("Identités valides dans le trousseau temporaire :")
+          for line in identities_out.splitlines():
+              log(f"  {line}")
+
+          matched_sha1 = None
+          matched_label = None
+          for line in identities_out.splitlines():
+              m = re.search(r'\b([0-9A-F]{40})\s+"([^"]+)"', line)
+              if not m:
+                  continue
+              sha1, label = m.group(1), m.group(2)
+              if sha1 in profile_cert_sha1s and ("Distribution" in label):
+                  matched_sha1 = sha1
+                  matched_label = label
+                  break
+
+          if not matched_sha1:
+              errors.append(
+                  "Aucune identité Apple Distribution valide du trousseau ne correspond au certificat du profil de distribution."
+              )
+          else:
+              log(f"Correspondance certificat/profil confirmée : {matched_label} ({matched_sha1})")
+
+          with open(log_path, "w", encoding="utf-8") as lf:
+              lf.write("\n".join(log_lines) + "\n")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          with open(github_env_path, "a", encoding="utf-8") as ef:
+              ef.write(f"IOS_TEAM_ID={team_id}\n")
+              ef.write(f"IOS_PROFILE_UUID={uuid}\n")
+              ef.write(f"IOS_PROFILE_NAME={name}\n")
+              ef.write(f"IOS_SIGNING_IDENTITY_SHA1={matched_sha1}\n")
+          PY
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${IOS_PROFILE_UUID}.mobileprovision"
+          echo "Profil de distribution installé pour UUID : ${IOS_PROFILE_UUID}"
+
+      - name: Compilation de l'archive iOS signée (Release)
+        shell: bash
+        env:
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p build "$RUNNER_TEMP/ios-build"
+          EXTRA_ARGS=()
+          if [ -n "$BUILD_NUMBER_INPUT" ]; then
+            EXTRA_ARGS+=("CURRENT_PROJECT_VERSION=$BUILD_NUMBER_INPUT")
+            echo "Surcharge du numéro de build iOS : $BUILD_NUMBER_INPUT"
+          fi
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/ios-build/MesGaranties.xcarchive" \
+            -resultBundlePath "$PWD/build/MesGaranties.xcresult" \
+            archive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            CODE_SIGN_IDENTITY="$IOS_SIGNING_IDENTITY_SHA1" \
+            PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $IOS_KEYCHAIN_PATH" \
+            "${EXTRA_ARGS[@]}" 2>&1 | tee build/xcodebuild-archive.log
+
+      - name: Export du fichier .ipa compatible App Store Connect
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPORT_DIR="$RUNNER_TEMP/ios-export"
+          EXPORT_PLIST="$RUNNER_TEMP/ios-signing/ExportOptions.plist"
+          mkdir -p "$EXPORT_DIR"
+
+          python3 - "$EXPORT_PLIST" "$IOS_TEAM_ID" "$IOS_PROFILE_NAME" <<'PY'
+          import plistlib
+          import sys
+
+          plist_path, team_id, profile_name = sys.argv[1:4]
+          export_options = {
+              "method": "app-store-connect",
+              "signingStyle": "manual",
+              "teamID": team_id,
+              "signingCertificate": "Apple Distribution",
+              "provisioningProfiles": {
+                  "com.mesgaranties.app": profile_name,
+              },
+              "stripSwiftSymbols": True,
+              "uploadSymbols": True,
+              "manageAppVersionAndBuildNumber": False,
+          }
+          with open(plist_path, "wb") as f:
+              plistlib.dump(export_options, f)
+          PY
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$RUNNER_TEMP/ios-build/MesGaranties.xcarchive" \
+            -exportPath "$EXPORT_DIR" \
+            -exportOptionsPlist "$EXPORT_PLIST" 2>&1 | tee build/xcodebuild-export.log
+
+          IPA_PATH=$(find "$EXPORT_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)
+          if [ -z "$IPA_PATH" ] || [ ! -f "$IPA_PATH" ]; then
+            echo "::error::Aucun fichier .ipa généré lors de l'export."
+            exit 1
+          fi
+          echo "IOS_IPA_PATH=$IPA_PATH" >> "$GITHUB_ENV"
+          IPA_SIZE=$(du -h "$IPA_PATH" | awk '{print $1}')
+          echo "Fichier .ipa généré avec succès : $(basename "$IPA_PATH") (${IPA_SIZE})" | tee -a build/signing-check.log
+
+      - name: Envoi optionnel du fichier .ipa vers TestFlight
+        if: ${{ inputs.upload_to_testflight == true }}
+        shell: bash
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          KEYS_DIR="$RUNNER_TEMP/ios-signing/private_keys"
+          mkdir -p "$KEYS_DIR"
+          chmod 700 "$KEYS_DIR"
+          KEY_FILE="$KEYS_DIR/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+
+          if printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$KEY_FILE"
+          else
+            printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | tr -d '\r\n ' | base64 --decode > "$KEY_FILE"
+          fi
+          chmod 600 "$KEY_FILE"
+
+          API_PRIVATE_KEYS_DIR="$KEYS_DIR" xcrun altool \
+            --upload-app \
+            --type ios \
+            --file "$IOS_IPA_PATH" \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID" \
+            --verbose 2>&1 | tee build/testflight-upload.log
+
+      - name: Conservation des diagnostics (sans fichiers sensibles)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mes-garanties-ios-release-diagnostics-${{ github.run_number }}
+          path: |
+            build/signing-check.log
+            build/xcodebuild-archive.log
+            build/xcodebuild-export.log
+            build/testflight-upload.log
+            build/MesGaranties.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Nettoyage garanti du trousseau et des fichiers sensibles
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${IOS_KEYCHAIN_PATH:-}" ] && [ -f "$IOS_KEYCHAIN_PATH" ]; then
+            security delete-keychain "$IOS_KEYCHAIN_PATH" || true
+          fi
+          if [ -n "${IOS_PROFILE_UUID:-}" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${IOS_PROFILE_UUID}.mobileprovision"
+          fi
+          rm -rf "$RUNNER_TEMP/ios-signing" "$RUNNER_TEMP/ios-build" "$RUNNER_TEMP/ios-export"
+          echo "Nettoyage des fichiers sensibles et du trousseau temporaire terminé."
