@@ -15,6 +15,10 @@ const config: CapacitorConfig = {
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
+  ios: {
+    // CSS owns the safe areas; WKWebView must not apply a second native inset.
+    contentInset: "never",
+  },
   plugins: {
     SplashScreen: {
       backgroundColor: "#faf7f2",

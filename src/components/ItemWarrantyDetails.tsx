@@ -123,7 +123,7 @@ function InsuranceCoverageEditor({ item }: { item: Item }) {
           <div className="space-y-1"><Label htmlFor="insurance-end-date">Fin de couverture</Label><Input id="insurance-end-date" type="date" className="h-11 min-w-0" value={draft.end_date} onChange={(e) => setDraft({ ...draft, end_date: e.target.value })} /></div>
         </div>
         {errorMessage && <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
-        <div className="sticky bottom-0 space-y-2 border-t bg-card py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="safe-area-actions sticky bottom-0 space-y-2 border-t bg-card py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <Button className="h-auto min-h-11 w-full whitespace-normal" disabled={busy} onClick={save}>{busy ? "Enregistrement…" : "Enregistrer l’assurance"}</Button>
           <Button variant="outline" className="min-h-11 w-full" disabled={busy} onClick={cancel}>Annuler</Button>
         </div>
@@ -183,7 +183,7 @@ function WarrantyDetailsEditor({ item, warrantyKey }: { item: Item; warrantyKey:
         <div className="space-y-1"><Label htmlFor={`${warrantyKey}-detail-file`}>Contrat ou facture (photo ou PDF)</Label><Input id={`${warrantyKey}-detail-file`} type="file" accept="image/*,application/pdf" className="h-11 min-w-0" onChange={(e) => setContract(e.target.files?.[0] ?? null)} /></div>
         {contract && <p className="break-all text-xs text-muted-foreground">{contract.name}</p>}
         {errorMessage && <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
-        <div className="sticky bottom-0 space-y-2 border-t bg-card py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="safe-area-actions sticky bottom-0 space-y-2 border-t bg-card py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <Button className="h-auto min-h-11 w-full whitespace-normal" disabled={busy} onClick={save}>{busy ? "Enregistrement…" : "Enregistrer les informations"}</Button>
           <Button variant="outline" className="min-h-11 w-full" disabled={busy} onClick={cancel}>Annuler</Button>
         </div>

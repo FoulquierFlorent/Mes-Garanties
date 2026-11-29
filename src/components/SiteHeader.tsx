@@ -13,7 +13,7 @@ export function SiteHeader() {
   }, []);
 
   return (
-    <header className="sticky top-0 z-30 border-b bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur">
+    <header className="app-header sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:h-16 sm:px-5">
         <Link to="/" className="shrink-0 font-serif text-xl sm:text-2xl">
           Mes garanties<span className="text-accent">.</span>

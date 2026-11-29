@@ -20,7 +20,7 @@ import { isNativeApp } from "@/lib/platform";
 
 function NotFoundComponent() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="safe-area-screen flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-7xl text-foreground">404</h1>
         <p className="mt-2 text-sm text-muted-foreground">Cette page n'existe pas.</p>
@@ -42,7 +42,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
   }, [error]);
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="safe-area-screen flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-2xl text-foreground">Cette page n'a pas pu se charger</h1>
         <button
@@ -60,7 +60,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Mes garanties — vos garanties sous contrôle" },
       { name: "description", content: "Suivez la durée de garantie de vos objets et recevez une alerte avant expiration." },
       { property: "og:type", content: "website" },
@@ -96,7 +95,7 @@ function showFallback(){
 function render(){
 if(document.getElementById("chunk-fallback"))return;
 var d=document.createElement("div");d.id="chunk-fallback";
-d.style.cssText="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#faf7f2;font-family:Georgia,serif;z-index:99999;text-align:center;padding:24px";
+d.style.cssText="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#faf7f2;font-family:Georgia,serif;z-index:99999;text-align:center;padding:24px";d.className="safe-area-screen";
 d.innerHTML='<div><p style="font-size:20px;margin-bottom:16px">La page n\\u2019a pas pu se charger complètement.</p><button onclick="location.reload()" style="background:#1a1a1a;color:#fff;padding:10px 20px;border-radius:8px;border:0;font-size:14px;cursor:pointer">Recharger la page</button></div>';
 document.body.appendChild(d);
 }
@@ -117,10 +116,23 @@ window.addEventListener("load",function(){setTimeout(function(){try{sessionStora
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="fr">
+    <html lang="fr" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: CHUNK_GUARD }} />
         <HeadContent />
+        <script dangerouslySetInnerHTML={{ __html: `
+          (function () {
+            var cap = window.Capacitor;
+            var ios = cap && cap.isNativePlatform && cap.isNativePlatform() && cap.getPlatform() === "ios";
+            if (ios) document.documentElement.dataset.nativePlatform = "ios";
+            // Imperative ownership avoids React 19 hoisting a duplicate meta
+            // when SSR and the native browser need different viewport values.
+            var viewport = document.createElement("meta");
+            viewport.name = "viewport";
+            viewport.content = "width=device-width, initial-scale=1" + (ios ? ", viewport-fit=cover" : "");
+            document.head.appendChild(viewport);
+          })();
+        ` }} />
       </head>
       <body>
         {children}
