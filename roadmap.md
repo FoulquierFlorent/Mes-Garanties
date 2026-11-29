@@ -3,14 +3,17 @@
 ## Zones de sécurité iOS
 - [x] Corriger les espaces natifs de l’en-tête, du contenu et des fenêtres sans changer Android ou le web
 - [x] Vérifier les pages publiques et connectées, les menus et fenêtres sur plusieurs formats (simulation, sans test physique)
-- [ ] Fournir le bilan et les limites des vérifications, sans compilation ni publication native
+- [x] Fournir le bilan et les limites des vérifications, sans compilation ni publication native
 
 ## Document complémentaire — deuxième phase TestFlight
 - [x] Masquer le badge client via le réglage officiel et auditer la connexion Lovable sans retirer d’accès
 - [x] Vérifier la connexion Apple et la règle 4.8 ; préparer les étapes manuelles si la configuration manque
-- [ ] Remplacer les icônes Lovable iOS, Android et web et les écrans de démarrage avec le logo officiel (fichier à recevoir)
-- [ ] Auditer les fonctions natives, la conformité Apple et prioriser les fonctions nouvelles sans les développer
-- [ ] Fournir un bilan unique : modifications, tests, limites, interventions manuelles, recompilation et point de retour
+- [x] Remplacer les icônes Lovable iOS, Android et web et les écrans de démarrage avec le logo officiel
+- [x] Auditer les fonctions natives, la conformité Apple et prioriser les fonctions nouvelles sans les développer
+- [x] Fournir un bilan unique : modifications, tests, limites, interventions manuelles, recompilation et point de retour
+- [ ] Activer et intégrer Apple avec retour sécurisé vers l’app et révocation lors de la suppression (configuration et parcours natif à compléter)
+- [ ] Retirer la connexion Lovable après ajout d’un autre accès au compte qui en dépend exclusivement (validation du titulaire nécessaire)
+- [ ] Vérifier sur iPhone réel le clavier, les autorisations, OAuth, les fichiers et la reprise de session (prochain TestFlight, non lancé)
 
 - [x] Ajouter « Envoyer un e-mail de test » dans Foyer, réservé à l’adresse vérifiée du compte
 - [x] Afficher le chargement puis une confirmation ou une erreur après l’envoi du test
