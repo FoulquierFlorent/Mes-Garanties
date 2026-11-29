@@ -1,5 +1,11 @@
 # Roadmap
 
+## Retour OAuth iOS — TestFlight build 2
+- [x] Remplacer sur iOS le navigateur sans transmission de session par une session d’authentification système avec retour validé
+- [x] Tester session, annulations, erreurs et absence de changement Android/web (tests et retour système simulé avec session réelle)
+- [x] Indiquer les étapes de publication et recompilation manuelles et les limites des essais physiques
+- [ ] Confirmer le parcours complet sur iPhone (nécessite publication et nouveau TestFlight, non déclenchés)
+
 ## Déconnexion accessible
 - [x] Ajouter Mon compte en bas de Foyer, avec confirmation et déconnexion commune au bouton existant
 - [x] Vérifier annulation, fermeture de session et retour à la connexion sans suppression des données (11 tests ; parcours réel sur téléphone au navigateur)
@@ -16,7 +22,8 @@
 - [x] Auditer les fonctions natives, la conformité Apple et prioriser les fonctions nouvelles sans les développer
 - [x] Fournir un bilan unique : modifications, tests, limites, interventions manuelles, recompilation et point de retour
 - [x] Ajouter le bouton Apple officiel à la connexion et prendre en charge le fournisseur dans le parcours OAuth partagé (163 tests ; demande OAuth vérifiée au navigateur)
-- [ ] Terminer le retour sécurisé vers l’app native et la révocation Apple lors de la suppression du compte (avant soumission App Store)
+- [x] Implémenter le retour sécurisé iOS vers l’app native (essai physique en attente du prochain TestFlight)
+- [ ] Terminer la révocation Apple lors de la suppression du compte (hors du correctif de connexion)
 - [ ] Retirer la connexion Lovable après ajout d’un autre accès au compte qui en dépend exclusivement (validation du titulaire nécessaire)
 - [ ] Vérifier sur iPhone réel le clavier, les autorisations, OAuth, les fichiers et la reprise de session (prochain TestFlight, non lancé)
 

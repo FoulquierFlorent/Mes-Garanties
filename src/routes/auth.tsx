@@ -53,10 +53,24 @@ function AuthPage() {
   }
 
   async function oauth(p: OAuthProvider) {
-    const r = await signInWithOAuthProvider(p);
-    if (r.error) { toast.error("Connexion impossible"); return; }
-    if (r.redirected) { return; }
-    navigate({ to: "/calendrier" });
+    if (loading) return;
+    setLoading(true);
+    try {
+      const r = await signInWithOAuthProvider(p);
+      if (r.cancelled) return;
+      if (r.error) {
+        toast.error(r.error instanceof Error && r.error.message === "ios_update_required"
+          ? "Installez la nouvelle version iOS pour utiliser cette connexion."
+          : "Connexion impossible. Veuillez réessayer.");
+        return;
+      }
+      if (r.redirected) return;
+      navigate({ to: "/calendrier", replace: true });
+    } catch {
+      toast.error("Connexion impossible. Veuillez réessayer.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -73,6 +87,7 @@ function AuthPage() {
           type="button"
           variant="outline"
           className="apple-sign-in-button oauth-provider-button"
+          disabled={loading}
           onClick={() => oauth("apple")}
         >
           <img src={appleSignInLogo.url} alt="" aria-hidden="true" />
@@ -82,6 +97,7 @@ function AuthPage() {
           type="button"
           variant="outline"
           className="oauth-provider-button"
+          disabled={loading}
           onClick={() => oauth("google")}
         >
           Continue with Google
@@ -89,6 +105,7 @@ function AuthPage() {
         <button
           type="button"
           className="lovable-auth-button lovable-auth-button--full-width oauth-provider-button"
+          disabled={loading}
           onClick={() => oauth("lovable")}
         >
           Continue with Lovable

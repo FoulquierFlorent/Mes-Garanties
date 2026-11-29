@@ -3,6 +3,9 @@ import { getPlatform, isAndroidNative, isIosNative, isNativeApp } from "@/lib/pl
 import { registerNativeFileDownloader, saveOrShareBlob } from "@/lib/authenticated-download";
 import { registerNativeOAuthHandler, signInWithOAuthProvider } from "@/lib/mobile-auth";
 import { lovable } from "@/integrations/lovable/index";
+import { signInWithIOSOAuth } from "@/lib/ios-oauth";
+
+vi.mock("@/lib/ios-oauth", () => ({ signInWithIOSOAuth: vi.fn(async () => ({ redirected: false })) }));
 
 function setCapacitorMock(mock?: { isNativePlatform: () => boolean; getPlatform: () => string }) {
   const win = window as unknown as { Capacitor?: typeof mock };
@@ -83,23 +86,24 @@ describe("signInWithOAuthProvider", () => {
     expect(res).toEqual({ redirected: true, error: null });
   });
 
-  it("delegates Apple to the registered native OAuth handler on iOS", async () => {
+  it("delegates Apple to the secure system session on iOS", async () => {
     setCapacitorMock({ isNativePlatform: () => true, getPlatform: () => "ios" });
     const nativeOAuth = vi.fn(async () => ({ redirected: false }));
     registerNativeOAuthHandler(nativeOAuth);
 
     const res = await signInWithOAuthProvider("apple");
-    expect(nativeOAuth).toHaveBeenCalledWith("apple", "ios");
+    expect(signInWithIOSOAuth).toHaveBeenCalledWith("apple");
+    expect(nativeOAuth).not.toHaveBeenCalled();
     expect(res).toEqual({ redirected: false });
   });
 
   it("delegates to registered native OAuth handler on mobile", async () => {
-    setCapacitorMock({ isNativePlatform: () => true, getPlatform: () => "ios" });
+    setCapacitorMock({ isNativePlatform: () => true, getPlatform: () => "android" });
     const nativeOAuth = vi.fn(async () => ({ redirected: false }));
     registerNativeOAuthHandler(nativeOAuth);
 
     const res = await signInWithOAuthProvider("google");
-    expect(nativeOAuth).toHaveBeenCalledWith("google", "ios");
+    expect(nativeOAuth).toHaveBeenCalledWith("google", "android");
     expect(res).toEqual({ redirected: false });
   });
 });

@@ -6,6 +6,7 @@ export type OAuthProvider = "google" | "apple" | "lovable";
 export interface OAuthResult {
   error?: unknown;
   redirected?: boolean;
+  cancelled?: boolean;
 }
 
 export type NativeOAuthHandler = (
@@ -30,6 +31,11 @@ export function registerNativeOAuthHandler(handler: NativeOAuthHandler | null): 
  * - On native Android/iOS: delegates to the registered native handler when available.
  */
 export async function signInWithOAuthProvider(provider: OAuthProvider): Promise<OAuthResult> {
+  // iOS must not fall back to a browser that cannot return its session to WKWebView.
+  if (isNativeApp() && (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === "ios") {
+    const { signInWithIOSOAuth } = await import("@/lib/ios-oauth");
+    return signInWithIOSOAuth(provider);
+  }
   if (isNativeApp() && nativeOAuthHandler) {
     const capPlatform = (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.();
     if (capPlatform === "android" || capPlatform === "ios") {

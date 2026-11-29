@@ -35,3 +35,4 @@
 - Brand app icons and launch images are generated from the approved source without stretching; adaptive Android foregrounds fit the central safe zone, and native assets remain bundled while the original uses the project asset flow.
 - Register the Capacitor hardware back-button listener only on Android because that plugin event is unsupported on iOS and must not interrupt initialization.
 - Header and household sign-out share SignOutButton: confirm, cancel queries, clear cached data, end the session and replace navigation with /auth without changing stored records.
+- iOS OAuth uses an app-registered ASWebAuthenticationSession and an isolated HTTPS fragment relay to a fixed callback; validate per-attempt state before persisting with the existing auth client, never accept token-bearing appUrlOpen events. This binds returns to the initiating app without changing provider credentials or Android/web flows.
