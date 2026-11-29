@@ -1,7 +1,7 @@
 import { lovable } from "@/integrations/lovable/index";
 import { isNativeApp, type AppPlatform } from "@/lib/platform";
 
-export type OAuthProvider = "google" | "lovable";
+export type OAuthProvider = "google" | "apple" | "lovable";
 
 export interface OAuthResult {
   error?: unknown;
@@ -25,7 +25,7 @@ export function registerNativeOAuthHandler(handler: NativeOAuthHandler | null): 
 }
 
 /**
- * Signs in with Google or Lovable.
+ * Signs in with Google, Apple or Lovable.
  * - On web: uses Lovable Cloud managed OAuth directly (unchanged behavior).
  * - On native Android/iOS: delegates to the registered native handler when available.
  */

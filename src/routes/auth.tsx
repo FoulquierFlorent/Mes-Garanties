@@ -2,7 +2,8 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { signInWithOAuthProvider } from "@/lib/mobile-auth";
+import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
+import appleSignInLogo from "@/assets/brand/apple-sign-in-white.svg.asset.json";
 import "@lovable.dev/cloud-auth-js/styles.css";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,7 +52,7 @@ function AuthPage() {
     }
   }
 
-  async function oauth(p: "google" | "lovable") {
+  async function oauth(p: OAuthProvider) {
     const r = await signInWithOAuthProvider(p);
     if (r.error) { toast.error("Connexion impossible"); return; }
     if (r.redirected) { return; }
@@ -68,8 +69,30 @@ function AuthPage() {
       </form>
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
-        <Button variant="outline" className="w-full" onClick={() => oauth("google")}>Continuer avec Google</Button>
-        <button type="button" className="lovable-auth-button w-full" onClick={() => oauth("lovable")}>Continue with Lovable</button>
+        <Button
+          type="button"
+          variant="outline"
+          className="apple-sign-in-button oauth-provider-button"
+          onClick={() => oauth("apple")}
+        >
+          <img src={appleSignInLogo.url} alt="" aria-hidden="true" />
+          <span>Continue with Apple</span>
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="oauth-provider-button"
+          onClick={() => oauth("google")}
+        >
+          Continue with Google
+        </Button>
+        <button
+          type="button"
+          className="lovable-auth-button lovable-auth-button--full-width oauth-provider-button"
+          onClick={() => oauth("lovable")}
+        >
+          Continue with Lovable
+        </button>
       </div>
       <button className="mt-6 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode(mode === "in" ? "up" : "in")}>
         {mode === "in" ? "Pas de compte ? S'inscrire" : "Déjà inscrit ? Se connecter"}

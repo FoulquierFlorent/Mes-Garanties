@@ -11,7 +11,8 @@
 - [x] Remplacer les icônes Lovable iOS, Android et web et les écrans de démarrage avec le logo officiel
 - [x] Auditer les fonctions natives, la conformité Apple et prioriser les fonctions nouvelles sans les développer
 - [x] Fournir un bilan unique : modifications, tests, limites, interventions manuelles, recompilation et point de retour
-- [ ] Activer et intégrer Apple avec retour sécurisé vers l’app et révocation lors de la suppression (configuration et parcours natif à compléter)
+- [x] Ajouter le bouton Apple officiel à la connexion et prendre en charge le fournisseur dans le parcours OAuth partagé (163 tests ; demande OAuth vérifiée au navigateur)
+- [ ] Terminer le retour sécurisé vers l’app native et la révocation Apple lors de la suppression du compte (avant soumission App Store)
 - [ ] Retirer la connexion Lovable après ajout d’un autre accès au compte qui en dépend exclusivement (validation du titulaire nécessaire)
 - [ ] Vérifier sur iPhone réel le clavier, les autorisations, OAuth, les fichiers et la reprise de session (prochain TestFlight, non lancé)
 

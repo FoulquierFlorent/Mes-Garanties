@@ -76,6 +76,23 @@ describe("signInWithOAuthProvider", () => {
     expect(res).toEqual({ redirected: true, error: null });
   });
 
+  it("uses Lovable managed Apple OAuth on web with the same-origin return URL", async () => {
+    const spy = vi.spyOn(lovable.auth, "signInWithOAuth").mockResolvedValue({ redirected: true, error: null });
+    const res = await signInWithOAuthProvider("apple");
+    expect(spy).toHaveBeenCalledWith("apple", { redirect_uri: window.location.origin });
+    expect(res).toEqual({ redirected: true, error: null });
+  });
+
+  it("delegates Apple to the registered native OAuth handler on iOS", async () => {
+    setCapacitorMock({ isNativePlatform: () => true, getPlatform: () => "ios" });
+    const nativeOAuth = vi.fn(async () => ({ redirected: false }));
+    registerNativeOAuthHandler(nativeOAuth);
+
+    const res = await signInWithOAuthProvider("apple");
+    expect(nativeOAuth).toHaveBeenCalledWith("apple", "ios");
+    expect(res).toEqual({ redirected: false });
+  });
+
   it("delegates to registered native OAuth handler on mobile", async () => {
     setCapacitorMock({ isNativePlatform: () => true, getPlatform: () => "ios" });
     const nativeOAuth = vi.fn(async () => ({ redirected: false }));

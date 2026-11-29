@@ -120,6 +120,8 @@
   --sidebar-accent-foreground: oklch(0.26 0.02 260);
   --sidebar-border: oklch(0.89 0.012 85);
   --sidebar-ring: oklch(0.72 0.11 75);
+  --apple-sign-in-background: oklch(0 0 0);
+  --apple-sign-in-foreground: oklch(1 0 0);
 }
 
 /* Only the iOS container opts into edge-to-edge rendering. Browser and
@@ -232,6 +234,39 @@
 
 :root[data-native-platform="ios"] [data-sonner-toaster][data-x-position="right"] {
   right: calc(var(--offset-right) + var(--safe-area-right));
+}
+
+.oauth-provider-button {
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  border-radius: 8px;
+}
+
+.apple-sign-in-button {
+  gap: 12px;
+  overflow: hidden;
+  padding: 0 32px 0 0;
+  border-color: var(--apple-sign-in-background);
+  background-color: var(--apple-sign-in-background);
+  color: var(--apple-sign-in-foreground);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 18.92px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.apple-sign-in-button:hover:not(:disabled) {
+  border-color: var(--apple-sign-in-background);
+  background-color: var(--apple-sign-in-background);
+  color: var(--apple-sign-in-foreground);
+}
+
+.apple-sign-in-button img {
+  display: block;
+  width: 39px;
+  height: 44px;
+  flex: 0 0 auto;
 }
 
 @media (max-width: 600px) {
