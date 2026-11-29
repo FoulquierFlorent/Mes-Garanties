@@ -364,6 +364,98 @@ jobs:
           cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${IOS_PROFILE_UUID}.mobileprovision"
           echo "Profil de distribution installé pour UUID : ${IOS_PROFILE_UUID}"
 
+      - name: Signature limitée à App et isolation des cibles CocoaPods
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Modifications locales au runner après pod install, jamais dans le dépôt.
+          ruby <<'RUBY'
+          require 'xcodeproj'
+
+          project = Xcodeproj::Project.open('ios/App/App.xcodeproj')
+          applications = project.targets.select { |target| target.product_type == 'com.apple.product-type.application' }
+          abort 'Une seule cible application App est attendue.' unless applications.length == 1 && applications.first.name == 'App'
+          app = applications.first
+          # Une future extension nécessiterait son propre profil : ne pas la signer avec celui de App.
+          abort 'Cible native supplémentaire : configuration de signature à examiner.' unless project.targets.length == 1
+          release = app.build_configurations.find { |config| config.name == 'Release' }
+          abort 'Configuration Release de App introuvable.' unless release
+          settings = release.build_settings
+          abort 'Bundle ID de App inattendu.' unless settings['PRODUCT_BUNDLE_IDENTIFIER'] == 'com.mesgaranties.app'
+          # Enlever aussi les anciennes variantes conditionnelles pour éviter une priorité inattendue.
+          signing_keys = %w[CODE_SIGN_STYLE CODE_SIGN_IDENTITY CODE_SIGNING_ALLOWED CODE_SIGNING_REQUIRED DEVELOPMENT_TEAM PROVISIONING_PROFILE PROVISIONING_PROFILE_SPECIFIER OTHER_CODE_SIGN_FLAGS]
+          settings.keys.each do |key|
+            settings.delete(key) if signing_keys.include?(key.split('[').first)
+          end
+          settings.merge!(
+            'CODE_SIGN_STYLE' => 'Manual',
+            'CODE_SIGN_IDENTITY' => ENV.fetch('IOS_SIGNING_IDENTITY_SHA1'),
+            'CODE_SIGNING_ALLOWED' => 'YES',
+            'CODE_SIGNING_REQUIRED' => 'YES',
+            'DEVELOPMENT_TEAM' => ENV.fetch('IOS_TEAM_ID'),
+            'PROVISIONING_PROFILE' => ENV.fetch('IOS_PROFILE_UUID'),
+            'PROVISIONING_PROFILE_SPECIFIER' => ENV.fetch('IOS_PROFILE_NAME'),
+            'OTHER_CODE_SIGN_FLAGS' => "$(inherited) --keychain #{ENV.fetch('IOS_KEYCHAIN_PATH')}"
+          )
+          project.save
+
+          pods = Xcodeproj::Project.open('ios/App/Pods/Pods.xcodeproj')
+          ([pods] + pods.targets).each do |owner|
+            owner.build_configurations.each do |config|
+              config.build_settings.keys.each do |key|
+                config.build_settings.delete(key) if signing_keys.include?(key.split('[').first)
+              end
+              config.build_settings.merge!(
+                'CODE_SIGN_STYLE' => 'Automatic',
+                'CODE_SIGN_IDENTITY' => '',
+                'CODE_SIGNING_ALLOWED' => 'NO',
+                'CODE_SIGNING_REQUIRED' => 'NO',
+                'DEVELOPMENT_TEAM' => '',
+                'PROVISIONING_PROFILE' => '',
+                'PROVISIONING_PROFILE_SPECIFIER' => ''
+              )
+            end
+          end
+          pods.save
+          # Les frameworks embarqués sont signés lors de la copie par la phase
+          # CocoaPods de App, avec EXPANDED_CODE_SIGN_IDENTITY de App (pas des Pods).
+          puts 'Signature manuelle configurée uniquement pour App / Release ; profils retirés des Pods.'
+          RUBY
+
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App \
+            -configuration Release -destination "generic/platform=iOS" \
+            -showBuildSettings -json > "$RUNNER_TEMP/ios-signing/build-settings.json"
+          python3 - "$RUNNER_TEMP/ios-signing/build-settings.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as f:
+              targets = json.load(f)
+          app_targets = [target for target in targets if target.get("target") == "App"]
+          if len(app_targets) != 1:
+              sys.exit("Cible App absente ou ambiguë dans les paramètres effectifs.")
+          expected = {
+              "PRODUCT_BUNDLE_IDENTIFIER": "com.mesgaranties.app",
+              "CODE_SIGN_STYLE": "Manual",
+              "CODE_SIGN_IDENTITY": os.environ["IOS_SIGNING_IDENTITY_SHA1"],
+              "CODE_SIGNING_ALLOWED": "YES",
+              "DEVELOPMENT_TEAM": os.environ["IOS_TEAM_ID"],
+              "PROVISIONING_PROFILE": os.environ["IOS_PROFILE_UUID"],
+              "PROVISIONING_PROFILE_SPECIFIER": os.environ["IOS_PROFILE_NAME"],
+          }
+          settings = app_targets[0].get("buildSettings", {})
+          for key, value in expected.items():
+              if settings.get(key) != value:
+                  sys.exit(f"Paramètre effectif de App incorrect : {key}")
+          for target in targets:
+              if target.get("target") != "App":
+                  settings = target.get("buildSettings", {})
+                  if settings.get("PROVISIONING_PROFILE") or settings.get("PROVISIONING_PROFILE_SPECIFIER"):
+                      sys.exit("Un profil de provisionnement est encore appliqué à une dépendance.")
+          print("Paramètres effectifs de signature de App et absence de profils sur les dépendances vérifiés.")
+          PY
+
       - name: Compilation de l'archive iOS signée (Release)
         shell: bash
         env:
@@ -384,12 +476,12 @@ jobs:
             -archivePath "$RUNNER_TEMP/ios-build/MesGaranties.xcarchive" \
             -resultBundlePath "$PWD/build/MesGaranties.xcresult" \
             archive \
-            CODE_SIGN_STYLE=Manual \
-            DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
-            CODE_SIGN_IDENTITY="$IOS_SIGNING_IDENTITY_SHA1" \
-            PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
-            OTHER_CODE_SIGN_FLAGS="--keychain $IOS_KEYCHAIN_PATH" \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee build/xcodebuild-archive.log
+
+          APP_PATH="$RUNNER_TEMP/ios-build/MesGaranties.xcarchive/Products/Applications/App.app"
+          test -f "$APP_PATH/embedded.mobileprovision"
+          codesign --verify --deep --strict "$APP_PATH"
+          echo "Signature de l'application archivée et de ses composants embarqués vérifiée."
 
       - name: Export du fichier .ipa compatible App Store Connect
         shell: bash
@@ -434,6 +526,14 @@ jobs:
           echo "IOS_IPA_PATH=$IPA_PATH" >> "$GITHUB_ENV"
           IPA_SIZE=$(du -h "$IPA_PATH" | awk '{print $1}')
           echo "Fichier .ipa généré avec succès : $(basename "$IPA_PATH") (${IPA_SIZE})" | tee -a build/signing-check.log
+
+          VERIFY_DIR="$RUNNER_TEMP/ios-export/verify"
+          mkdir -p "$VERIFY_DIR"
+          ditto -x -k "$IPA_PATH" "$VERIFY_DIR"
+          test -f "$VERIFY_DIR/Payload/App.app/embedded.mobileprovision"
+          codesign --verify --deep --strict "$VERIFY_DIR/Payload/App.app"
+          rm -rf "$VERIFY_DIR"
+          echo "Signature du fichier IPA exporté vérifiée avant tout envoi TestFlight."
 
       - name: Envoi optionnel du fichier .ipa vers TestFlight
         if: ${{ inputs.upload_to_testflight == true }}
