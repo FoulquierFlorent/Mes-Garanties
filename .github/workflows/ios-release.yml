@@ -233,20 +233,22 @@ jobs:
               EXISTING_KEYCHAINS+=("$cleaned")
             fi
           done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" ${EXISTING_KEYCHAINS[@]+"${EXISTING_KEYCHAINS[@]}"}
           security default-keychain -d user -s "$KEYCHAIN_PATH"
 
           security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
 
-          python3 - "$KEYCHAIN_PATH" "$PROFILE_PLIST" "$GITHUB_ENV" "build/signing-check.log" <<'PY'
+          SIGNING_ENV_FILE="$SIGN_DIR/signing.env"
+          python3 - "$KEYCHAIN_PATH" "$PROFILE_PLIST" "$GITHUB_ENV" "build/signing-check.log" "$SIGNING_ENV_FILE" <<'PY'
           import datetime
           import hashlib
           import plistlib
           import re
+          import shlex
           import subprocess
           import sys
 
-          keychain_path, profile_plist_path, github_env_path, log_path = sys.argv[1:5]
+          keychain_path, profile_plist_path, github_env_path, log_path, signing_env_path = sys.argv[1:6]
           expected_bundle_id = "com.mesgaranties.app"
           log_lines = []
 
@@ -338,12 +340,25 @@ jobs:
                   print(f"::error::{err}", file=sys.stderr)
               sys.exit(1)
 
+          env_vars = {
+              "IOS_TEAM_ID": team_id,
+              "IOS_PROFILE_UUID": uuid,
+              "IOS_PROFILE_NAME": name,
+              "IOS_SIGNING_IDENTITY_SHA1": matched_sha1,
+          }
+
           with open(github_env_path, "a", encoding="utf-8") as ef:
-              ef.write(f"IOS_TEAM_ID={team_id}\n")
-              ef.write(f"IOS_PROFILE_UUID={uuid}\n")
-              ef.write(f"IOS_PROFILE_NAME={name}\n")
-              ef.write(f"IOS_SIGNING_IDENTITY_SHA1={matched_sha1}\n")
+              for key, val in env_vars.items():
+                  ef.write(f"{key}={val}\n")
+
+          with open(signing_env_path, "w", encoding="utf-8") as sf:
+              for key, val in env_vars.items():
+                  sf.write(f"export {key}={shlex.quote(val)}\n")
           PY
+
+          chmod 600 "$SIGNING_ENV_FILE"
+          # shellcheck source=/dev/null
+          source "$SIGNING_ENV_FILE"
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
           cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${IOS_PROFILE_UUID}.mobileprovision"
@@ -374,7 +389,7 @@ jobs:
             CODE_SIGN_IDENTITY="$IOS_SIGNING_IDENTITY_SHA1" \
             PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
             OTHER_CODE_SIGN_FLAGS="--keychain $IOS_KEYCHAIN_PATH" \
-            "${EXTRA_ARGS[@]}" 2>&1 | tee build/xcodebuild-archive.log
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee build/xcodebuild-archive.log
 
       - name: Export du fichier .ipa compatible App Store Connect
         shell: bash
