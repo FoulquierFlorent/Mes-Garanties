@@ -20,6 +20,7 @@ import { FamilyInvitations } from "@/components/FamilyInvitations";
 import { RemoveMember } from "@/components/RemoveMember";
 import { EmailAlertPreferences } from "@/components/EmailAlertPreferences";
 import { DeleteAccount } from "@/components/DeleteAccount";
+import { SignOutButton } from "@/components/SignOutButton";
 
 export const Route = createFileRoute("/_authenticated/foyer")({
   head: () => ({ meta: [{ title: "Mon foyer — Mes garanties" }, { name: "description", content: "Partagez vos garanties avec votre foyer." }, { property: "og:title", content: "Mon foyer — Mes garanties" }, { property: "og:description", content: "Partagez vos garanties avec les membres de votre maison." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
@@ -214,6 +215,10 @@ function FoyerPage() {
             <DeleteAccount sharedItems={h.members.length > 1 ? items.filter((i) => i.user_id === me && i.household_id === h.id).length : 0} />
           </div>
         </div>
+        <section className="mt-7 border-t pt-5">
+          <h2 className="text-2xl">Mon compte</h2>
+          <SignOutButton />
+        </section>
       </main>
     );
   }
@@ -234,6 +239,10 @@ function FoyerPage() {
         <Button variant="outline" className="w-full" onClick={join}>Rejoindre</Button>
       </div>
       <DeleteAccount sharedItems={0} />
+      <section className="mt-7 border-t pt-5">
+        <h2 className="text-2xl">Mon compte</h2>
+        <SignOutButton />
+      </section>
     </main>
   );
 }

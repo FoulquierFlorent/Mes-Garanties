@@ -1,5 +1,9 @@
 # Roadmap
 
+## Déconnexion accessible
+- [x] Ajouter Mon compte en bas de Foyer, avec confirmation et déconnexion commune au bouton existant
+- [x] Vérifier annulation, fermeture de session et retour à la connexion sans suppression des données (11 tests ; parcours réel sur téléphone au navigateur)
+
 ## Zones de sécurité iOS
 - [x] Corriger les espaces natifs de l’en-tête, du contenu et des fenêtres sans changer Android ou le web
 - [x] Vérifier les pages publiques et connectées, les menus et fenêtres sur plusieurs formats (simulation, sans test physique)
