@@ -1,14 +1,14 @@
 # Roadmap
 
 ## Zones de sécurité iOS
-- [ ] Corriger les espaces natifs de l’en-tête, du contenu et des fenêtres sans changer Android ou le web
-- [ ] Vérifier les pages publiques et connectées, les menus et fenêtres sur plusieurs formats
+- [x] Corriger les espaces natifs de l’en-tête, du contenu et des fenêtres sans changer Android ou le web
+- [x] Vérifier les pages publiques et connectées, les menus et fenêtres sur plusieurs formats (simulation, sans test physique)
 - [ ] Fournir le bilan et les limites des vérifications, sans compilation ni publication native
 
 ## Document complémentaire — deuxième phase TestFlight
-- [ ] Masquer le badge client via le réglage officiel et auditer la connexion Lovable sans retirer d’accès
-- [ ] Vérifier la connexion Apple et la règle 4.8 ; préparer les étapes manuelles si la configuration manque
-- [ ] Contrôler les icônes iOS, le favicon, le manifeste et Android ; utiliser uniquement un logo source approuvé
+- [x] Masquer le badge client via le réglage officiel et auditer la connexion Lovable sans retirer d’accès
+- [x] Vérifier la connexion Apple et la règle 4.8 ; préparer les étapes manuelles si la configuration manque
+- [ ] Remplacer les icônes Lovable iOS, Android et web et les écrans de démarrage avec le logo officiel (fichier à recevoir)
 - [ ] Auditer les fonctions natives, la conformité Apple et prioriser les fonctions nouvelles sans les développer
 - [ ] Fournir un bilan unique : modifications, tests, limites, interventions manuelles, recompilation et point de retour
 
