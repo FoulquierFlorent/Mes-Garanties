@@ -17,6 +17,10 @@ on:
         description: "Origine HTTPS de l'environnement isolé (facultative pour vérifier la signature)"
         required: false
         type: string
+      recipient_certificate:
+        description: "Certificat public du destinataire, encodé en Base64 (optionnel)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -527,6 +531,32 @@ jobs:
           codesign --verify --deep --strict "$VERIFY_DIR/Payload/App.app"
           rm -rf "$VERIFY_DIR"
           echo "Signature du fichier IPA exporté vérifiée."
+
+      - name: Chiffrement de l’IPA pour le destinataire
+        if: ${{ inputs.recipient_certificate != '' }}
+        shell: bash
+        env:
+          RECIPIENT_CERTIFICATE: ${{ inputs.recipient_certificate }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RECIPIENT_CERTIFICATE" =~ ^[a-zA-Z0-9+/=]{1,8192}$ ]]; then
+            echo "::error::Certificat public invalide."
+            exit 1
+          fi
+          CERT_PATH="$RUNNER_TEMP/ios-signing/recipient.pem"
+          printf "%s" "$RECIPIENT_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          openssl x509 -in "$CERT_PATH" -noout -checkend 0
+          openssl cms -encrypt -binary -aes256 -outform DER -in "$IOS_IPA_PATH" \
+            -out "$RUNNER_TEMP/ios-export/MesGaranties.ipa.cms" "$CERT_PATH"
+
+      - name: Conservation de l’IPA chiffré
+        if: ${{ inputs.recipient_certificate != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mes-garanties-ios-signed-encrypted
+          path: ${{ runner.temp }}/ios-export/MesGaranties.ipa.cms
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Conservation des diagnostics (sans fichiers sensibles)
         if: always()
