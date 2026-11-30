@@ -25,7 +25,7 @@ jobs:
   build-and-sign-ios:
     name: Compilation iOS signée (App Store / TestFlight)
     if: ${{ github.event.repository.private == false }}
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
 
     steps:
