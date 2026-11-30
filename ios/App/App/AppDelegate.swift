@@ -16,7 +16,7 @@ class MesGarantiesViewController: CAPBridgeViewController {
 class MesGarantiesStoreKitPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "MesGarantiesStoreKitPlugin"
     let jsName = "MesGarantiesStoreKit"
-    let pluginMethods = [
+        let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "getProducts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "purchase", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getTransactions", returnType: CAPPluginReturnPromise),
