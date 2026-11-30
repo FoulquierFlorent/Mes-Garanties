@@ -1,6 +1,8 @@
 name: iOS Build (Unsigned Check)
 
 on:
+  push:
+    branches: [mes-garanties-play-billing]
   workflow_dispatch:
     inputs:
       configuration:
@@ -21,6 +23,8 @@ jobs:
     if: ${{ github.event.repository.private == false }}
     runs-on: macos-26
     timeout-minutes: 60
+    env:
+      IOS_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
 
     steps:
       - name: Récupération du code source
@@ -132,7 +136,7 @@ jobs:
           xcodebuild \
             -workspace ios/App/App.xcworkspace \
             -scheme App \
-            -configuration "${{ inputs.configuration }}" \
+            -configuration "$IOS_CONFIGURATION" \
             -destination "generic/platform=iOS" \
             -archivePath "$PWD/build/MesGaranties.xcarchive" \
             -resultBundlePath "$PWD/build/MesGaranties.xcresult" \
@@ -145,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mes-garanties-ios-diagnostics-${{ inputs.configuration }}
+          name: mes-garanties-ios-diagnostics-${{ env.IOS_CONFIGURATION }}
           path: |
             build/xcodebuild.log
             build/MesGaranties.xcresult
@@ -160,6 +164,6 @@ jobs:
       - name: Export de l'archive de diagnostic
         uses: actions/upload-artifact@v4
         with:
-          name: mes-garanties-ios-unsigned-${{ inputs.configuration }}
+          name: mes-garanties-ios-unsigned-${{ env.IOS_CONFIGURATION }}
           path: build/MesGaranties.xcarchive
           retention-days: 7
