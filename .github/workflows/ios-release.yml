@@ -13,6 +13,10 @@ on:
         required: false
         default: ""
         type: string
+      test_origin:
+        description: "Origine HTTPS de l'environnement isolé (facultative pour vérifier la signature)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -29,15 +33,18 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Vérification de la branche main
+      - name: Vérification de la branche de test et interdiction de l'envoi
         shell: bash
+        env:
+          UPLOAD_TF: ${{ inputs.upload_to_testflight }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "::error::Ce workflow sensible ne peut être déclenché manuellement que depuis la branche main (branche actuelle : ${GITHUB_REF})."
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] ||
+             [ "$GITHUB_REF" != "refs/heads/mes-garanties-play-billing" ] ||
+             [ "$UPLOAD_TF" != "false" ]; then
+            echo "::error::Ce workflow est réservé à la branche de test et interdit tout envoi."
             exit 1
           fi
-          echo "Branche autorisée confirmée : ${GITHUB_REF}"
 
       - name: Vérification de la présence des secrets requis
         shell: bash
@@ -45,10 +52,6 @@ jobs:
           HAS_CERT: ${{ secrets.IOS_CERTIFICATE_BASE64 != '' }}
           HAS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD != '' }}
           HAS_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
-          HAS_ASC_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID != '' }}
-          HAS_ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID != '' }}
-          HAS_ASC_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY != '' }}
-          UPLOAD_TF: ${{ inputs.upload_to_testflight }}
           BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
@@ -64,19 +67,6 @@ jobs:
               missing=1
             fi
           done
-          if [ "$UPLOAD_TF" = "true" ]; then
-            for pair in \
-              "APP_STORE_CONNECT_ISSUER_ID:$HAS_ASC_ISSUER" \
-              "APP_STORE_CONNECT_KEY_ID:$HAS_ASC_KEY_ID" \
-              "APP_STORE_CONNECT_PRIVATE_KEY:$HAS_ASC_KEY"; do
-              name="${pair%%:*}"
-              present="${pair#*:}"
-              if [ "$present" != "true" ]; then
-                echo "::error::Secret GitHub manquant pour TestFlight : $name"
-                missing=1
-              fi
-            done
-          fi
           if [ -n "$BUILD_NUMBER_INPUT" ] && ! [[ "$BUILD_NUMBER_INPUT" =~ ^[0-9]+$ ]]; then
             echo "::error::Le numéro de build (build_number) doit être un entier positif."
             exit 1
@@ -153,6 +143,8 @@ jobs:
         run: bunx vitest run
 
       - name: Synchronisation Capacitor iOS et CocoaPods
+        env:
+          MES_GARANTIES_NATIVE_TEST_ORIGIN: ${{ inputs.test_origin }}
         run: |
           bunx cap sync ios
           cd ios/App
@@ -534,36 +526,7 @@ jobs:
           test -f "$VERIFY_DIR/Payload/App.app/embedded.mobileprovision"
           codesign --verify --deep --strict "$VERIFY_DIR/Payload/App.app"
           rm -rf "$VERIFY_DIR"
-          echo "Signature du fichier IPA exporté vérifiée avant tout envoi TestFlight."
-
-      - name: Envoi optionnel du fichier .ipa vers TestFlight
-        if: ${{ inputs.upload_to_testflight == true }}
-        shell: bash
-        env:
-          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          KEYS_DIR="$RUNNER_TEMP/ios-signing/private_keys"
-          mkdir -p "$KEYS_DIR"
-          chmod 700 "$KEYS_DIR"
-          KEY_FILE="$KEYS_DIR/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
-
-          if printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
-            printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$KEY_FILE"
-          else
-            printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | tr -d '\r\n ' | base64 --decode > "$KEY_FILE"
-          fi
-          chmod 600 "$KEY_FILE"
-
-          API_PRIVATE_KEYS_DIR="$KEYS_DIR" xcrun altool \
-            --upload-app \
-            --type ios \
-            --file "$IOS_IPA_PATH" \
-            --apiKey "$APP_STORE_CONNECT_KEY_ID" \
-            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID" \
-            --verbose 2>&1 | tee build/testflight-upload.log
+          echo "Signature du fichier IPA exporté vérifiée."
 
       - name: Conservation des diagnostics (sans fichiers sensibles)
         if: always()
@@ -574,7 +537,6 @@ jobs:
             build/signing-check.log
             build/xcodebuild-archive.log
             build/xcodebuild-export.log
-            build/testflight-upload.log
             build/MesGaranties.xcresult
           if-no-files-found: ignore
           retention-days: 7
