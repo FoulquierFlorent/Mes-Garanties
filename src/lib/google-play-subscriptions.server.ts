@@ -115,3 +115,57 @@ export async function verifyGooglePlaySubscription(purchaseToken: string, userId
   if (!response.ok) throw new Error("google_play_verification_unavailable");
   return readGooglePlaySubscription(await response.json(), accountReference);
 }
+
+export async function googlePlayTokenHash(token: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(token)));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function acknowledgeGooglePlaySubscription(purchaseToken: string, plan: string) {
+  const accessToken = await googleAccessToken();
+  const response = await fetch(
+    `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/subscriptions/${encodeURIComponent(plan)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: "{}",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!response.ok) throw new Error("google_play_acknowledgement_failed");
+}
+
+export async function recordGooglePlaySubscription(
+  token: string, purchase: NonNullable<ReturnType<typeof readGooglePlaySubscription>>,
+  userId: string, householdId: string, checkedAt: string,
+) {
+  if (purchase.isTest) throw new Error("google_play_test_write_refused");
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { error } = await supabaseAdmin.rpc("record_google_play_household_entitlement", {
+    _household_id: householdId,
+    _purchaser_id: userId,
+    _token_hash: await googlePlayTokenHash(token),
+    _linked_hash: purchase.linkedPurchaseToken ? await googlePlayTokenHash(purchase.linkedPurchaseToken) : null,
+    _plan: purchase.plan,
+    _active: purchase.active,
+    _expires_at: purchase.expiresAt === null ? null : new Date(purchase.expiresAt).toISOString(),
+    _checked_at: checkedAt,
+  });
+  if (error) throw new Error("google_play_entitlement_not_saved");
+}
+
+export async function refreshGooglePlaySubscription(token: string) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data, error } = await supabaseAdmin.from("google_play_household_entitlements")
+    .select("household_id, purchaser_id").eq("token_hash", await googlePlayTokenHash(token))
+    .eq("superseded", false).maybeSingle();
+  if (error) throw new Error("google_play_entitlement_lookup_failed");
+  if (!data) return;
+
+  const checkedAt = new Date().toISOString();
+  const purchase = await verifyGooglePlaySubscription(token, data.purchaser_id, data.household_id);
+  if (!purchase || purchase.isTest) throw new Error("google_play_notification_verification_failed");
+  await recordGooglePlaySubscription(token, purchase, data.purchaser_id, data.household_id, checkedAt);
+  if (purchase.active && !purchase.acknowledged) await acknowledgeGooglePlaySubscription(token, purchase.plan);
+}

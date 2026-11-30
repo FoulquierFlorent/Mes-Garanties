@@ -14,6 +14,21 @@ export type Database = {
   }
   public: {
     Tables: {
+      google_play_household_entitlements: {
+        Row: {
+          token_hash: string
+          household_id: string
+          purchaser_id: string
+          plan: string
+          active: boolean
+          superseded: boolean
+          expires_at: string | null
+          checked_at: string
+        }
+        Insert: never
+        Update: never
+        Relationships: []
+      }
       apple_household_entitlements: {
         Row: {
           original_transaction_id: string
@@ -398,6 +413,19 @@ export type Database = {
         Returns: boolean
       }
       get_household_effective_plan: { Args: { _household_id: string }; Returns: string | null }
+      record_google_play_household_entitlement: {
+        Args: {
+          _household_id: string
+          _purchaser_id: string
+          _token_hash: string
+          _linked_hash: string | null
+          _plan: string
+          _active: boolean
+          _expires_at: string | null
+          _checked_at: string
+        }
+        Returns: string
+      }
       record_apple_household_entitlement: {
         Args: {
           _household_id: string

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { buyGooglePlayProduct, hasGooglePlayPurchases, listGooglePlayProducts, syncGooglePlayPurchases } from "@/lib/google-play-purchases";
 import { appleProductId, buyAppleProduct, hasApplePurchases, listAppleProducts, syncApplePurchases } from "@/lib/apple-purchases";
 import {
   INDIVIDUAL_PLANS,
@@ -44,6 +45,8 @@ export const Route = createFileRoute("/tarifs")({
 });
 
 type Period = "monthly" | "yearly";
+type Store = "apple" | "google";
+const storeName = { apple: "l’App Store", google: "Google Play" };
 
 function PeriodToggle({ period, onChange, native }: { period: Period; onChange: (p: Period) => void; native: boolean }) {
   return (
@@ -76,9 +79,9 @@ function PeriodToggle({ period, onChange, native }: { period: Period; onChange: 
   );
 }
 
-type AppleOffer = { price: string | undefined; busy: boolean; buy: () => void };
+type NativeOffer = { price: string | undefined; busy: boolean; buy: () => void };
 
-function PlanCard({ plan, period, apple }: { plan: PlanSpec; period: Period; apple: AppleOffer | undefined }) {
+function PlanCard({ plan, period, apple }: { plan: PlanSpec; period: Period; apple: NativeOffer | undefined }) {
   const yearly = period === "yearly";
   return (
     <div
@@ -148,7 +151,8 @@ function PlanCard({ plan, period, apple }: { plan: PlanSpec; period: Period; app
 
 function Tarifs() {
   const [period, setPeriod] = useState<Period>("monthly");
-  const [native, setNative] = useState(false);
+  const [store, setStore] = useState<Store | null>(null);
+  const native = store !== null;
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -156,20 +160,23 @@ function Tarifs() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!hasApplePurchases()) return;
-    setNative(true);
+    const currentStore = hasApplePurchases() ? "apple" : hasGooglePlayPurchases() ? "google" : null;
+    if (!currentStore) return;
+    setStore(currentStore);
     let current = true;
-    void listAppleProducts().then(({ products }) => {
+    const listProducts = currentStore === "apple" ? listAppleProducts : listGooglePlayProducts;
+    void listProducts().then(({ products }) => {
       if (current) setPrices(Object.fromEntries(products.map((product) => [product.id, product.displayPrice])));
     }).catch(() => {
-      if (current) setMessage("Impossible de charger les prix de l’App Store. Rouvrez cette page pour réessayer.");
+      if (current) setMessage(`Impossible de charger les prix de ${storeName[currentStore]}. Rouvrez cette page pour réessayer.`);
     });
     async function refreshTransactions() {
       if (document.visibilityState !== "visible" || inProgress.current) return;
       inProgress.current = true;
       setBusy(true);
       try {
-        if (await syncApplePurchases(false) === "active") {
+        const result = currentStore === "apple" ? await syncApplePurchases(false) : await syncGooglePlayPurchases();
+        if (result === "active") {
           await queryClient.invalidateQueries({ queryKey: ["household"] });
         }
       } catch {
@@ -188,19 +195,21 @@ function Tarifs() {
   }, [queryClient]);
 
   async function runPurchase(productId?: string) {
-    if (inProgress.current) return;
+    if (!store || inProgress.current) return;
     inProgress.current = true;
     setBusy(true);
     setMessage("");
     try {
-      const result = productId ? await buyAppleProduct(productId) : await syncApplePurchases(true);
+      const buy = store === "apple" ? buyAppleProduct : buyGooglePlayProduct;
+      const restore = store === "apple" ? () => syncApplePurchases(true) : syncGooglePlayPurchases;
+      const result = productId ? await buy(productId) : await restore();
       if (result === "active") {
         await queryClient.invalidateQueries({ queryKey: ["household"] });
         setMessage("Votre abonnement est actif.");
       } else if (result === "sandbox") {
         setMessage("Transaction de test vérifiée.");
       } else if (result === "pending") {
-        setMessage("Apple attend encore la confirmation de l’achat.");
+        setMessage("La boutique attend encore la confirmation de l’achat.");
       } else if (result === "unconfirmed") {
         setMessage(productId ? "Achat en cours de vérification. Si besoin, utilisez Restaurer mes achats." : "Aucun abonnement actif n’a été retrouvé pour ce compte.");
       }
@@ -216,9 +225,9 @@ function Tarifs() {
     }
   }
 
-  function appleOffer(plan: Exclude<PlanId, "gratuit">): AppleOffer | undefined {
+  function nativeOffer(plan: Exclude<PlanId, "gratuit">): NativeOffer | undefined {
     if (!native) return undefined;
-    const productId = appleProductId(plan, period);
+    const productId = store === "apple" ? appleProductId(plan, period) : `${plan}.${period}`;
     return { price: prices[productId], busy, buy: () => { void runPurchase(productId); } };
   }
 
@@ -227,8 +236,8 @@ function Tarifs() {
       <h1 className="text-5xl">Tarifs</h1>
       <RightBanner variant="whisper" offset={4} className="mt-3" />
       <p className="mt-4 max-w-2xl text-muted-foreground">
-        {native
-          ? "Les abonnements se renouvellent automatiquement. Vous pouvez les gérer depuis votre compte Apple."
+        {store
+          ? `Les abonnements se renouvellent automatiquement. Vous pouvez les gérer depuis ${storeName[store]}.`
           : "Le plan Gratuit est accessible dès maintenant. Les abonnements payants arrivent bientôt."}
       </p>
 
@@ -248,7 +257,7 @@ function Tarifs() {
 
       <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {INDIVIDUAL_PLANS.map((p) => (
-          <PlanCard key={p.name} plan={p} period={period} apple={p === SOLO_PLAN ? appleOffer("solo") : p === FAMILY_PLAN ? appleOffer("famille") : undefined} />
+          <PlanCard key={p.name} plan={p} period={period} apple={p === SOLO_PLAN ? nativeOffer("solo") : p === FAMILY_PLAN ? nativeOffer("famille") : undefined} />
         ))}
       </div>
 
@@ -260,7 +269,7 @@ function Tarifs() {
         </p>
         <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
           {PRO_PLANS.map((p) => (
-            <PlanCard key={p.name} plan={p} period={period} apple={appleOffer("titane")} />
+            <PlanCard key={p.name} plan={p} period={period} apple={nativeOffer("titane")} />
           ))}
           <ul className="grid gap-3 self-center text-sm sm:grid-cols-2">
             {PRO_PLANS.flatMap((p) => p.items).map((i) => (

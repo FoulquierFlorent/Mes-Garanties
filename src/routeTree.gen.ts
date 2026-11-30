@@ -28,6 +28,7 @@ import { Route as AuthenticatedMembreIdRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedObjetIdRouteImport } from './routes/_authenticated/objet.$id'
 import { Route as ApiAppleNotificationsRouteImport } from './routes/api/apple/notifications'
 import { Route as ApiExportsTypeRouteImport } from './routes/api/exports/$type'
+import { Route as ApiGooglePlayNotificationsRouteImport } from './routes/api/google-play/notifications'
 import { Route as ApiPublicJobsSendWarrantyRemindersRouteImport } from './routes/api/public/jobs/send-warranty-reminders'
 import { Route as LovableEmailTransactionalPreviewRouteImport } from './routes/lovable/email/transactional/preview'
 
@@ -126,6 +127,12 @@ const ApiExportsTypeRoute = ApiExportsTypeRouteImport.update({
   path: '/api/exports/$type',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiGooglePlayNotificationsRoute =
+  ApiGooglePlayNotificationsRouteImport.update({
+    id: '/api/google-play/notifications',
+    path: '/api/google-play/notifications',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicJobsSendWarrantyRemindersRoute =
   ApiPublicJobsSendWarrantyRemindersRouteImport.update({
     id: '/api/public/jobs/send-warranty-reminders',
@@ -158,6 +165,7 @@ export interface FileRoutesByFullPath {
   '/objet/$id': typeof AuthenticatedObjetIdRoute
   '/api/apple/notifications': typeof ApiAppleNotificationsRoute
   '/api/exports/$type': typeof ApiExportsTypeRoute
+  '/api/google-play/notifications': typeof ApiGooglePlayNotificationsRoute
   '/api/public/jobs/send-warranty-reminders': typeof ApiPublicJobsSendWarrantyRemindersRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
@@ -180,6 +188,7 @@ export interface FileRoutesByTo {
   '/objet/$id': typeof AuthenticatedObjetIdRoute
   '/api/apple/notifications': typeof ApiAppleNotificationsRoute
   '/api/exports/$type': typeof ApiExportsTypeRoute
+  '/api/google-play/notifications': typeof ApiGooglePlayNotificationsRoute
   '/api/public/jobs/send-warranty-reminders': typeof ApiPublicJobsSendWarrantyRemindersRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
@@ -204,6 +213,7 @@ export interface FileRoutesById {
   '/_authenticated/objet/$id': typeof AuthenticatedObjetIdRoute
   '/api/apple/notifications': typeof ApiAppleNotificationsRoute
   '/api/exports/$type': typeof ApiExportsTypeRoute
+  '/api/google-play/notifications': typeof ApiGooglePlayNotificationsRoute
   '/api/public/jobs/send-warranty-reminders': typeof ApiPublicJobsSendWarrantyRemindersRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
@@ -228,6 +238,7 @@ export interface FileRouteTypes {
     | '/objet/$id'
     | '/api/apple/notifications'
     | '/api/exports/$type'
+    | '/api/google-play/notifications'
     | '/api/public/jobs/send-warranty-reminders'
     | '/lovable/email/transactional/preview'
   fileRoutesByTo: FileRoutesByTo
@@ -250,6 +261,7 @@ export interface FileRouteTypes {
     | '/objet/$id'
     | '/api/apple/notifications'
     | '/api/exports/$type'
+    | '/api/google-play/notifications'
     | '/api/public/jobs/send-warranty-reminders'
     | '/lovable/email/transactional/preview'
   id:
@@ -273,6 +285,7 @@ export interface FileRouteTypes {
     | '/_authenticated/objet/$id'
     | '/api/apple/notifications'
     | '/api/exports/$type'
+    | '/api/google-play/notifications'
     | '/api/public/jobs/send-warranty-reminders'
     | '/lovable/email/transactional/preview'
   fileRoutesById: FileRoutesById
@@ -290,6 +303,7 @@ export interface RootRouteChildren {
   InvitationTokenRoute: typeof InvitationTokenRoute
   ApiAppleNotificationsRoute: typeof ApiAppleNotificationsRoute
   ApiExportsTypeRoute: typeof ApiExportsTypeRoute
+  ApiGooglePlayNotificationsRoute: typeof ApiGooglePlayNotificationsRoute
   ApiPublicJobsSendWarrantyRemindersRoute: typeof ApiPublicJobsSendWarrantyRemindersRoute
   LovableEmailTransactionalPreviewRoute: typeof LovableEmailTransactionalPreviewRoute
 }
@@ -429,6 +443,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiExportsTypeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/google-play/notifications': {
+      id: '/api/google-play/notifications'
+      path: '/api/google-play/notifications'
+      fullPath: '/api/google-play/notifications'
+      preLoaderRoute: typeof ApiGooglePlayNotificationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/jobs/send-warranty-reminders': {
       id: '/api/public/jobs/send-warranty-reminders'
       path: '/api/public/jobs/send-warranty-reminders'
@@ -482,6 +503,7 @@ const rootRouteChildren: RootRouteChildren = {
   InvitationTokenRoute: InvitationTokenRoute,
   ApiAppleNotificationsRoute: ApiAppleNotificationsRoute,
   ApiExportsTypeRoute: ApiExportsTypeRoute,
+  ApiGooglePlayNotificationsRoute: ApiGooglePlayNotificationsRoute,
   ApiPublicJobsSendWarrantyRemindersRoute:
     ApiPublicJobsSendWarrantyRemindersRoute,
   LovableEmailTransactionalPreviewRoute: LovableEmailTransactionalPreviewRoute,
