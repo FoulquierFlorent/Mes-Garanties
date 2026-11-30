@@ -382,6 +382,20 @@ export type Database = {
         Args: { _hid: string; _uid: string }
         Returns: boolean
       }
+      get_household_effective_plan: { Args: { _household_id: string }; Returns: string | null }
+      record_apple_household_entitlement: {
+        Args: {
+          _household_id: string
+          _purchaser_id: string
+          _original_transaction_id: string
+          _plan: string
+          _active: boolean
+          _expires_at: string
+          _signed_at: string
+          _checked_at: string
+        }
+        Returns: string
+      }
       join_household: { Args: { _code: string }; Returns: string }
       safe_uuid: { Args: { _t: string }; Returns: string }
     }

@@ -82,6 +82,13 @@ export const Route = createFileRoute("/api/exports/$type")({
             .maybeSingle();
           if (membershipError || !membership?.households) return json("foyer_requis", 403);
           const household = membership.households as unknown as { id: string; name: string; plan: PlanId };
+          const { data: effectivePlan, error: planError } = await supabase.rpc("get_household_effective_plan", {
+            _household_id: household.id,
+          });
+          if (planError && planError.code !== "PGRST202") return json("lecture_offre_impossible", 500);
+          if (effectivePlan === "solo" || effectivePlan === "famille" || effectivePlan === "titane" || effectivePlan === "gratuit") {
+            household.plan = effectivePlan;
+          }
           const allowed = type === "assurance-pdf" ? canExportInsurance(household.plan) : household.plan === "titane";
           if (!allowed) return json("offre_insuffisante", 403);
 

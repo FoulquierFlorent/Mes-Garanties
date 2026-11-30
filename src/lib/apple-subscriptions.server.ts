@@ -106,6 +106,7 @@ export function readAppleSubscription(
 
   return {
     originalTransactionId,
+    environment,
     transactionId: payload.transactionId,
     productId: payload.productId,
     plan,
