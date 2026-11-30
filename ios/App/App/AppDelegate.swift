@@ -1,12 +1,129 @@
 import UIKit
 import Capacitor
 import AuthenticationServices
+import StoreKit
 
 // Registered in the app's existing source file so no signing/project settings change.
 @objc(MesGarantiesViewController)
 class MesGarantiesViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(MesGarantiesOAuthPlugin())
+        bridge?.registerPluginInstance(MesGarantiesStoreKitPlugin())
+    }
+}
+
+@objc(MesGarantiesStoreKitPlugin)
+class MesGarantiesStoreKitPlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "MesGarantiesStoreKitPlugin"
+    let jsName = "MesGarantiesStoreKit"
+    let pluginMethods = [
+        CAPPluginMethod(name: "getProducts", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "purchase", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getTransactions", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "restorePurchases", returnType: CAPPluginReturnPromise),
+    ]
+
+    private static let productIDs = [
+        "com.mesgaranties.app.solo.monthly",
+        "com.mesgaranties.app.solo.yearly",
+        "com.mesgaranties.app.famille.monthly",
+        "com.mesgaranties.app.famille.yearly",
+        "com.mesgaranties.app.titane.monthly",
+        "com.mesgaranties.app.titane.yearly",
+    ]
+
+    @objc func getProducts(_ call: CAPPluginCall) {
+        guard #available(iOS 15.0, *) else {
+            call.reject("storekit_unavailable")
+            return
+        }
+
+        Task { @MainActor in
+            do {
+                let products = try await Product.products(for: Self.productIDs)
+                let subscriptions: [[String: String]] = products.compactMap { product in
+                    guard product.type == .autoRenewable else { return nil }
+                    return [
+                        "id": product.id,
+                        "displayName": product.displayName,
+                        "description": product.description,
+                        "displayPrice": product.displayPrice,
+                    ]
+                }
+                call.resolve(["products": subscriptions])
+            } catch {
+                call.reject("storekit_products_unavailable")
+            }
+        }
+    }
+
+    @objc func purchase(_ call: CAPPluginCall) {
+        guard #available(iOS 15.0, *) else {
+            call.reject("storekit_unavailable")
+            return
+        }
+        guard let productID = call.getString("productId"), Self.productIDs.contains(productID),
+              let accountToken = call.getString("appAccountToken").flatMap({ UUID(uuidString: $0) }) else {
+            call.reject("storekit_invalid_purchase")
+            return
+        }
+
+        Task { @MainActor in
+            do {
+                let products = try await Product.products(for: [productID])
+                guard let product = products.first, product.type == .autoRenewable else {
+                    call.reject("storekit_product_unavailable")
+                    return
+                }
+                switch try await product.purchase(options: [.appAccountToken(accountToken)]) {
+                case .success(.verified(let transaction)):
+                    // Finish only after the backend has durably granted access.
+                    call.resolve(["status": "verified", "originalTransactionId": String(transaction.originalID)])
+                case .success(.unverified):
+                    call.reject("storekit_unverified_transaction")
+                case .pending:
+                    call.resolve(["status": "pending"])
+                case .userCancelled:
+                    call.resolve(["status": "cancelled"])
+                @unknown default:
+                    call.reject("storekit_unknown_result")
+                }
+            } catch {
+                call.reject("storekit_purchase_failed")
+            }
+        }
+    }
+
+    @objc func getTransactions(_ call: CAPPluginCall) {
+        readTransactions(call, sync: false)
+    }
+
+    @objc func restorePurchases(_ call: CAPPluginCall) {
+        readTransactions(call, sync: true)
+    }
+
+    private func readTransactions(_ call: CAPPluginCall, sync: Bool) {
+        guard #available(iOS 15.0, *) else {
+            call.reject("storekit_unavailable")
+            return
+        }
+
+        Task { @MainActor in
+            do {
+                if sync {
+                    try await AppStore.sync()
+                }
+                var transactionIDs = Set<String>()
+                for await result in Transaction.currentEntitlements {
+                    guard case .verified(let transaction) = result,
+                          Self.productIDs.contains(transaction.productID) else { continue }
+                    transactionIDs.insert(String(transaction.originalID))
+                }
+                call.resolve(["originalTransactionIds": transactionIDs.sorted()])
+            } catch {
+                call.reject("storekit_restore_failed")
+            }
+        }
     }
 }
 

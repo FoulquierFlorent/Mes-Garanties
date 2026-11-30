@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { readAppleSubscription } from "../lib/apple-subscriptions.server";
+
+const userId = "9e9873fb-db1b-4fb4-8d80-bd6c064e3a2e";
+const originalTransactionId = "2000000000001";
+
+function appleResponse(overrides: Record<string, unknown> = {}, status = 1) {
+  const transaction = {
+    bundleId: "com.mesgaranties.app",
+    environment: "Sandbox",
+    originalTransactionId,
+    transactionId: "2000000000002",
+    productId: "com.mesgaranties.app.famille.yearly",
+    appAccountToken: userId,
+    inAppOwnershipType: "PURCHASED",
+    expiresDate: 2000,
+    signedDate: 900,
+    ...overrides,
+  };
+  const payload = btoa(JSON.stringify(transaction));
+  return {
+    bundleId: "com.mesgaranties.app",
+    environment: "Sandbox",
+    data: [{
+      lastTransactions: [{
+        originalTransactionId,
+        status,
+        signedTransactionInfo: `header.${payload}.signature`,
+      }],
+    }],
+  };
+}
+
+function check(response: unknown) {
+  return readAppleSubscription(response, "Sandbox", originalTransactionId, userId, 1000);
+}
+
+describe("Apple subscription verification", () => {
+  it("maps an active App Store product to the corresponding existing plan", () => {
+    expect(check(appleResponse())).toMatchObject({ plan: "famille", active: true });
+  });
+
+  it("declines another account, unknown products and mismatched transaction IDs", () => {
+    expect(check(appleResponse({ appAccountToken: "3d56c9e1-b081-4f4b-925c-43aa93503f48" }))).toBeNull();
+    expect(check(appleResponse({ productId: "com.mesgaranties.app.unknown" }))).toBeNull();
+    expect(check(appleResponse({ originalTransactionId: "123" }))).toBeNull();
+    expect(check(appleResponse({ appAccountToken: undefined }))).toBeNull();
+  });
+
+  it("does not activate expired, revoked, upgraded or inactive subscriptions", () => {
+    for (const response of [
+      appleResponse({ expiresDate: 1000 }),
+      appleResponse({ revocationDate: 999 }),
+      appleResponse({ isUpgraded: true }),
+      appleResponse({}, 2),
+    ]) {
+      expect(check(response)?.active).toBe(false);
+    }
+  });
+
+  it("rejects a sandbox response in production", () => {
+    expect(() => readAppleSubscription(appleResponse(), "Production", originalTransactionId, userId))
+      .toThrow("apple_store_environment_mismatch");
+  });
+});
