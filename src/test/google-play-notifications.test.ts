@@ -1,9 +1,27 @@
 import { expect, it, vi } from "vitest";
-import { authenticateGooglePlayNotification } from "../lib/google-play-notifications.server";
+import { authenticateGooglePlayNotification, handleGooglePlayNotification } from "../lib/google-play-notifications.server";
+import { refreshGooglePlaySubscription } from "../lib/google-play-subscriptions.server";
+
+vi.mock("../lib/google-play-subscriptions.server", () => ({
+  refreshGooglePlaySubscription: vi.fn(),
+}));
 
 function encode(input: Uint8Array) {
   return btoa(String.fromCharCode(...input)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
+
+it("rechecks a voided subscription with Google and skips voided one-time products", async () => {
+  const send = (productType: number) => handleGooglePlayNotification({
+    message: { data: btoa(JSON.stringify({
+      packageName: "com.mesgaranties.app",
+      voidedPurchaseNotification: { purchaseToken: "test-token", productType },
+    })) },
+  });
+  await send(2);
+  expect(refreshGooglePlaySubscription).not.toHaveBeenCalled();
+  await send(1);
+  expect(refreshGooglePlaySubscription).toHaveBeenCalledExactlyOnceWith("test-token");
+});
 
 it("checks the Google push identity and signature before processing a notification", async () => {
   const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };

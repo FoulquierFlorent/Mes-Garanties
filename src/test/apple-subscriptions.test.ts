@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { isAppleNotificationToken, readAppleSubscription } from "../lib/apple-subscriptions.server";
+import { isAppleNotificationToken, readAppleSubscription, refreshAppleSubscriptionFromNotification } from "../lib/apple-subscriptions.server";
+
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: { from: lookup } }));
 
 const userId = "9e9873fb-db1b-4fb4-8d80-bd6c064e3a2e";
 const originalTransactionId = "2000000000001";
@@ -71,6 +74,28 @@ it("requires the scoped notification token before contacting Apple", async () =>
     await expect(isAppleNotificationToken(token)).resolves.toBe(true);
     await expect(isAppleNotificationToken("b".repeat(43))).resolves.toBe(false);
     await expect(isAppleNotificationToken(null)).resolves.toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("looks up a Sandbox notification only on the explicitly isolated database", async () => {
+  const hint = `header.${btoa(JSON.stringify({ originalTransactionId }))}.signature`;
+  const notification = `header.${btoa(JSON.stringify({
+    data: { environment: "Sandbox", signedTransactionInfo: hint },
+  }))}.signature`;
+  lookup.mockReturnValue({
+    select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+  });
+  vi.stubEnv("APPLE_STORE_ENVIRONMENT", "Sandbox");
+  vi.stubEnv("STORE_REVIEW_SUPABASE_URL", "https://review.supabase.co");
+  vi.stubEnv("SUPABASE_URL", "https://production.supabase.co");
+  try {
+    await refreshAppleSubscriptionFromNotification(notification);
+    expect(lookup).not.toHaveBeenCalled();
+    vi.stubEnv("SUPABASE_URL", "https://review.supabase.co");
+    await refreshAppleSubscriptionFromNotification(notification);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith("apple_household_entitlements");
   } finally {
     vi.unstubAllEnvs();
   }
