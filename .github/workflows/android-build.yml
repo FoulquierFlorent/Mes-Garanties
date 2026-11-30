@@ -12,6 +12,14 @@ on:
           - debug-apk
           - release-aab
           - both
+      version_code:
+        description: "Code de version Android à utiliser pour l’AAB, selon les versions déjà chargées dans Play Console"
+        required: false
+        type: string
+      test_origin:
+        description: "Origine HTTPS du serveur de test (vide pour le site principal)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -36,6 +44,20 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Valider le code de version Android
+        env:
+          MES_GARANTIES_ANDROID_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          if [ -z "$MES_GARANTIES_ANDROID_VERSION_CODE" ]; then
+            exit 0
+          fi
+          if [[ ! "$MES_GARANTIES_ANDROID_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]] ||
+             (( MES_GARANTIES_ANDROID_VERSION_CODE > 2100000000 )); then
+            echo "::error::Le code de version Android doit être compris entre 1 et 2100000000."
+            exit 1
+          fi
+          echo "MES_GARANTIES_ANDROID_VERSION_CODE=$MES_GARANTIES_ANDROID_VERSION_CODE" >> "$GITHUB_ENV"
+
       - name: Vérification du SDK Android préinstallé et installation de l'API 36
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -53,7 +75,7 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
 
       - name: Installation des dépendances
         run: bun install --frozen-lockfile
@@ -62,6 +84,8 @@ jobs:
         run: bun run test
 
       - name: Synchronisation Capacitor Android
+        env:
+          MES_GARANTIES_NATIVE_TEST_ORIGIN: ${{ inputs.test_origin }}
         run: bunx cap sync android
 
       - name: Droits d'exécution sur Gradle

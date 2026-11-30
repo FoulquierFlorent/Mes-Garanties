@@ -1,13 +1,20 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
+const stagingOrigin = process.env["MES_GARANTIES_NATIVE_TEST_ORIGIN"]?.trim();
+const serverUrl = stagingOrigin ? new URL(stagingOrigin) : new URL("https://mesgaranties.com");
+if (serverUrl.protocol !== "https:" || serverUrl.username || serverUrl.password ||
+    serverUrl.pathname !== "/" || serverUrl.search || serverUrl.hash) {
+  throw new Error("MES_GARANTIES_NATIVE_TEST_ORIGIN doit être une origine HTTPS sans chemin ni identifiants.");
+}
+
 const config: CapacitorConfig = {
   appId: "com.mesgaranties.app",
   appName: "Mes Garanties",
   webDir: "capacitor-fallback",
   server: {
-    url: "https://mesgaranties.com",
+    url: serverUrl.origin,
     cleartext: false,
-    allowNavigation: ["mesgaranties.com", "www.mesgaranties.com"],
+    allowNavigation: stagingOrigin ? [serverUrl.host] : ["mesgaranties.com", "www.mesgaranties.com"],
     errorPath: "offline.html",
   },
   android: {

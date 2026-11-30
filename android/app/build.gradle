@@ -1,5 +1,14 @@
 apply plugin: 'com.android.application'
 
+def configuredVersionCode = providers.environmentVariable("MES_GARANTIES_ANDROID_VERSION_CODE").orNull
+if (configuredVersionCode != null && !(configuredVersionCode ==~ /[1-9][0-9]{0,9}/)) {
+    throw new GradleException("Le code de version Android doit être un entier strictement positif.")
+}
+def androidVersionCode = configuredVersionCode == null ? 1L : configuredVersionCode.toLong()
+if (androidVersionCode > 2100000000L) {
+    throw new GradleException("Le code de version Android dépasse la limite Google Play.")
+}
+
 android {
     namespace "com.mesgaranties.app"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,7 +16,7 @@ android {
         applicationId "com.mesgaranties.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode androidVersionCode.intValue()
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
