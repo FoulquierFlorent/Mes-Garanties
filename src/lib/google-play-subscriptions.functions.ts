@@ -34,6 +34,12 @@ export const checkGooglePlayPurchase = createServerFn({ method: "POST" })
     if (!purchase) return "unconfirmed" as const;
     if (purchase.isTest) {
       if (purchase.state === "SUBSCRIPTION_STATE_PENDING") return "pending" as const;
+      const { canRecordStoreReviewPurchase } = await import("./store-review.server");
+      if (canRecordStoreReviewPurchase(context.userId)) {
+        const active = await recordGooglePlaySubscription(data.purchaseToken, purchase, context.userId, data.householdId, checkedAt);
+        if (active && !purchase.acknowledged) await acknowledgeGooglePlaySubscription(data.purchaseToken, purchase.plan);
+        return active ? "active" as const : "unconfirmed" as const;
+      }
       if (purchase.state !== "SUBSCRIPTION_STATE_ACTIVE") return "unconfirmed" as const;
       if (!purchase.acknowledged) await acknowledgeGooglePlaySubscription(data.purchaseToken, purchase.plan);
       return "sandbox" as const;

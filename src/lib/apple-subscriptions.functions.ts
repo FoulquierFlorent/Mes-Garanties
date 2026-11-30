@@ -20,7 +20,8 @@ export const checkAppleSubscription = createServerFn({ method: "POST" })
     const subscription = await verifyAppleSubscription(data.originalTransactionId, context.userId);
     if (!subscription) return null;
 
-    if (subscription.environment === "Sandbox") {
+    const { canRecordStoreReviewPurchase } = await import("./store-review.server");
+    if (subscription.environment === "Sandbox" && !canRecordStoreReviewPurchase(context.userId)) {
       return { persisted: false as const, active: subscription.active };
     }
 

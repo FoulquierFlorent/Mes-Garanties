@@ -14,10 +14,15 @@ const keysSchema = z.object({ keys: z.array(z.object({
   kid: z.string(), kty: z.literal("RSA"), n: z.string(), e: z.string(),
 })) });
 const envelope = z.object({ message: z.object({ data: z.string().min(1).max(64_000) }) });
+const purchaseToken = z.string().regex(/^[a-zA-Z0-9_.~-]{1,2048}$/);
 const notification = z.object({
   packageName: z.literal("com.mesgaranties.app"),
   subscriptionNotification: z.object({
-    purchaseToken: z.string().regex(/^[a-zA-Z0-9_.~-]{1,2048}$/),
+    purchaseToken,
+  }).optional(),
+  voidedPurchaseNotification: z.object({
+    purchaseToken,
+    productType: z.number().int(),
   }).optional(),
 });
 
@@ -64,5 +69,7 @@ export async function authenticateGooglePlayNotification(authorization: string |
 export async function handleGooglePlayNotification(body: unknown) {
   const message = envelope.parse(body);
   const event = notification.parse(readJSON(message.message.data));
-  if (event.subscriptionNotification) await refreshGooglePlaySubscription(event.subscriptionNotification.purchaseToken);
+  const token = event.subscriptionNotification?.purchaseToken ??
+    (event.voidedPurchaseNotification?.productType === 1 ? event.voidedPurchaseNotification.purchaseToken : null);
+  if (token) await refreshGooglePlaySubscription(token);
 }

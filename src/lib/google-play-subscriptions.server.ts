@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { canRecordStoreReviewPurchase } from "./store-review.server";
 
 const packageName = "com.mesgaranties.app";
 const publisherScope = "https://www.googleapis.com/auth/androidpublisher";
@@ -140,7 +141,11 @@ export async function recordGooglePlaySubscription(
   token: string, purchase: NonNullable<ReturnType<typeof readGooglePlaySubscription>>,
   userId: string, householdId: string, checkedAt: string,
 ) {
-  if (purchase.isTest) throw new Error("google_play_test_write_refused");
+  let active = purchase.active;
+  if (purchase.isTest) {
+    if (!canRecordStoreReviewPurchase(userId)) throw new Error("google_play_test_write_refused");
+    active = paidStates.has(purchase.state) && purchase.expiresAt !== null && purchase.expiresAt > Date.now();
+  }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { error } = await supabaseAdmin.rpc("record_google_play_household_entitlement", {
     _household_id: householdId,
@@ -148,11 +153,12 @@ export async function recordGooglePlaySubscription(
     _token_hash: await googlePlayTokenHash(token),
     _linked_hash: purchase.linkedPurchaseToken ? await googlePlayTokenHash(purchase.linkedPurchaseToken) : null,
     _plan: purchase.plan,
-    _active: purchase.active,
+    _active: active,
     _expires_at: purchase.expiresAt === null ? null : new Date(purchase.expiresAt).toISOString(),
     _checked_at: checkedAt,
   });
   if (error) throw new Error("google_play_entitlement_not_saved");
+  return active;
 }
 
 export async function refreshGooglePlaySubscription(token: string) {
@@ -165,7 +171,8 @@ export async function refreshGooglePlaySubscription(token: string) {
 
   const checkedAt = new Date().toISOString();
   const purchase = await verifyGooglePlaySubscription(token, data.purchaser_id, data.household_id);
-  if (!purchase || purchase.isTest) throw new Error("google_play_notification_verification_failed");
-  await recordGooglePlaySubscription(token, purchase, data.purchaser_id, data.household_id, checkedAt);
-  if (purchase.active && !purchase.acknowledged) await acknowledgeGooglePlaySubscription(token, purchase.plan);
+  if (!purchase) throw new Error("google_play_notification_verification_failed");
+  if (purchase.isTest && !canRecordStoreReviewPurchase(data.purchaser_id)) return;
+  const active = await recordGooglePlaySubscription(token, purchase, data.purchaser_id, data.household_id, checkedAt);
+  if (active && !purchase.acknowledged) await acknowledgeGooglePlaySubscription(token, purchase.plan);
 }

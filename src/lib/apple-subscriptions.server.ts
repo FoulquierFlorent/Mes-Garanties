@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PlanId } from "./plans";
+import { canRecordStoreReviewPurchase, isStoreReviewDatabase } from "./store-review.server";
 
 const bundleId = "com.mesgaranties.app";
 const environments = {
@@ -143,7 +144,9 @@ export async function recordAppleSubscription(
   purchaserId: string,
   checkedAt: Date,
 ) {
-  if (subscription.environment !== "Production") throw new Error("apple_sandbox_write_refused");
+  if (subscription.environment === "Sandbox" && !canRecordStoreReviewPurchase(purchaserId)) {
+    throw new Error("apple_sandbox_write_refused");
+  }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: plan, error } = await supabaseAdmin.rpc("record_apple_household_entitlement", {
     _household_id: householdId,
@@ -171,7 +174,9 @@ function readNotificationHint(payload: string) {
       signedTransactionInfo: z.string().optional(),
     }).optional(),
   }).parse(readPayload(payload));
-  if (event.data?.environment !== "Production" || !event.data.signedTransactionInfo) return null;
+  if (!event.data?.signedTransactionInfo ||
+      event.data.environment !== (process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production") ||
+      (event.data.environment === "Sandbox" && !isStoreReviewDatabase())) return null;
   const hint = z.object({ originalTransactionId: z.string().regex(/^\d{1,32}$/) })
     .parse(readPayload(event.data.signedTransactionInfo));
   return hint.originalTransactionId;
@@ -185,6 +190,8 @@ export async function refreshAppleSubscriptionFromNotification(signedPayload: st
     .select("household_id, purchaser_id").eq("original_transaction_id", originalTransactionId).maybeSingle();
   if (error) throw new Error("apple_notification_lookup_failed");
   if (!data) return;
+  if (process.env["APPLE_STORE_ENVIRONMENT"] === "Sandbox" &&
+      !canRecordStoreReviewPurchase(data.purchaser_id)) return;
 
   const checkedAt = new Date();
   // Notification contents only identify the record. Apple’s HTTPS API supplies all entitlement fields.
