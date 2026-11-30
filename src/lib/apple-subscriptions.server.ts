@@ -136,3 +136,77 @@ export async function verifyAppleSubscription(originalTransactionId: string, use
   if (!response.ok) throw new Error("apple_store_verification_unavailable");
   return readAppleSubscription(await response.json(), configured, originalTransactionId, userId);
 }
+
+export async function recordAppleSubscription(
+  subscription: NonNullable<Awaited<ReturnType<typeof verifyAppleSubscription>>>,
+  householdId: string,
+  purchaserId: string,
+  checkedAt: Date,
+) {
+  if (subscription.environment !== "Production") throw new Error("apple_sandbox_write_refused");
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: plan, error } = await supabaseAdmin.rpc("record_apple_household_entitlement", {
+    _household_id: householdId,
+    _purchaser_id: purchaserId,
+    _original_transaction_id: subscription.originalTransactionId,
+    _plan: subscription.plan,
+    _active: subscription.active,
+    _expires_at: new Date(subscription.expiresAt).toISOString(),
+    _signed_at: new Date(subscription.signedAt).toISOString(),
+    _checked_at: checkedAt.toISOString(),
+  });
+  if (error) throw new Error("apple_household_entitlement_not_saved");
+  return plan;
+}
+
+function readNotificationHint(payload: string) {
+  const readPayload = (jws: string) => {
+    const [, content] = jws.split(".");
+    if (!content) throw new Error("apple_notification_invalid");
+    return JSON.parse(new TextDecoder().decode(decodeBase64(content))) as unknown;
+  };
+  const event = z.object({
+    data: z.object({
+      environment: z.enum(["Production", "Sandbox"]),
+      signedTransactionInfo: z.string().optional(),
+    }).optional(),
+  }).parse(readPayload(payload));
+  if (event.data?.environment !== "Production" || !event.data.signedTransactionInfo) return null;
+  const hint = z.object({ originalTransactionId: z.string().regex(/^\d{1,32}$/) })
+    .parse(readPayload(event.data.signedTransactionInfo));
+  return hint.originalTransactionId;
+}
+
+export async function refreshAppleSubscriptionFromNotification(signedPayload: string) {
+  const originalTransactionId = readNotificationHint(signedPayload);
+  if (!originalTransactionId) return;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data, error } = await supabaseAdmin.from("apple_household_entitlements")
+    .select("household_id, purchaser_id").eq("original_transaction_id", originalTransactionId).maybeSingle();
+  if (error) throw new Error("apple_notification_lookup_failed");
+  if (!data) return;
+
+  const checkedAt = new Date();
+  // Notification contents only identify the record. Apple’s HTTPS API supplies all entitlement fields.
+  const subscription = await verifyAppleSubscription(originalTransactionId, data.purchaser_id);
+  if (!subscription) throw new Error("apple_notification_verification_failed");
+  await recordAppleSubscription(subscription, data.household_id, data.purchaser_id, checkedAt);
+}
+
+export async function isAppleNotificationToken(value: string | null) {
+  const configured = process.env["APPLE_STORE_NOTIFICATION_TOKEN"];
+  if (!configured || !/^[a-zA-Z0-9_-]{43,128}$/.test(configured) ||
+      !value || !/^[a-zA-Z0-9_-]{43,128}$/.test(value)) return false;
+  const encoder = new TextEncoder();
+  const [expected, received] = await Promise.all(
+    [configured, value].map(async (token) =>
+      new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(token)))
+    )
+  );
+  if (!expected || !received) return false;
+  let difference = 0;
+  for (let i = 0; i < expected.length; i++) {
+    difference |= (expected[i] ?? 0) ^ (received[i] ?? 0);
+  }
+  return difference === 0;
+}

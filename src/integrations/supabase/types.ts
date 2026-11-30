@@ -14,6 +14,21 @@ export type Database = {
   }
   public: {
     Tables: {
+      apple_household_entitlements: {
+        Row: {
+          original_transaction_id: string
+          household_id: string
+          purchaser_id: string
+          plan: string
+          active: boolean
+          expires_at: string
+          signed_at: string
+          checked_at: string
+        }
+        Insert: never
+        Update: never
+        Relationships: []
+      }
       household_invitations: {
         Row: {
           accepted_by: string | null

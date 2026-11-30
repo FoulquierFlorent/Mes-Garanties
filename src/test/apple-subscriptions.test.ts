@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { readAppleSubscription } from "../lib/apple-subscriptions.server";
+import { describe, expect, it, vi } from "vitest";
+import { isAppleNotificationToken, readAppleSubscription } from "../lib/apple-subscriptions.server";
 
 const userId = "9e9873fb-db1b-4fb4-8d80-bd6c064e3a2e";
 const originalTransactionId = "2000000000001";
@@ -62,4 +62,16 @@ describe("Apple subscription verification", () => {
     expect(() => readAppleSubscription(appleResponse(), "Production", originalTransactionId, userId))
       .toThrow("apple_store_environment_mismatch");
   });
+});
+
+it("requires the scoped notification token before contacting Apple", async () => {
+  const token = "a".repeat(43);
+  vi.stubEnv("APPLE_STORE_NOTIFICATION_TOKEN", token);
+  try {
+    await expect(isAppleNotificationToken(token)).resolves.toBe(true);
+    await expect(isAppleNotificationToken("b".repeat(43))).resolves.toBe(false);
+    await expect(isAppleNotificationToken(null)).resolves.toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

@@ -21,6 +21,7 @@ class MesGarantiesStoreKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "purchase", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getTransactions", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "restorePurchases", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "finishTransactions", returnType: CAPPluginReturnPromise),
     ]
 
     private static let productIDs = [
@@ -100,6 +101,28 @@ class MesGarantiesStoreKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func restorePurchases(_ call: CAPPluginCall) {
         readTransactions(call, sync: true)
+    }
+
+    @objc func finishTransactions(_ call: CAPPluginCall) {
+        guard #available(iOS 15.0, *) else {
+            call.reject("storekit_unavailable")
+            return
+        }
+        guard let originalIDText = call.getString("originalTransactionId"),
+              let originalID = UInt64(originalIDText) else {
+            call.reject("storekit_invalid_transaction")
+            return
+        }
+
+        Task { @MainActor in
+            for await result in Transaction.unfinished {
+                guard case .verified(let transaction) = result,
+                      transaction.originalID == originalID,
+                      Self.productIDs.contains(transaction.productID) else { continue }
+                await transaction.finish()
+            }
+            call.resolve()
+        }
     }
 
     private func readTransactions(_ call: CAPPluginCall, sync: Bool) {

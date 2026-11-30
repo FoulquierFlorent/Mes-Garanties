@@ -2,15 +2,20 @@ import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Check } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { appleProductId, buyAppleProduct, hasApplePurchases, listAppleProducts, syncApplePurchases } from "@/lib/apple-purchases";
 import {
   INDIVIDUAL_PLANS,
+  SOLO_PLAN,
+  FAMILY_PLAN,
   PRO_PLANS,
   bestSavingsPercent,
   formatEuro,
   savingsPercent,
   yearlySavings,
   type PlanSpec,
+  type PlanId,
 } from "@/lib/plans";
 
 export const Route = createFileRoute("/tarifs")({
@@ -40,7 +45,7 @@ export const Route = createFileRoute("/tarifs")({
 
 type Period = "monthly" | "yearly";
 
-function PeriodToggle({ period, onChange }: { period: Period; onChange: (p: Period) => void }) {
+function PeriodToggle({ period, onChange, native }: { period: Period; onChange: (p: Period) => void; native: boolean }) {
   return (
     <div className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-3">
       <div
@@ -64,14 +69,16 @@ function PeriodToggle({ period, onChange }: { period: Period; onChange: (p: Peri
           </button>
         ))}
       </div>
-      <p className="text-sm text-muted-foreground">
+      {!native && <p className="text-sm text-muted-foreground">
         Paiement à l'année : jusqu'à {bestSavingsPercent()} % d'économies.
-      </p>
+      </p>}
     </div>
   );
 }
 
-function PlanCard({ plan, period }: { plan: PlanSpec; period: Period }) {
+type AppleOffer = { price: string | undefined; busy: boolean; buy: () => void };
+
+function PlanCard({ plan, period, apple }: { plan: PlanSpec; period: Period; apple: AppleOffer | undefined }) {
   const yearly = period === "yearly";
   return (
     <div
@@ -93,18 +100,18 @@ function PlanCard({ plan, period }: { plan: PlanSpec; period: Period }) {
         ) : (
           <>
             <p className="text-4xl font-semibold">
-              {formatEuro(yearly ? (plan.yearly ?? 0) : plan.monthly)}
+              {apple ? (apple.price ?? "Indisponible") : formatEuro(yearly ? (plan.yearly ?? 0) : plan.monthly)}
               <span className="text-base font-normal text-muted-foreground">
                 {" "}
                 / {yearly ? "an" : "mois"}
               </span>
             </p>
-            <p className="mt-1 text-sm text-muted-foreground">
+            {!apple && <p className="mt-1 text-sm text-muted-foreground">
               {yearly
                 ? `soit ${formatEuro((plan.yearly ?? 0) / 12)} par mois`
                 : `ou ${formatEuro(plan.yearly ?? 0)} par an`}
-            </p>
-            {yearly && (
+            </p>}
+            {yearly && !apple && (
               <p className="mt-3 inline-block rounded-full bg-accent/10 px-3 py-1 text-sm text-accent">
                 Vous économisez {formatEuro(yearlySavings(plan))} ({savingsPercent(plan)} %)
               </p>
@@ -122,7 +129,11 @@ function PlanCard({ plan, period }: { plan: PlanSpec; period: Period }) {
         ))}
       </ul>
 
-      {plan.soon ? (
+      {apple ? (
+        <Button className="mt-8 w-full" disabled={!apple.price || apple.busy} onClick={apple.buy}>
+          {plan.cta}
+        </Button>
+      ) : plan.soon ? (
         <Button className="mt-8 w-full" variant="outline" disabled>
           {plan.cta} — bientôt
         </Button>
@@ -137,20 +148,107 @@ function PlanCard({ plan, period }: { plan: PlanSpec; period: Period }) {
 
 function Tarifs() {
   const [period, setPeriod] = useState<Period>("monthly");
+  const [native, setNative] = useState(false);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const inProgress = useRef(false);
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!hasApplePurchases()) return;
+    setNative(true);
+    let current = true;
+    void listAppleProducts().then(({ products }) => {
+      if (current) setPrices(Object.fromEntries(products.map((product) => [product.id, product.displayPrice])));
+    }).catch(() => {
+      if (current) setMessage("Impossible de charger les prix de l’App Store. Rouvrez cette page pour réessayer.");
+    });
+    async function refreshTransactions() {
+      if (document.visibilityState !== "visible" || inProgress.current) return;
+      inProgress.current = true;
+      setBusy(true);
+      try {
+        if (await syncApplePurchases(false) === "active") {
+          await queryClient.invalidateQueries({ queryKey: ["household"] });
+        }
+      } catch {
+        // The public pricing page also opens before sign-in.
+      } finally {
+        inProgress.current = false;
+        if (current) setBusy(false);
+      }
+    }
+    void refreshTransactions();
+    document.addEventListener("visibilitychange", refreshTransactions);
+    return () => {
+      current = false;
+      document.removeEventListener("visibilitychange", refreshTransactions);
+    };
+  }, [queryClient]);
+
+  async function runPurchase(productId?: string) {
+    if (inProgress.current) return;
+    inProgress.current = true;
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = productId ? await buyAppleProduct(productId) : await syncApplePurchases(true);
+      if (result === "active") {
+        await queryClient.invalidateQueries({ queryKey: ["household"] });
+        setMessage("Votre abonnement est actif.");
+      } else if (result === "sandbox") {
+        setMessage("Transaction de test vérifiée.");
+      } else if (result === "pending") {
+        setMessage("Apple attend encore la confirmation de l’achat.");
+      } else if (result === "unconfirmed") {
+        setMessage(productId ? "Achat en cours de vérification. Si besoin, utilisez Restaurer mes achats." : "Aucun abonnement actif n’a été retrouvé pour ce compte.");
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === "Connectez-vous pour gérer vos achats.") {
+        setMessage(error.message);
+        return;
+      }
+      setMessage("Impossible de confirmer l’achat. Vérifiez que vous êtes connecté au compte propriétaire de votre foyer, puis utilisez Restaurer mes achats.");
+    } finally {
+      setBusy(false);
+      inProgress.current = false;
+    }
+  }
+
+  function appleOffer(plan: Exclude<PlanId, "gratuit">): AppleOffer | undefined {
+    if (!native) return undefined;
+    const productId = appleProductId(plan, period);
+    return { price: prices[productId], busy, buy: () => { void runPurchase(productId); } };
+  }
 
   return (
     <main className="mx-auto max-w-6xl px-5 py-20">
       <h1 className="text-5xl">Tarifs</h1>
       <RightBanner variant="whisper" offset={4} className="mt-3" />
       <p className="mt-4 max-w-2xl text-muted-foreground">
-        Le plan Gratuit est accessible dès maintenant. Les abonnements payants arrivent bientôt.
+        {native
+          ? "Les abonnements se renouvellent automatiquement. Vous pouvez les gérer depuis votre compte Apple."
+          : "Le plan Gratuit est accessible dès maintenant. Les abonnements payants arrivent bientôt."}
       </p>
 
-      <PeriodToggle period={period} onChange={setPeriod} />
+      <PeriodToggle period={period} onChange={setPeriod} native={native} />
+      {native && (
+        <div className="mt-4 space-y-2">
+          <Button variant="outline" disabled={busy} onClick={() => { void runPurchase(); }}>Restaurer mes achats</Button>
+          <p className="text-sm text-muted-foreground" role="status">{message}</p>
+          {message === "Connectez-vous pour gérer vos achats." && <Link to="/auth" className="text-sm underline">Se connecter</Link>}
+          <p className="text-sm text-muted-foreground">
+            <Link to="/cgu" className="underline">Conditions d’utilisation</Link>
+            {" · "}
+            <Link to="/confidentialite" className="underline">Confidentialité</Link>
+          </p>
+        </div>
+      )}
 
       <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {INDIVIDUAL_PLANS.map((p) => (
-          <PlanCard key={p.name} plan={p} period={period} />
+          <PlanCard key={p.name} plan={p} period={period} apple={p === SOLO_PLAN ? appleOffer("solo") : p === FAMILY_PLAN ? appleOffer("famille") : undefined} />
         ))}
       </div>
 
@@ -162,7 +260,7 @@ function Tarifs() {
         </p>
         <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
           {PRO_PLANS.map((p) => (
-            <PlanCard key={p.name} plan={p} period={period} />
+            <PlanCard key={p.name} plan={p} period={period} apple={appleOffer("titane")} />
           ))}
           <ul className="grid gap-3 self-center text-sm sm:grid-cols-2">
             {PRO_PLANS.flatMap((p) => p.items).map((i) => (
