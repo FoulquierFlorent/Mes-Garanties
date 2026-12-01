@@ -154,27 +154,57 @@ class MesGarantiesStoreKitPlugin: CAPPlugin, CAPBridgedPlugin {
 class MesGarantiesOAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPresentationContextProviding {
     let identifier = "MesGarantiesOAuthPlugin"
     let jsName = "MesGarantiesOAuth"
-    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise)]
+    let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "authenticateStaging", returnType: CAPPluginReturnPromise),
+    ]
     private var authSession: ASWebAuthenticationSession?
     private var pendingCall: CAPPluginCall?
     private var timeout: DispatchWorkItem?
 
     @objc func authenticate(_ call: CAPPluginCall) {
+        startAuthentication(call, staging: false)
+    }
+
+    @objc func authenticateStaging(_ call: CAPPluginCall) {
+        startAuthentication(call, staging: true)
+    }
+
+    private func startAuthentication(_ call: CAPPluginCall, staging: Bool) {
         DispatchQueue.main.async {
             guard self.pendingCall == nil else { call.reject("oauth_busy"); return }
             guard let rawURL = call.getString("url"), let url = URL(string: rawURL),
                   let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  url.scheme == "https", ["mesgaranties.com", "www.mesgaranties.com"].contains(url.host ?? ""),
-                  url.path == "/~oauth/initiate", url.user == nil, url.password == nil,
-                  url.port == nil, url.fragment == nil,
-                  let items = parts.queryItems, items.count == 3,
-                  let state = items.first(where: { $0.name == "state" })?.value,
-                  state.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-                  let provider = items.first(where: { $0.name == "provider" })?.value,
-                  ["apple", "google", "lovable"].contains(provider),
-                  items.first(where: { $0.name == "redirect_uri" })?.value == "https://\(url.host ?? "")/native-oauth-callback.html",
+                  url.scheme == "https", url.user == nil, url.password == nil,
+                  url.port == nil, url.fragment == nil, let items = parts.queryItems,
                   self.bridge?.viewController?.view.window != nil else {
                 call.reject("invalid_oauth_request"); return
+            }
+            if staging {
+                // Separate Supabase PKCE flow. Never allow an arbitrary provider host or redirect.
+                guard let webURL = self.bridge?.webView?.url,
+                      webURL.scheme == "https", webURL.host == "mes-garanties-staging.foulquier-f.workers.dev",
+                      webURL.port == nil, webURL.user == nil, webURL.password == nil,
+                      url.host == "suavbysbjsrfjwwolrnt.supabase.co", url.path == "/auth/v1/authorize",
+                      items.count == 4, Set(items.map { $0.name }) == Set(["provider", "redirect_to", "code_challenge", "code_challenge_method"]),
+                      let provider = items.first(where: { $0.name == "provider" })?.value,
+                      ["apple", "google"].contains(provider),
+                      items.first(where: { $0.name == "redirect_to" })?.value == "com.mesgaranties.app://oauth-callback",
+                      items.first(where: { $0.name == "code_challenge_method" })?.value?.lowercased() == "s256",
+                      let challenge = items.first(where: { $0.name == "code_challenge" })?.value,
+                      challenge.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+                    call.reject("invalid_staging_oauth_request"); return
+                }
+            } else {
+                guard ["mesgaranties.com", "www.mesgaranties.com"].contains(url.host ?? ""),
+                      url.path == "/~oauth/initiate", items.count == 3,
+                      let state = items.first(where: { $0.name == "state" })?.value,
+                      state.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                      let provider = items.first(where: { $0.name == "provider" })?.value,
+                      ["apple", "google", "lovable"].contains(provider),
+                      items.first(where: { $0.name == "redirect_uri" })?.value == "https://\(url.host ?? "")/native-oauth-callback.html" else {
+                    call.reject("invalid_oauth_request"); return
+                }
             }
             self.pendingCall = call
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "com.mesgaranties.app") { callback, error in
@@ -189,9 +219,20 @@ class MesGarantiesOAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
                     }
                     guard error == nil, let callback = callback,
                           callback.scheme == "com.mesgaranties.app", callback.host == "oauth-callback",
-                          callback.path.isEmpty, callback.query == nil, callback.user == nil,
+                          callback.path.isEmpty, callback.user == nil,
                           callback.password == nil, callback.port == nil else {
                         pending.reject("oauth_failed"); return
+                    }
+                    if staging {
+                        guard callback.fragment == nil,
+                              let callbackItems = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+                              callbackItems.count == 1, callbackItems.first?.name == "code",
+                              let code = callbackItems.first?.value,
+                              code.range(of: "^[A-Za-z0-9._~-]{1,2048}$", options: .regularExpression) != nil else {
+                            pending.reject("invalid_staging_oauth_callback"); return
+                        }
+                    } else {
+                        guard callback.query == nil else { pending.reject("oauth_failed"); return }
                     }
                     pending.resolve(["url": callback.absoluteString])
                 }
