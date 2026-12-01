@@ -21,6 +21,10 @@ on:
         description: "Certificat public du destinataire, encodé en Base64 (optionnel)"
         required: false
         type: string
+      archived_build_5_envelope:
+        description: "Enveloppe chiffrée de récupération de l’IPA autorisé 1.0 (5)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -30,9 +34,86 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  upload-archived-build-5:
+    name: Transmettre uniquement l’IPA de préproduction signé 1.0 (5)
+    if: >-
+      github.repository == 'FoulquierFlorent/Mes-Garanties' &&
+      github.ref == 'refs/heads/mes-garanties-play-billing' &&
+      github.event_name == 'workflow_dispatch' &&
+      !github.event.repository.private &&
+      inputs.upload_to_testflight && inputs.archived_build_5_envelope != ''
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    environment: "staging."
+    permissions:
+      actions: read
+    steps:
+      - name: Télécharger l’archive chiffrée de la révision validée
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/testflight-upload"
+          gh run download 46666055801 --repo "$GITHUB_REPOSITORY" \
+            --name mes-garanties-ios-signed-encrypted --dir "$RUNNER_TEMP/testflight-upload"
+
+      - name: Restaurer, contrôler et transmettre l’IPA autorisé
+        shell: bash
+        env:
+          DECRYPTION_ENVELOPE: ${{ inputs.archived_build_5_envelope }}
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/testflight-upload"
+          trap 'rm -rf "$work"' EXIT
+          openssl3="$(brew --prefix openssl@3)/bin/openssl"
+          [[ "$APP_STORE_CONNECT_KEY_ID" =~ ^[A-Z0-9]{10}$ ]]
+          [[ "$APP_STORE_CONNECT_ISSUER_ID" =~ ^[A-Fa-f0-9-]{36}$ ]]
+          test -n "$APP_STORE_CONNECT_PRIVATE_KEY"
+          [[ "$DECRYPTION_ENVELOPE" =~ ^[A-Za-z0-9+/=]+$ && "${#DECRYPTION_ENVELOPE}" -lt 6000 ]]
+          printf '%s' "$DECRYPTION_ENVELOPE" | base64 --decode > "$work/recipient-key.cms"
+          printf '%s' "$IOS_CERTIFICATE_BASE64" | base64 --decode > "$work/signing.p12"
+          "$openssl3" pkcs12 -legacy -in "$work/signing.p12" -nocerts -nodes \
+            -passin env:IOS_CERTIFICATE_PASSWORD -out "$work/signing.key"
+          "$openssl3" cms -decrypt -binary -inform DER -in "$work/recipient-key.cms" \
+            -inkey "$work/signing.key" -out "$work/recipient.key"
+          "$openssl3" cms -decrypt -binary -inform DER -in "$work/MesGaranties.ipa.cms" \
+            -inkey "$work/recipient.key" -out "$work/MesGaranties.ipa"
+          rm -f "$work/signing.p12" "$work/signing.key" "$work/recipient.key"
+
+          expected="c60dcde5b1eebb8c870624e0f75dea4d8a8e9d1eea782aa6c9d18787fdc35665"
+          actual="$(shasum -a 256 "$work/MesGaranties.ipa" | awk '{print $1}')"
+          [[ "$actual" == "$expected" ]]
+          ditto -x -k "$work/MesGaranties.ipa" "$work/inspection"
+          app="$work/inspection/Payload/App.app"
+          plist="$app/Info.plist"
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")" == com.mesgaranties.app ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" == 1.0 ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" == 5 ]]
+          codesign --verify --deep --strict "$app"
+
+          key_dir="$work/private_keys"
+          mkdir "$key_dir"
+          key="$key_dir/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          if [[ "$APP_STORE_CONNECT_PRIVATE_KEY" == *"BEGIN PRIVATE KEY"* ]]; then
+            printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$key"
+          else
+            printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | tr -d '\r\n ' | base64 --decode > "$key"
+          fi
+          API_PRIVATE_KEYS_DIR="$key_dir" xcrun altool --upload-app \
+            --type ios --file "$work/MesGaranties.ipa" \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+
   build-and-sign-ios:
     name: Compilation iOS signée (App Store / TestFlight)
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && inputs.archived_build_5_envelope == '' }}
     runs-on: macos-26-intel
     timeout-minutes: 60
 
