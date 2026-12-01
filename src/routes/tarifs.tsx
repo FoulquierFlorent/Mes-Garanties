@@ -212,6 +212,8 @@ function Tarifs() {
         setMessage("La boutique attend encore la confirmation de l’achat.");
       } else if (result === "unchanged") {
         setMessage("Cette formule et cette durée sont déjà actives.");
+      } else if (result === "checkout_blocked") {
+        setMessage("Un achat est peut-être en cours ou en attente de vérification. Vérifiez la boutique d’origine ou utilisez Restaurer mes achats avant de réessayer.");
       } else if (result === "already_subscribed") {
         setMessage("Un abonnement Mes Garanties est déjà actif ou en attente. Gérez-le dans la boutique d’origine ou utilisez Restaurer mes achats.");
       } else if (result === "unconfirmed") {
