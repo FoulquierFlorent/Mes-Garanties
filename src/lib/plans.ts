@@ -51,13 +51,13 @@ export const FAMILY_PLAN: PlanSpec = {
 
 export const TITANE_PLAN: PlanSpec = {
   name: "Mes garanties Titane",
-  description: "Pour les indépendants et les entrepreneurs qui suivent leur matériel professionnel.",
+  description: "Suivez votre matériel professionnel, exportez vos factures en ZIP et générez votre dossier assurance PDF.",
   monthly: 9.99,
   yearly: 99.99,
   items: [
     "Export comptable zippé des factures",
     "Suivi du parc de matériel",
-    "Dossier assurance pro",
+    "Dossier assurance en PDF",
   ],
   cta: "Choisir Titane",
 };

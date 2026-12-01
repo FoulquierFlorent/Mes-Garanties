@@ -6,7 +6,12 @@ type PlayOffer = { productId: string; basePlanId: string; displayPrice: string }
 const store = registerPlugin<{
   getProducts(): Promise<{ products: PlayOffer[] }>;
   getPurchases(): Promise<{ purchaseTokens: string[] }>;
-  purchase(input: { productId: string; basePlanId: string; accountReference: string }): Promise<
+  purchase(input: {
+    productId: string;
+    basePlanId: string;
+    accountReference: string;
+    replacement?: { purchaseToken: string; productId: string };
+  }): Promise<
     { status: "purchased"; purchaseToken: string } | { status: "pending" | "cancelled" | "already_subscribed" }
   >;
 }>("MesGarantiesPlayBilling");
@@ -25,16 +30,26 @@ export async function listGooglePlayProducts() {
 
 export async function buyGooglePlayProduct(offerId: string) {
   const [productId, basePlanId] = offerId.split(".");
-  if (!productId || !basePlanId) throw new Error("google_play_invalid_offer");
+  if ((productId !== "solo" && productId !== "famille" && productId !== "titane") ||
+      (basePlanId !== "monthly" && basePlanId !== "yearly") ||
+      offerId !== `${productId}.${basePlanId}`) throw new Error("google_play_invalid_offer");
   const { session, householdId } = await purchaseContext();
   const headers = { Authorization: `Bearer ${session.access_token}` };
-  const start = await startGooglePlayPurchase({ data: { householdId }, headers });
-  if (start.status === "already_subscribed") return start.status;
-  const { accountReference } = start;
-  const result = await store.purchase({ productId, basePlanId, accountReference });
+  const { purchaseTokens } = await store.getPurchases();
+  if (purchaseTokens.length > 1) return "already_subscribed" as const;
+  const [oldPurchaseToken] = purchaseTokens;
+  const start = await startGooglePlayPurchase({ data: { householdId, productId, basePlanId, oldPurchaseToken }, headers });
+  if (start.status !== "ready") return start.status;
+  const { accountReference, oldProductId } = start;
+  if (Boolean(oldPurchaseToken) !== Boolean(oldProductId)) return "already_subscribed" as const;
+  const replacement = oldPurchaseToken && oldProductId ? { purchaseToken: oldPurchaseToken, productId: oldProductId } : undefined;
+  const result = await store.purchase({ productId, basePlanId, accountReference, ...(replacement && { replacement }) });
   if (result.status !== "purchased") return result.status;
 
-  return checkGooglePlayPurchase({ data: { householdId, purchaseToken: result.purchaseToken }, headers });
+  return checkGooglePlayPurchase({
+    data: { householdId, purchaseToken: result.purchaseToken, oldPurchaseToken },
+    headers,
+  });
 }
 
 export async function syncGooglePlayPurchases() {

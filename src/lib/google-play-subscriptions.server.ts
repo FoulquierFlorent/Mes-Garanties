@@ -117,6 +117,18 @@ export async function verifyGooglePlaySubscription(purchaseToken: string, userId
   return readGooglePlaySubscription(await response.json(), accountReference);
 }
 
+export function canReplaceGooglePlaySubscription(
+  purchase: NonNullable<ReturnType<typeof readGooglePlaySubscription>>,
+  effectivePlan: string,
+  userId: string,
+  now = Date.now(),
+) {
+  return purchase.plan === effectivePlan && purchase.acknowledged &&
+    (purchase.state === "SUBSCRIPTION_STATE_ACTIVE" || purchase.state === "SUBSCRIPTION_STATE_CANCELED") &&
+    purchase.expiresAt !== null && purchase.expiresAt > now &&
+    (!purchase.isTest || canRecordStoreReviewPurchase(userId));
+}
+
 export async function googlePlayTokenHash(token: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(token)));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");

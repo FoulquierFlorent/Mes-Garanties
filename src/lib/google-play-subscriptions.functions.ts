@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 const householdId = z.string().uuid();
+const purchaseToken = z.string().regex(/^[a-zA-Z0-9_.~-]{1,2048}$/);
 type AuthenticatedClient = typeof import("@/integrations/supabase/client").supabase;
 
 async function requireOwner(client: AuthenticatedClient, id: string, userId: string) {
@@ -15,22 +16,48 @@ async function requireOwner(client: AuthenticatedClient, id: string, userId: str
 
 export const startGooglePlayPurchase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator(z.object({ householdId }))
+  .inputValidator(z.object({
+    householdId,
+    productId: z.enum(["solo", "famille", "titane"]),
+    basePlanId: z.enum(["monthly", "yearly"]),
+    oldPurchaseToken: purchaseToken.optional(),
+  }))
   .handler(async ({ context, data }) => {
     await requireOwner(context.supabase, data.householdId, context.userId);
     const { data: plan, error } = await context.supabase.rpc("get_household_effective_plan", {
       _household_id: data.householdId,
     });
     if (error || !plan) throw new Error("google_play_subscription_check_failed");
-    if (plan !== "gratuit") return { status: "already_subscribed" as const };
-    const { googlePlayAccountReference } = await import("./google-play-subscriptions.server");
+    const { googlePlayAccountReference, googlePlayTokenHash, verifyGooglePlaySubscription, canReplaceGooglePlaySubscription } =
+      await import("./google-play-subscriptions.server");
+    let oldProductId: string | undefined;
+    if (data.oldPurchaseToken) {
+      const current = await verifyGooglePlaySubscription(data.oldPurchaseToken, context.userId, data.householdId);
+      if (!current || !canReplaceGooglePlaySubscription(current, plan, context.userId)) {
+        return { status: "already_subscribed" as const };
+      }
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data: entitlement, error: entitlementError } = await supabaseAdmin
+        .from("google_play_household_entitlements").select("token_hash")
+        .eq("token_hash", await googlePlayTokenHash(data.oldPurchaseToken))
+        .eq("household_id", data.householdId).eq("purchaser_id", context.userId)
+        .eq("active", true).eq("superseded", false).maybeSingle();
+      if (entitlementError) throw new Error("google_play_subscription_check_failed");
+      if (!entitlement) return { status: "already_subscribed" as const };
+      if (current.plan === data.productId && current.period === data.basePlanId) {
+        return { status: "unchanged" as const };
+      }
+      oldProductId = current.plan;
+    } else if (plan !== "gratuit") {
+      return { status: "already_subscribed" as const };
+    }
     const accountReference = await googlePlayAccountReference(context.userId, data.householdId);
-    return { status: "ready" as const, accountReference };
+    return { status: "ready" as const, accountReference, oldProductId };
   });
 
 export const checkGooglePlayPurchase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator(z.object({ householdId, purchaseToken: z.string().regex(/^[a-zA-Z0-9_.~-]{1,2048}$/) }))
+  .inputValidator(z.object({ householdId, purchaseToken, oldPurchaseToken: purchaseToken.optional() }))
   .handler(async ({ context, data }) => {
     await requireOwner(context.supabase, data.householdId, context.userId);
     const { verifyGooglePlaySubscription, recordGooglePlaySubscription, acknowledgeGooglePlaySubscription } =
@@ -38,6 +65,8 @@ export const checkGooglePlayPurchase = createServerFn({ method: "POST" })
     const checkedAt = new Date().toISOString();
     const purchase = await verifyGooglePlaySubscription(data.purchaseToken, context.userId, data.householdId);
     if (!purchase) return "unconfirmed" as const;
+    if (data.oldPurchaseToken && (data.purchaseToken === data.oldPurchaseToken ||
+        purchase.linkedPurchaseToken !== data.oldPurchaseToken)) return "unconfirmed" as const;
     if (purchase.isTest) {
       if (purchase.state === "SUBSCRIPTION_STATE_PENDING") return "pending" as const;
       const { canRecordStoreReviewPurchase } = await import("./store-review.server");
