@@ -11,11 +11,17 @@ on:
         options:
           - debug-apk
           - release-aab
+          - play-staging-aab
           - both
       version_code:
         description: "Code de version Android à utiliser pour l’AAB, selon les versions déjà chargées dans Play Console"
         required: false
         type: string
+      initialize_play_upload_key:
+        description: "Générer la nouvelle clé Play de préproduction lors de la première exécution"
+        required: false
+        default: false
+        type: boolean
       test_origin:
         description: "Origine HTTPS du serveur de test (vide pour le site principal)"
         required: false
@@ -27,11 +33,16 @@ permissions:
 jobs:
   build-android:
     name: Compilation Android (API 36)
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/mes-garanties-play-billing' && !github.event.repository.private
     runs-on: ubuntu-latest
+    environment: "staging."
+    timeout-minutes: 20
 
     steps:
       - name: Récupération du code source
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Installation de Bun
         uses: oven-sh/setup-bun@v2
@@ -57,6 +68,30 @@ jobs:
             exit 1
           fi
           echo "MES_GARANTIES_ANDROID_VERSION_CODE=$MES_GARANTIES_ANDROID_VERSION_CODE" >> "$GITHUB_ENV"
+
+      - name: Vérifier les paramètres de la recette Play
+        if: ${{ inputs.build_type == 'play-staging-aab' }}
+        env:
+          TEST_ORIGIN: ${{ inputs.test_origin }}
+          INITIALIZE: ${{ inputs.initialize_play_upload_key }}
+          BACKUP: ${{ secrets.STAGING_ANDROID_UPLOAD_P12 }}
+          FINGERPRINT: ${{ vars.STAGING_ANDROID_UPLOAD_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$MES_GARANTIES_ANDROID_VERSION_CODE" || "$MES_GARANTIES_ANDROID_VERSION_CODE" -lt 2 ||
+                "$TEST_ORIGIN" != "https://mes-garanties-staging.foulquier-f.workers.dev" ]]; then
+            echo "::error::Indiquer un code supérieur à 1 et l’origine Cloudflare de préproduction."
+            exit 1
+          fi
+          if [[ "$INITIALIZE" == "true" ]]; then
+            if [[ -n "$BACKUP" || -n "$FINGERPRINT" ]]; then
+              echo "::error::Une nouvelle clé Play est déjà enregistrée."
+              exit 1
+            fi
+          elif [[ -z "$BACKUP" || ! "$FINGERPRINT" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]]; then
+            echo "::error::La clé et son empreinte doivent être configurées dans staging."
+            exit 1
+          fi
 
       - name: Vérification du SDK Android préinstallé et installation de l'API 36
         run: |
@@ -131,6 +166,89 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew bundleRelease --no-daemon
+
+      - name: Signer et vérifier l’AAB Play de préproduction
+        if: ${{ inputs.build_type == 'play-staging-aab' }}
+        env:
+          INITIALIZE: ${{ inputs.initialize_play_upload_key }}
+          BACKUP: ${{ secrets.STAGING_ANDROID_UPLOAD_P12 }}
+          EXPECTED_SHA256: ${{ vars.STAGING_ANDROID_UPLOAD_SHA256 }}
+          WRAPPING_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          WRAPPING_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$WRAPPING_KEYSTORE" || -z "$WRAPPING_PASSWORD" ]]; then
+            echo "::error::Les secrets de récupération de la clé Play sont indisponibles."
+            exit 1
+          fi
+          # Stable password for this PKCS#12. The two existing signing secrets
+          # act as recovery material and are not changed by this workflow.
+          ANDROID_KEYSTORE_PASSWORD="$(printf '%s\n' 'Mes Garanties Play upload key v1' "$WRAPPING_KEYSTORE" "$WRAPPING_PASSWORD" | sha256sum | cut -d' ' -f1)"
+          echo "::add-mask::$ANDROID_KEYSTORE_PASSWORD"
+          unset WRAPPING_KEYSTORE WRAPPING_PASSWORD
+          export ANDROID_KEYSTORE_PASSWORD
+          export ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          export ANDROID_KEY_ALIAS="mes-garanties-play-upload"
+          keydir="$(mktemp -d "$RUNNER_TEMP/mes-garanties-play.XXXXXX")"
+          trap 'rm -rf "$keydir"' EXIT
+          export ANDROID_KEYSTORE_PATH="$keydir/upload.p12"
+          output="$RUNNER_TEMP/mes-garanties-play-output"
+          mkdir -p "$output"
+          if [[ "$INITIALIZE" == "true" ]]; then
+            keytool -genkeypair -storetype PKCS12 -keyalg RSA -keysize 3072 \
+              -validity 10000 -dname "CN=Mes Garanties Play Upload, O=Mes Garanties, C=FR" \
+              -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_PATH" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD
+          else
+            printf '%s' "$BACKUP" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          fi
+          unset BACKUP
+          keytool -exportcert -rfc -alias "$ANDROID_KEY_ALIAS" \
+            -keystore "$ANDROID_KEYSTORE_PATH" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -file "$output/Mes-Garanties-nouveau-certificat-importation.pem"
+          cert="$output/Mes-Garanties-nouveau-certificat-importation.pem"
+          actual="$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2)"
+          if [[ "$INITIALIZE" != "true" && "$actual" != "$EXPECTED_SHA256" ]]; then
+            echo "::error::L’empreinte de la clé Play diffère de celle enregistrée."
+            exit 1
+          fi
+          ./gradlew bundleRelease --no-daemon
+          bundle="app/build/outputs/bundle/release/app-release.aab"
+          jarsigner -verify "$bundle" > "$keydir/signature.txt"
+          grep -Fq 'jar verified.' "$keydir/signature.txt"
+          signed="$(keytool -printcert -jarfile "$bundle" | awk '/SHA256:/{print $2; exit}')"
+          [[ "$signed" == "$actual" ]]
+          cp "$bundle" "$output/mes-garanties-play-staging.aab"
+          if [[ "$INITIALIZE" == "true" ]]; then
+            cp "$ANDROID_KEYSTORE_PATH" "$output/Mes-Garanties-Play-upload.p12"
+          fi
+          {
+            openssl x509 -in "$cert" -noout -fingerprint -sha1
+            openssl x509 -in "$cert" -noout -fingerprint -sha256
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Conserver le certificat public et l’AAB de recette
+        if: ${{ inputs.build_type == 'play-staging-aab' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mes-garanties-play-staging-signed
+          path: |
+            ${{ runner.temp }}/mes-garanties-play-output/Mes-Garanties-nouveau-certificat-importation.pem
+            ${{ runner.temp }}/mes-garanties-play-output/mes-garanties-play-staging.aab
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Conserver le keystore chiffré de la nouvelle clé
+        if: ${{ inputs.build_type == 'play-staging-aab' && inputs.initialize_play_upload_key }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mes-garanties-play-upload-backup
+          path: ${{ runner.temp }}/mes-garanties-play-output/Mes-Garanties-Play-upload.p12
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Nettoyage de la clé temporaire
         if: always()
