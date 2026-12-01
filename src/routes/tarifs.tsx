@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { readStoreCheckoutState } from "@/lib/purchase-context";
 import { buyGooglePlayProduct, hasGooglePlayPurchases, listGooglePlayProducts, syncGooglePlayPurchases } from "@/lib/google-play-purchases";
 import { appleProductId, buyAppleProduct, hasApplePurchases, listAppleProducts, syncApplePurchases } from "@/lib/apple-purchases";
 import {
@@ -156,6 +157,7 @@ function Tarifs() {
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [checkoutState, setCheckoutState] = useState<Awaited<ReturnType<typeof readStoreCheckoutState>>>(null);
   const inProgress = useRef(false);
   const queryClient = useQueryClient();
 
@@ -182,8 +184,12 @@ function Tarifs() {
       } catch {
         // The public pricing page also opens before sign-in.
       } finally {
+        const state = await readStoreCheckoutState().catch(() => null);
         inProgress.current = false;
-        if (current) setBusy(false);
+        if (current) {
+          setCheckoutState(state);
+          setBusy(false);
+        }
       }
     }
     void refreshTransactions();
@@ -203,6 +209,7 @@ function Tarifs() {
       const buy = store === "apple" ? buyAppleProduct : buyGooglePlayProduct;
       const restore = store === "apple" ? () => syncApplePurchases(true) : syncGooglePlayPurchases;
       const result = productId ? await buy(productId) : await restore();
+      setCheckoutState(await readStoreCheckoutState().catch(() => null));
       if (result === "active") {
         await queryClient.invalidateQueries({ queryKey: ["household"] });
         setMessage("Votre abonnement est actif.");
@@ -237,6 +244,8 @@ function Tarifs() {
     return { price: prices[productId], busy, buy: () => { void runPurchase(productId); } };
   }
 
+  const originStore = checkoutState?.unresolved_store;
+  const otherStore = (originStore === "apple" || originStore === "google") && originStore !== store;
   return (
     <main className="mx-auto max-w-6xl px-5 py-20">
       <h1 className="text-5xl">Tarifs</h1>
@@ -252,6 +261,24 @@ function Tarifs() {
         <div className="mt-4 space-y-2">
           <Button variant="outline" disabled={busy} onClick={() => { void runPurchase(); }}>Restaurer mes achats</Button>
           <p className="text-sm text-muted-foreground" role="status">{message}</p>
+          {otherStore && (
+            <p className="text-sm text-muted-foreground">
+              Un achat reste à vérifier dans {storeName[originStore]}. Ouvrez Mes Garanties sur un appareil utilisant cette boutique, puis choisissez « Restaurer mes achats ». Si vous n’avez plus accès à cet appareil, <Link to="/aide" className="underline">contactez l’assistance</Link>.
+            </p>
+          )}
+          {checkoutState?.billing_overlap && (
+            <div className="rounded-md border p-3 text-sm" role="status">
+              <p className="font-medium">Deux abonnements actifs pour ce foyer</p>
+              <p>Vérifiez les reçus de l’App Store et de Google Play. Si vous avez payé deux fois, contactez la boutique qui a encaissé le paiement à rembourser. Résilier un abonnement arrête son renouvellement. Le remboursement se demande séparément.</p>
+              <p className="mt-1">
+                <a className="underline" href="https://reportaproblem.apple.com/">Vérifier mes achats Apple</a>
+                {" · "}
+                <a className="underline" href="https://support.google.com/googleplay/answer/2479637?hl=fr">Remboursements Google Play</a>
+                {" · "}
+                <Link to="/aide" className="underline">Assistance Mes Garanties</Link>
+              </p>
+            </div>
+          )}
           {message === "Connectez-vous pour gérer vos achats." && <Link to="/auth" className="text-sm underline">Se connecter</Link>}
           <p className="text-sm text-muted-foreground">
             <Link to="/cgu" className="underline">Conditions d’utilisation</Link>
