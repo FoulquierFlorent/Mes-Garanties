@@ -34,6 +34,13 @@ describe("Google Play subscription verification", () => {
     expect(readGooglePlaySubscription(response(), "b".repeat(64), now)).toBeNull();
   });
 
+  it("uses the store's purchase start time and leaves missing evidence unresolved", () => {
+    const startTime = "2026-11-29T12:15:00Z";
+    expect(readGooglePlaySubscription({ ...response(), startTime }, account, now)?.purchasedAt)
+      .toBe(Date.parse(startTime));
+    expect(readGooglePlaySubscription(response(), account, now)?.purchasedAt).toBeUndefined();
+  });
+
   it("keeps a cancelled subscription active until expiration and blocks held purchases", () => {
     expect(readGooglePlaySubscription(response("SUBSCRIPTION_STATE_CANCELED"), account, now)?.active).toBe(true);
     expect(readGooglePlaySubscription(response("SUBSCRIPTION_STATE_CANCELED", "2026-11-29T00:00:00Z"), account, now)?.active).toBe(false);

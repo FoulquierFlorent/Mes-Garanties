@@ -43,6 +43,12 @@ describe("Apple subscription verification", () => {
     expect(check(appleResponse())).toMatchObject({ plan: "famille", active: true });
   });
 
+  it("distinguishes the original purchase from a current transaction and its signature", () => {
+    expect(check(appleResponse({ originalPurchaseDate: 700, purchaseDate: 800, signedDate: 900 })))
+      .toMatchObject({ purchasedAt: 700, currentPurchaseAt: 800, signedAt: 900 });
+    expect(check(appleResponse())?.purchasedAt).toBeUndefined();
+  });
+
   it("declines another account, unknown products and mismatched transaction IDs", () => {
     expect(check(appleResponse({ appAccountToken: "3d56c9e1-b081-4f4b-925c-43aa93503f48" }))).toBeNull();
     expect(check(appleResponse({ productId: "com.mesgaranties.app.unknown" }))).toBeNull();

@@ -51,6 +51,10 @@ describe("contrôle avant achat Apple", () => {
       data: { householdId: "household", productId: "com.mesgaranties.app.solo.monthly" },
       headers: { Authorization: "Bearer fixture" },
     });
+    expect(methods.validate).toHaveBeenCalledExactlyOnceWith({
+      data: { householdId: "household", originalTransactionId: "123", reservationId: "reservation" },
+      headers: { Authorization: "Bearer fixture" },
+    });
     expect(methods.finishTransactions).toHaveBeenCalledExactlyOnceWith({ originalTransactionId: "123" });
   });
 
