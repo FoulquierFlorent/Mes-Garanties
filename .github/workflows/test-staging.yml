@@ -1,0 +1,42 @@
+name: Isolated Supabase migration tests
+
+on:
+  push:
+    branches: [mes-garanties-play-billing]
+    paths:
+      - '.github/workflows/test-staging.yml'
+      - 'drizzle/migrations/*.sql'
+      - 'supabase/tests/*.sql'
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.84.2
+      - name: Apply migrations to a new local stack and test replacement rights
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging="$(mktemp -d "$RUNNER_TEMP/mes-garanties-supabase.XXXXXX")"
+          cd "$staging"
+          supabase init
+          mkdir -p supabase/migrations supabase/tests
+          index=0
+          for file in "$GITHUB_WORKSPACE"/drizzle/migrations/*.sql; do
+            printf -v prefix '202601010000%02d' "$index"
+            cp "$file" "supabase/migrations/${prefix}_${file##*/}"
+            index=$((index+1))
+          done
+          cp "$GITHUB_WORKSPACE"/supabase/tests/*.sql supabase/tests/
+          supabase start -x studio,mailpit,edge-runtime,imgproxy,logflare,vector,supavisor
+          supabase test db
