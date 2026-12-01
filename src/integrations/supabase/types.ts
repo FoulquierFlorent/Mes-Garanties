@@ -412,6 +412,9 @@ export type Database = {
         Args: { _hid: string; _uid: string }
         Returns: boolean
       }
+      reserve_store_checkout: { Args: { _household_id: string; _store: string; _replacing: boolean; _product: string }; Returns: string | null }
+      reconcile_store_checkout: { Args: { _household_id: string; _purchaser_id: string; _store: string; _product: string }; Returns: undefined }
+      finish_store_checkout: { Args: { _household_id: string; _purchaser_id: string; _store: string; _reservation_id: string }; Returns: undefined }
       can_start_store_purchase: { Args: { _household_id: string; _store: string; _replacing: boolean }; Returns: boolean }
       claim_free_inventory_pdf: { Args: { _household_id: string }; Returns: boolean }
       get_household_effective_plan: { Args: { _household_id: string }; Returns: string | null }
