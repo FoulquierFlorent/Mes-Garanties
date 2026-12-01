@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   start: vi.fn(),
+  cancel: vi.fn(),
   purchase: vi.fn(),
   getPurchases: vi.fn(),
   check: vi.fn(),
@@ -18,6 +19,8 @@ vi.mock("../lib/google-play-subscriptions.functions", () => ({
 vi.mock("../lib/purchase-context", () => ({
   purchaseContext: async () => ({ session: { access_token: "test" }, householdId: "test-household" }),
 }));
+
+vi.mock("../lib/store-checkout.functions", () => ({ cancelStoreCheckout: mocks.cancel }));
 
 import { buyGooglePlayProduct } from "../lib/google-play-purchases";
 
@@ -90,4 +93,22 @@ it.each([
   await expect(buyGooglePlayProduct("solo.monthly")).resolves.toBe(expected);
   expect(mocks.purchase).not.toHaveBeenCalled();
   expect(mocks.check).not.toHaveBeenCalled();
+});
+
+it("does not start Google checkout while another checkout is reserved", async () => {
+  mocks.start.mockResolvedValue({ status: "checkout_blocked" });
+  await expect(buyGooglePlayProduct("solo.monthly")).resolves.toBe("checkout_blocked");
+  expect(mocks.purchase).not.toHaveBeenCalled();
+});
+
+it.each(["pending", "cancelled"] as const)("handles %s without verifying a purchase", async (status) => {
+  mocks.start.mockResolvedValue({ status: "ready", accountReference: "account", reservationId: "reservation" });
+  mocks.purchase.mockResolvedValue({ status });
+  await expect(buyGooglePlayProduct("solo.monthly")).resolves.toBe(status);
+  expect(mocks.check).not.toHaveBeenCalled();
+  if (status === "pending") expect(mocks.cancel).not.toHaveBeenCalled();
+  else expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({
+    data: { householdId: "test-household", store: "google", reservationId: "reservation" },
+    headers: { Authorization: "Bearer test" },
+  });
 });

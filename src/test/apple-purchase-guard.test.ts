@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const methods = vi.hoisted(() => ({
   start: vi.fn(),
+  cancel: vi.fn(),
   validate: vi.fn(),
   purchase: vi.fn(),
   restorePurchases: vi.fn(),
@@ -20,6 +21,8 @@ vi.mock("@/lib/apple-subscriptions.functions", () => ({
   checkAppleSubscription: methods.validate,
 }));
 
+vi.mock("@/lib/store-checkout.functions", () => ({ cancelStoreCheckout: methods.cancel }));
+
 import { buyAppleProduct, syncApplePurchases } from "@/lib/apple-purchases";
 
 describe("contrôle avant achat Apple", () => {
@@ -29,8 +32,8 @@ describe("contrôle avant achat Apple", () => {
   });
 
   it("n’ouvre pas StoreKit si un abonnement incompatible est actif", async () => {
-    methods.start.mockResolvedValue("already_subscribed");
-    expect(await buyAppleProduct("com.mesgaranties.app.solo.monthly")).toBe("already_subscribed");
+    methods.start.mockResolvedValue({ status: "checkout_blocked" });
+    expect(await buyAppleProduct("com.mesgaranties.app.solo.monthly")).toBe("checkout_blocked");
     expect(methods.purchase).not.toHaveBeenCalled();
   });
 
@@ -41,14 +44,26 @@ describe("contrôle avant achat Apple", () => {
   });
 
   it("ouvre StoreKit et vérifie la transaction après autorisation", async () => {
-    methods.start.mockResolvedValue("ready");
+    methods.start.mockResolvedValue({ status: "ready", reservationId: "reservation" });
     methods.purchase.mockResolvedValue({ status: "verified", originalTransactionId: "123" });
     expect(await buyAppleProduct("com.mesgaranties.app.solo.monthly")).toBe("active");
     expect(methods.start).toHaveBeenCalledExactlyOnceWith({
-      data: { householdId: "household" },
+      data: { householdId: "household", productId: "com.mesgaranties.app.solo.monthly" },
       headers: { Authorization: "Bearer fixture" },
     });
     expect(methods.finishTransactions).toHaveBeenCalledExactlyOnceWith({ originalTransactionId: "123" });
+  });
+
+  it.each(["pending", "cancelled"] as const)("gère le statut %s sans confirmer de transaction", async (status) => {
+    methods.start.mockResolvedValue({ status: "ready", reservationId: "reservation" });
+    methods.purchase.mockResolvedValue({ status });
+    expect(await buyAppleProduct("com.mesgaranties.app.solo.monthly")).toBe(status);
+    expect(methods.validate).not.toHaveBeenCalled();
+    if (status === "pending") expect(methods.cancel).not.toHaveBeenCalled();
+    else expect(methods.cancel).toHaveBeenCalledExactlyOnceWith({
+      data: { householdId: "household", store: "apple", reservationId: "reservation" },
+      headers: { Authorization: "Bearer fixture" },
+    });
   });
 
   it("permet la restauration indépendamment de l’autorisation d’acheter", async () => {
