@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { googlePlayAccountReference, readGooglePlaySubscription } from "../lib/google-play-subscriptions.server";
+import { canReplaceGooglePlaySubscription, googlePlayAccountReference, readGooglePlaySubscription } from "../lib/google-play-subscriptions.server";
 
 const account = "a".repeat(64);
 const expiryTime = "2026-12-30T00:00:00Z";
@@ -15,6 +15,18 @@ function response(subscriptionState = "SUBSCRIPTION_STATE_ACTIVE", expires = exp
 }
 
 describe("Google Play subscription verification", () => {
+  it("only replaces a confirmed, unexpired Play subscription with matching household rights", () => {
+    const read = (input: Partial<ReturnType<typeof response>> = {}) =>
+      readGooglePlaySubscription({
+        ...response(), acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED", ...input,
+      }, account, now)!;
+    expect(canReplaceGooglePlaySubscription(read(), "famille", "test-user", now)).toBe(true);
+    expect(canReplaceGooglePlaySubscription(read(), "titane", "test-user", now)).toBe(false);
+    expect(canReplaceGooglePlaySubscription(read({ subscriptionState: "SUBSCRIPTION_STATE_ON_HOLD" }), "famille", "test-user", now)).toBe(false);
+    expect(canReplaceGooglePlaySubscription(read({ acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING" }), "famille", "test-user", now)).toBe(false);
+    expect(canReplaceGooglePlaySubscription(read(), "famille", "test-user", Date.parse(expiryTime))).toBe(false);
+  });
+
   it("reads plan and period from the response and checks account ownership", () => {
     expect(readGooglePlaySubscription(response(), account, now)).toMatchObject({
       plan: "famille", period: "yearly", active: true, acknowledged: false,
