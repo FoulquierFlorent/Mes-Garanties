@@ -50,7 +50,7 @@ async function authenticatedClient(request: Request) {
   });
   const { data, error } = await supabase.auth.getClaims(token);
   if (error || !data?.claims.sub) return null;
-  return supabase;
+  return { supabase, userId: data.claims.sub };
 }
 
 function periodLabel(from: string | null, to: string | null): string {
@@ -63,6 +63,53 @@ function periodLabel(from: string | null, to: string | null): string {
 export const Route = createFileRoute("/api/exports/$type")({
   server: {
     handlers: {
+      POST: async ({ request, params }) => {
+        if (params.type !== "inventaire-pdf") return json("export_inconnu", 404);
+
+        try {
+          const auth = await authenticatedClient(request);
+          if (!auth) return json("authentification_requise", 401);
+          const { supabase, userId } = auth;
+          const { data: membership, error: membershipError } = await supabase
+            .from("household_members")
+            .select("household_id, households(name)")
+            .eq("user_id", userId)
+            .limit(1)
+            .maybeSingle();
+          if (membershipError) return json("lecture_impossible", 500);
+          if (!membership?.households) return json("foyer_requis", 403);
+          const householdId = membership.household_id;
+          const { data: plan, error: planError } = await supabase
+            .rpc("get_household_effective_plan", { _household_id: householdId });
+          if (planError) return json("lecture_offre_impossible", 500);
+          if (plan !== "gratuit") return json("offre_insuffisante", 403);
+
+          const { data: items, error: itemsError } = await supabase.from("items").select("*")
+            .eq("household_id", householdId).order("purchase_date", { ascending: false });
+          if (itemsError) return json("lecture_impossible", 500);
+          if (!items?.length) return json("inventaire_vide", 409);
+
+          const today = new Date().toISOString().slice(0, 10);
+          const pdf = await makeInsurancePdf({
+            owner: membership.households.name,
+            items: items as Item[],
+            names: {},
+            today,
+            receipts: [],
+            inventoryOnly: true,
+          });
+          const { data: claimed, error: claimError } = await supabase
+            .rpc("claim_free_inventory_pdf", { _household_id: householdId });
+          if (claimError?.code === "42501") return json("offre_insuffisante", 403);
+          if (claimError) return json("export_impossible", 500);
+          if (!claimed) return json("quota_pdf_mensuel_atteint", 429);
+
+          return fileResponse(pdf, `inventaire-garanties-${today}.pdf`);
+        } catch (error) {
+          console.error("Inventory export failed", error);
+          return json("export_impossible", 500);
+        }
+      },
       GET: async ({ request, params }) => {
         try {
           const parsedType = typeSchema.safeParse(params.type);
@@ -72,9 +119,10 @@ export const Route = createFileRoute("/api/exports/$type")({
           const parsedPeriod = periodSchema.safeParse({ from: url.searchParams.get("from"), to: url.searchParams.get("to") });
           if (!parsedPeriod.success) return json("periode_invalide", 400);
           const { from, to } = parsedPeriod.data;
-          const supabase = await authenticatedClient(request);
-          if (!supabase) return json("authentification_requise", 401);
+          const auth = await authenticatedClient(request);
+          if (!auth) return json("authentification_requise", 401);
 
+          const { supabase } = auth;
           const { data: membership, error: membershipError } = await supabase
             .from("household_members")
             .select("household_id, households(id, name, plan)")
