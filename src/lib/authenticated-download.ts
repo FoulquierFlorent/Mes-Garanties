@@ -13,10 +13,10 @@ export function registerNativeFileDownloader(handler: NativeFileDownloader | nul
   nativeFileDownloader = handler;
 }
 
-export async function fetchAuthenticatedExport(path: string): Promise<Blob> {
+export async function fetchAuthenticatedExport(path: string, method: "GET" | "POST" = "GET"): Promise<Blob> {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) throw new Error("auth_required");
-  const response = await fetch(path, { headers: { Authorization: `Bearer ${session.access_token}` } });
+  const response = await fetch(path, { method, headers: { Authorization: `Bearer ${session.access_token}` } });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
     throw new Error(body?.error ?? (response.status === 403 ? "plan_required" : "export_failed"));

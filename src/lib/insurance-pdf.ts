@@ -54,10 +54,13 @@ const date = (d: string) => new Date(d + "T00:00:00").toLocaleDateString("fr-FR"
 export type ReceiptFile = { itemId: string; name: string; blob: Blob };
 
 export async function makeInsurancePdf(opts: {
-  owner: string; items: Item[]; names: Record<string, string>; today: string; receipts: ReceiptFile[]; periodLabel?: string;
+  owner: string; items: Item[]; names: Record<string, string>; today: string; receipts: ReceiptFile[]; periodLabel?: string; inventoryOnly?: boolean;
 }): Promise<Blob> {
   const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
   const doc = await PDFDocument.create();
+  const title = opts.inventoryOnly ? "Inventaire — Mes garanties" : "Dossier d'assurance — Mes garanties";
+  const receipts = opts.inventoryOnly ? [] : opts.receipts;
+  doc.setTitle(title);
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const { rows, total, unpriced } = buildInsuranceRows(opts.items, opts.today, opts.names);
@@ -73,7 +76,7 @@ export async function makeInsurancePdf(opts: {
   };
   const ensure = (h: number) => { if (y - h < M) { page = doc.addPage([W, H]); y = H - M; } };
 
-  text("Dossier d'assurance — Mes garanties", M, 20, bold); y -= 22;
+  text(title, M, 20, bold); y -= 22;
   text(`Établi pour ${opts.owner} le ${date(opts.today)} — ${opts.periodLabel ?? "Toutes les dates"}`, M, 10, font, muted); y -= 26;
   text(`${rows.length} objet(s) enregistré(s) · Valeur d'achat totale : ${euro(total)}`, M, 12, bold); y -= 16;
   if (unpriced) { text(`${unpriced} objet(s) sans prix renseigné.`, M, 9, font, muted); y -= 14; }
@@ -81,12 +84,12 @@ export async function makeInsurancePdf(opts: {
 
   const cols: number[] = [M, M + 150, M + 212, M + 270, M + 330];
   const header = () => {
-    ["Objet", "Date d'achat", "Valeur", "Justificatifs", "Garanties"].forEach((h, i) => text(h, cols[i]!, 9, bold, muted));
+    ["Objet", "Date d'achat", "Valeur", opts.inventoryOnly ? "" : "Justificatifs", "Garanties"].forEach((h, i) => text(h, cols[i]!, 9, bold, muted));
     y -= 6; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.5, color: muted }); y -= 14;
   };
   header();
   for (const r of rows) {
-    const files = opts.receipts.filter((f) => f.itemId === r.id);
+    const files = receipts.filter((f) => f.itemId === r.id);
     const lines = Math.max(2, r.warranties.length);
     ensure(lines * 11 + 10);
     if (y === H - M) header();
@@ -97,7 +100,7 @@ export async function makeInsurancePdf(opts: {
     const bottom = y; y = top;
     text(date(r.purchaseDate), cols[1]!);
     text(r.price == null ? "—" : euro(r.price), cols[2]!);
-    text(files.length ? `${files.length} en annexe` : "Aucun", cols[3]!);
+    if (!opts.inventoryOnly) text(files.length ? `${files.length} en annexe` : "Aucun", cols[3]!);
     r.warranties.forEach((w) => {
       text(fit(`${w.label.replace("Garantie ", "").replace(/^./, (c) => c.toUpperCase())} : ${STATUS_TEXT[w.status]} — ${date(w.end)}`, W - M - cols[4]!, 8), cols[4]!, 8, font, w.status === "expired" ? muted : ink);
       y -= 11;
@@ -111,8 +114,8 @@ export async function makeInsurancePdf(opts: {
   }
 
   // Biens sans justificatif : valeur déclarée et informations disponibles.
-  const noProof = rows.filter((r) => !opts.receipts.some((f) => f.itemId === r.id));
-  if (noProof.length) {
+  const noProof = rows.filter((r) => !receipts.some((f) => f.itemId === r.id));
+  if (!opts.inventoryOnly && noProof.length) {
     ensure(90); y -= 14;
     text("Biens sans justificatif", M, 14, bold); y -= 16;
     text("Ces biens n'ont ni facture ni ticket en annexe. Les informations ci-dessous sont déclaratives.", M, 9, font, muted); y -= 18;
@@ -130,7 +133,7 @@ export async function makeInsurancePdf(opts: {
 
   // Annexes : chaque justificatif à la suite, rattaché à son objet.
   const byId = new Map(rows.map((r) => [r.id, r.name]));
-  for (const f of opts.receipts) {
+  for (const f of receipts) {
     const label = `Justificatif — ${byId.get(f.itemId) ?? ""} — ${f.name.replace(/^\d+-/, "")}`;
     const bytes = new Uint8Array(await f.blob.arrayBuffer());
     try {

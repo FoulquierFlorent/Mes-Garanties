@@ -7,6 +7,23 @@ const subscriptionInput = z.object({
   originalTransactionId: z.string().regex(/^\d{1,32}$/),
 });
 
+export const startApplePurchase = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(subscriptionInput.pick({ householdId: true }))
+  .handler(async ({ context, data }) => {
+    const { data: allowed, error } = await context.supabase.rpc("can_start_store_purchase", {
+      _household_id: data.householdId,
+      _store: "apple",
+      _replacing: false,
+    });
+    if (error) throw new Error("apple_subscription_check_failed");
+    if (!allowed) return "already_subscribed" as const;
+
+    const { checkAppleStoreConfiguration } = await import("./apple-subscriptions.server");
+    await checkAppleStoreConfiguration();
+    return "ready" as const;
+  });
+
 export const checkAppleSubscription = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(subscriptionInput)

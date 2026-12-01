@@ -119,6 +119,12 @@ export function readAppleSubscription(
   };
 }
 
+export async function checkAppleStoreConfiguration() {
+  const configured = process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production";
+  if (configured !== "Production" && configured !== "Sandbox") throw new Error("apple_store_invalid_environment");
+  await makeAppleBearerToken();
+}
+
 export async function verifyAppleSubscription(originalTransactionId: string, userId: string) {
   if (!/^\d{1,32}$/.test(originalTransactionId)) throw new Error("apple_store_invalid_transaction_id");
   const configured = process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production";

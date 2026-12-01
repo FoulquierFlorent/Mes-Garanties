@@ -16,7 +16,7 @@ export const FREE_PLAN: PlanSpec = {
   description: "De quoi bien commencer, sans engagement.",
   monthly: null,
   yearly: null,
-  items: ["5 objets", "Rappels simples", "1 export PDF par mois", "Scans limités"],
+  items: ["5 objets", "Rappels simples", "1 inventaire PDF par mois", "Scan photo sur l’appareil"],
   cta: "Créer un compte",
 };
 

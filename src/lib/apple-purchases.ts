@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { purchaseContext } from "./purchase-context";
-import { checkAppleSubscription } from "./apple-subscriptions.functions";
+import { checkAppleSubscription, startApplePurchase } from "./apple-subscriptions.functions";
 import type { PlanId } from "./plans";
 
 type StoreKitProduct = { id: string; displayPrice: string };
@@ -40,6 +40,11 @@ async function confirmTransaction(context: Awaited<ReturnType<typeof purchaseCon
 
 export async function buyAppleProduct(productId: string) {
   const context = await purchaseContext();
+  const start = await startApplePurchase({
+    data: { householdId: context.householdId },
+    headers: { Authorization: `Bearer ${context.session.access_token}` },
+  });
+  if (start !== "ready") return start;
   const result = await store.purchase({ productId, appAccountToken: context.session.user.id });
   if (result.status !== "verified") return result.status;
   const confirmed = await confirmTransaction(context, result.originalTransactionId);

@@ -24,6 +24,13 @@ export const startGooglePlayPurchase = createServerFn({ method: "POST" })
   }))
   .handler(async ({ context, data }) => {
     await requireOwner(context.supabase, data.householdId, context.userId);
+    const { data: allowed, error: eligibilityError } = await context.supabase.rpc("can_start_store_purchase", {
+      _household_id: data.householdId,
+      _store: "google",
+      _replacing: Boolean(data.oldPurchaseToken),
+    });
+    if (eligibilityError) throw new Error("google_play_subscription_check_failed");
+    if (!allowed) return { status: "already_subscribed" as const };
     const { data: plan, error } = await context.supabase.rpc("get_household_effective_plan", {
       _household_id: data.householdId,
     });
