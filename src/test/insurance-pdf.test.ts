@@ -29,7 +29,7 @@ describe("dossier assurance", () => {
     const { PDFDocument } = await import("pdf-lib");
     const attachment = await PDFDocument.create();
     attachment.addPage();
-    const receipt = new Blob([await attachment.save()], { type: "application/pdf" });
+    const receipt = new Blob([Uint8Array.from(await attachment.save())], { type: "application/pdf" });
     const blob = await makeInsurancePdf({
       owner: "Foyer test",
       items: [{ ...base, price: 250, purchase_date: "2026-01-01" }],
