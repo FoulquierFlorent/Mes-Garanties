@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
+import { isStagingOrigin } from "@/lib/staging-oauth-policy";
+import { isIosNative } from "@/lib/platform";
 import appleSignInLogo from "@/assets/brand/apple-sign-in-white.svg.asset.json";
 import "@lovable.dev/cloud-auth-js/styles.css";
 import { Button } from "@/components/ui/button";
@@ -28,9 +30,15 @@ function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [environment, setEnvironment] = useState<"unknown" | "production" | "staging">("unknown");
+  const [nativeIos, setNativeIos] = useState(false);
+  const showSocial = environment === "production" ||
+    (environment === "staging" && nativeIos && import.meta.env.VITE_STAGING_OAUTH_ENABLED === "true");
   const navigate = useNavigate();
 
   useEffect(() => {
+    setEnvironment(isStagingOrigin(window.location.origin) ? "staging" : "production");
+    setNativeIos(isIosNative());
     supabase.auth.getSession().then(({ data }) => {
       if (data.session) navigate({ to: "/calendrier", replace: true });
     });
@@ -38,22 +46,40 @@ function AuthPage() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
-    if (mode === "in") {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
+    try {
+      const normalizedEmail = email.trim();
+      if (mode === "in") {
+        const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
+        if (error || !data.session) {
+          if (error?.code === "email_not_confirmed") {
+            toast.error("Confirmez votre adresse e-mail avant de vous connecter.");
+          } else if (error?.status === 0 || (error?.status ?? 0) >= 500) {
+            toast.error("Service de connexion indisponible. Réessayez plus tard.");
+          } else if (environment === "staging") {
+            toast.error("Connexion impossible. Utilisez un compte créé pour la préproduction.");
+          } else {
+            toast.error("Identifiants incorrects ou compte non confirmé.");
+          }
+          return;
+        }
+        navigate({ to: "/calendrier", replace: true });
+      } else {
+        const { data, error } = await supabase.auth.signUp({ email: normalizedEmail, password, options: { emailRedirectTo: window.location.origin + "/calendrier" } });
+        if (error) { toast.error("Inscription impossible. Vérifiez vos informations et réessayez."); return; }
+        if (data.session) { navigate({ to: "/calendrier", replace: true }); return; }
+        toast.success("Vérifiez votre e-mail pour confirmer votre compte.");
+      }
+    } catch {
+      toast.error("Service de connexion indisponible. Vérifiez votre connexion et réessayez.");
+    } finally {
       setLoading(false);
-      if (error) { toast.error("Identifiants incorrects"); return; }
-      navigate({ to: "/calendrier" });
-    } else {
-      const { error } = await supabase.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin + "/calendrier" } });
-      setLoading(false);
-      if (error) { toast.error(error.message); return; }
-      toast.success("Vérifiez votre e-mail pour confirmer votre compte.");
     }
   }
 
   async function oauth(p: OAuthProvider) {
-    if (loading) return;
+    if (loading || !showSocial || (environment === "staging" && p === "lovable")) return;
     setLoading(true);
     try {
       const r = await signInWithOAuthProvider(p);
@@ -76,11 +102,17 @@ function AuthPage() {
   return (
     <main className="mx-auto max-w-sm px-5 py-20">
       <h1 className="text-4xl">{mode === "in" ? "Bon retour" : "Créer un compte"}</h1>
+      {environment === "staging" && (
+        <p className="mt-4 text-sm text-muted-foreground" role="note">
+          Version de test : utilisez uniquement un compte de préproduction et des données fictives. Votre compte habituel n’est pas automatiquement disponible ici.
+        </p>
+      )}
       <form onSubmit={submit} className="mt-8 space-y-4">
-        <div className="space-y-1.5"><Label>E-mail</Label><Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-        <div className="space-y-1.5"><Label>Mot de passe</Label><Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+        <div className="space-y-1.5"><Label htmlFor="auth-email">E-mail</Label><Input id="auth-email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+        <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><Input id="auth-password" autoComplete={mode === "in" ? "current-password" : "new-password"} type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>
         <Button className="w-full" disabled={loading}>{mode === "in" ? "Se connecter" : "S'inscrire"}</Button>
       </form>
+      {showSocial && <>
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
         <Button
@@ -90,8 +122,8 @@ function AuthPage() {
           disabled={loading}
           onClick={() => oauth("apple")}
         >
-          <img src={appleSignInLogo.url} alt="" aria-hidden="true" />
-          <span>Continue with Apple</span>
+          <img src={appleSignInLogo.url} alt="" aria-hidden="true" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.style.display = "none"; }} />
+          <span>Continuer avec Apple</span>
         </Button>
         <Button
           type="button"
@@ -100,17 +132,18 @@ function AuthPage() {
           disabled={loading}
           onClick={() => oauth("google")}
         >
-          Continue with Google
+          Continuer avec Google
         </Button>
-        <button
+        {environment === "production" && <button
           type="button"
           className="lovable-auth-button lovable-auth-button--full-width oauth-provider-button"
           disabled={loading}
           onClick={() => oauth("lovable")}
         >
-          Continue with Lovable
-        </button>
+          Continuer avec Lovable
+        </button>}
       </div>
+      </>}
       <button className="mt-6 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode(mode === "in" ? "up" : "in")}>
         {mode === "in" ? "Pas de compte ? S'inscrire" : "Déjà inscrit ? Se connecter"}
       </button>
