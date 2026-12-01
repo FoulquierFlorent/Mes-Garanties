@@ -3,6 +3,8 @@ name: iOS Build (Unsigned Check)
 on:
   push:
     branches: [mes-garanties-play-billing]
+    paths-ignore:
+      - ".github/workflows/deploy-cloudflare-staging.yml"
   workflow_dispatch:
     inputs:
       configuration:
