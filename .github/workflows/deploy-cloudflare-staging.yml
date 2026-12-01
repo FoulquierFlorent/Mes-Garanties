@@ -1,0 +1,151 @@
+name: Cloudflare staging
+
+on:
+  push:
+    branches: [mes-garanties-play-billing]
+    paths:
+      - ".github/workflows/deploy-cloudflare-staging.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mes-garanties-cloudflare-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/mes-garanties-play-billing' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: "staging."
+    env:
+      STAGING_ORIGIN: https://mes-garanties-staging.foulquier-f.workers.dev
+      STAGING_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
+      STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Validate isolated Supabase configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$STAGING_SUPABASE_URL" != "https://suavbysbjsrfjwwolrnt.supabase.co" ]]; then
+            echo "::error::STAGING_SUPABASE_URL must point to the dedicated staging project."
+            exit 1
+          fi
+          if [[ ! "$STAGING_SUPABASE_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::Set the publishable key from the staging project in staging."
+            exit 1
+          fi
+          curl --silent --show-error --fail --max-time 20 --output /dev/null \
+            --header "apikey: $STAGING_SUPABASE_PUBLISHABLE_KEY" "$STAGING_SUPABASE_URL/auth/v1/settings"
+          # The repository's checked-in .env configures production.
+          mv .env "$RUNNER_TEMP/mes-garanties-source.env"
+
+      - name: Build Cloudflare bundle without production configuration
+        env:
+          NITRO_PRESET: cloudflare-module
+          VITE_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_ENABLE_APPLE_PURCHASES: "false"
+          VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build
+          production_ref="$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' "$RUNNER_TEMP/mes-garanties-source.env" | tr -d '"\r')"
+          if [[ ! "$production_ref" =~ ^[a-z0-9]{20}$ || "$STAGING_SUPABASE_URL" == *"$production_ref"* ]]; then
+            echo "::error::Unable to distinguish the staging and production database targets."
+            exit 1
+          fi
+          if grep -raFq "$production_ref" .output; then
+            echo "::error::Production project identifier found in staging output."
+            exit 1
+          fi
+          grep -raFq "$STAGING_SUPABASE_URL" .output/public/assets
+
+      - name: Lock the deployment target and check the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+
+          const path = ".output/server/wrangler.json";
+          const source = JSON.parse(readFileSync(path, "utf8"));
+          if (source.main !== "index.mjs" || source.assets?.directory !== "../public" ||
+              source.assets?.binding !== "ASSETS" || source.no_bundle !== true) {
+            throw new Error("Unexpected Nitro Worker output.");
+          }
+          writeFileSync(path, JSON.stringify({
+            name: "mes-garanties-staging",
+            main: source.main,
+            assets: source.assets,
+            compatibility_date: "2026-12-01",
+            compatibility_flags: ["nodejs_compat", "nodejs_compat_populate_process_env"],
+            no_bundle: true,
+            rules: source.rules,
+            workers_dev: true,
+            previews_enabled: false,
+            vars: {
+              SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
+              SUPABASE_PUBLISHABLE_KEY: process.env.STAGING_SUPABASE_PUBLISHABLE_KEY,
+              STORE_REVIEW_SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
+              APPLE_STORE_ENVIRONMENT: "Sandbox",
+              GOOGLE_PLAY_PURCHASES_ENABLED: "false",
+            },
+          }, null, 2));
+          JS
+          npx --yes --package=wrangler@4.169.1 -- wrangler deploy \
+            --config .output/server/wrangler.json --dry-run
+
+      - name: Check the scoped token on the existing Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-f0-9]{32}$ ]]; then
+            echo "::error::Set STAGING_CLOUDFLARE_ACCOUNT_ID in staging. using the non-secret Cloudflare account ID."
+            exit 1
+          fi
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Cloudflare token is missing from staging."
+            exit 1
+          fi
+          npx --yes --package=wrangler@4.169.1 -- wrangler deployments list \
+            --config .output/server/wrangler.json > "$RUNNER_TEMP/mes-garanties-worker-deployments.txt"
+
+      - name: Deploy only the existing staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes --package=wrangler@4.169.1 -- wrangler deploy \
+            --config .output/server/wrangler.json
+
+      - name: Verify the deployed application
+        shell: bash
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/mes-garanties-staging-home.html"
+          curl --silent --show-error --fail --max-time 20 --retry 4 --retry-all-errors \
+            --output "$home" "$STAGING_ORIGIN/"
+          grep -aiq '<title>Mes garanties' "$home"
+          asset="$(grep -aoE '/assets/[^" ]+\.js' "$home" | sed -n '1p')"
+          [[ "$asset" =~ ^/assets/[A-Za-z0-9._/-]+\.js$ ]]
+          curl --silent --show-error --fail --max-time 20 --output /dev/null "$STAGING_ORIGIN$asset"
