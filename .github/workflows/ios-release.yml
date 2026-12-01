@@ -539,7 +539,8 @@ jobs:
           RECIPIENT_CERTIFICATE: ${{ inputs.recipient_certificate }}
         run: |
           set -euo pipefail
-          if [[ ! "$RECIPIENT_CERTIFICATE" =~ ^[a-zA-Z0-9+/=]{1,8192}$ ]]; then
+          if (( ${#RECIPIENT_CERTIFICATE} > 8192 )) ||
+             [[ ! "$RECIPIENT_CERTIFICATE" =~ ^[a-zA-Z0-9+/=]+$ ]]; then
             echo "::error::Certificat public invalide."
             exit 1
           fi
