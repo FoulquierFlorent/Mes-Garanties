@@ -153,7 +153,7 @@ public class MesGarantiesPlayBillingPlugin extends Plugin {
                         for (ProductDetails product : response.getProductDetailsList()) {
                             for (ProductDetails.SubscriptionOfferDetails offer : baseOffers(product)) {
                                 if (isBaseOffer(offer) && basePlan.equals(offer.getBasePlanId())) {
-                                    launch(product, offer, account);
+                                    launchIfNoExistingSubscription(call, product, offer, account);
                                     return;
                                 }
                             }
@@ -163,6 +163,27 @@ public class MesGarantiesPlayBillingPlugin extends Plugin {
                 })
             );
         });
+    }
+
+    private void launchIfNoExistingSubscription(
+        PluginCall call, ProductDetails product, ProductDetails.SubscriptionOfferDetails offer, String account
+    ) {
+        QueryPurchasesParams query = QueryPurchasesParams.newBuilder()
+            .setProductType(BillingClient.ProductType.SUBS).build();
+        billing.queryPurchasesAsync(query, (result, purchases) -> getActivity().runOnUiThread(() -> {
+            if (purchaseCall != call) return;
+            if (!success(result)) {
+                rejectPurchase("play_billing_subscription_check_failed");
+                return;
+            }
+            for (Purchase purchase : purchases) {
+                if (!Collections.disjoint(purchase.getProducts(), PRODUCTS)) {
+                    resolvePurchase(new JSObject().put("status", "already_subscribed"));
+                    return;
+                }
+            }
+            launch(product, offer, account);
+        }));
     }
 
     private void launch(ProductDetails product, ProductDetails.SubscriptionOfferDetails offer, String account) {
