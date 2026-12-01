@@ -135,8 +135,15 @@ public class MesGarantiesPlayBillingPlugin extends Plugin {
         String id = call.getString("productId", "");
         String basePlan = call.getString("basePlanId", "");
         String account = call.getString("accountReference", "");
+        JSObject replacement = call.getObject("replacement");
+        String oldToken = replacement == null ? "" : replacement.optString("purchaseToken");
+        String oldProduct = replacement == null ? "" : replacement.optString("productId");
         if (!PRODUCTS.contains(id) || !BASE_PLANS.contains(basePlan) || !account.matches("[a-f0-9]{64}")) {
             call.reject("play_billing_invalid_purchase");
+            return;
+        }
+        if (replacement != null && (!PRODUCTS.contains(oldProduct) || !oldToken.matches("[a-zA-Z0-9_.~-]{1,2048}"))) {
+            call.reject("play_billing_invalid_replacement");
             return;
         }
         withBilling(call, () -> {
@@ -153,7 +160,7 @@ public class MesGarantiesPlayBillingPlugin extends Plugin {
                         for (ProductDetails product : response.getProductDetailsList()) {
                             for (ProductDetails.SubscriptionOfferDetails offer : baseOffers(product)) {
                                 if (isBaseOffer(offer) && basePlan.equals(offer.getBasePlanId())) {
-                                    launchIfNoExistingSubscription(call, product, offer, account);
+                                    launchWithCurrentSubscriptionCheck(call, product, offer, account, oldToken, oldProduct);
                                     return;
                                 }
                             }
@@ -165,8 +172,9 @@ public class MesGarantiesPlayBillingPlugin extends Plugin {
         });
     }
 
-    private void launchIfNoExistingSubscription(
-        PluginCall call, ProductDetails product, ProductDetails.SubscriptionOfferDetails offer, String account
+    private void launchWithCurrentSubscriptionCheck(
+        PluginCall call, ProductDetails product, ProductDetails.SubscriptionOfferDetails offer,
+        String account, String oldToken, String oldProduct
     ) {
         QueryPurchasesParams query = QueryPurchasesParams.newBuilder()
             .setProductType(BillingClient.ProductType.SUBS).build();
@@ -176,21 +184,44 @@ public class MesGarantiesPlayBillingPlugin extends Plugin {
                 rejectPurchase("play_billing_subscription_check_failed");
                 return;
             }
+            boolean foundExpectedPurchase = false;
             for (Purchase purchase : purchases) {
-                if (!Collections.disjoint(purchase.getProducts(), PRODUCTS)) {
+                if (Collections.disjoint(purchase.getProducts(), PRODUCTS)) continue;
+                if (foundExpectedPurchase || !oldToken.equals(purchase.getPurchaseToken()) ||
+                    !purchase.getProducts().equals(Collections.singletonList(oldProduct)) ||
+                    purchase.getPurchaseState() != Purchase.PurchaseState.PURCHASED ||
+                    !purchase.isAcknowledged()) {
                     resolvePurchase(new JSObject().put("status", "already_subscribed"));
                     return;
                 }
+                foundExpectedPurchase = true;
             }
-            launch(product, offer, account);
+            if (!oldToken.isEmpty() && !foundExpectedPurchase) {
+                resolvePurchase(new JSObject().put("status", "already_subscribed"));
+                return;
+            }
+            launch(product, offer, account, oldToken, oldProduct);
         }));
     }
 
-    private void launch(ProductDetails product, ProductDetails.SubscriptionOfferDetails offer, String account) {
-        BillingFlowParams.ProductDetailsParams params = BillingFlowParams.ProductDetailsParams.newBuilder()
-            .setProductDetails(product).setOfferToken(offer.getOfferToken()).build();
-        BillingResult result = billing.launchBillingFlow(getActivity(), BillingFlowParams.newBuilder()
-            .setProductDetailsParamsList(Collections.singletonList(params)).setObfuscatedAccountId(account).build());
+    private void launch(ProductDetails product, ProductDetails.SubscriptionOfferDetails offer,
+                        String account, String oldToken, String oldProduct) {
+        BillingFlowParams.ProductDetailsParams.Builder details = BillingFlowParams.ProductDetailsParams.newBuilder()
+            .setProductDetails(product).setOfferToken(offer.getOfferToken());
+        BillingFlowParams.Builder flow = BillingFlowParams.newBuilder().setObfuscatedAccountId(account);
+        if (!oldToken.isEmpty()) {
+            boolean sameProduct = product.getProductId().equals(oldProduct);
+            int mode = sameProduct
+                ? BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.WITHOUT_PRORATION
+                : BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.WITH_TIME_PRORATION;
+            details.setSubscriptionProductReplacementParams(
+                BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.newBuilder()
+                    .setOldProductId(oldProduct).setReplacementMode(mode).build());
+            flow.setSubscriptionUpdateParams(BillingFlowParams.SubscriptionUpdateParams.newBuilder()
+                .setOldPurchaseToken(oldToken).build());
+        }
+        BillingResult result = billing.launchBillingFlow(getActivity(),
+            flow.setProductDetailsParamsList(Collections.singletonList(details.build())).build());
         if (!success(result)) rejectPurchase("play_billing_launch_failed");
     }
 
