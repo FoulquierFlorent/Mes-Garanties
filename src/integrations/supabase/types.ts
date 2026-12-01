@@ -412,6 +412,11 @@ export type Database = {
         Args: { _hid: string; _uid: string }
         Returns: boolean
       }
+      get_store_checkout_state: { Args: { _household_id: string }; Returns: { unresolved_store: string | null; billing_overlap: boolean }[] }
+      resolve_verified_store_checkout: {
+        Args: { _household_id: string; _purchaser_id: string; _store: string; _product: string; _transaction_key: string; _purchased_at: string; _terminal: boolean; _reservation_id?: string }
+        Returns: undefined
+      }
       reserve_store_checkout: { Args: { _household_id: string; _store: string; _replacing: boolean; _product: string }; Returns: string | null }
       reconcile_store_checkout: { Args: { _household_id: string; _purchaser_id: string; _store: string; _product: string }; Returns: undefined }
       finish_store_checkout: { Args: { _household_id: string; _purchaser_id: string; _store: string; _reservation_id: string }; Returns: undefined }
