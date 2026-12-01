@@ -18,8 +18,14 @@ export const startGooglePlayPurchase = createServerFn({ method: "POST" })
   .inputValidator(z.object({ householdId }))
   .handler(async ({ context, data }) => {
     await requireOwner(context.supabase, data.householdId, context.userId);
+    const { data: plan, error } = await context.supabase.rpc("get_household_effective_plan", {
+      _household_id: data.householdId,
+    });
+    if (error || !plan) throw new Error("google_play_subscription_check_failed");
+    if (plan !== "gratuit") return { status: "already_subscribed" as const };
     const { googlePlayAccountReference } = await import("./google-play-subscriptions.server");
-    return googlePlayAccountReference(context.userId, data.householdId);
+    const accountReference = await googlePlayAccountReference(context.userId, data.householdId);
+    return { status: "ready" as const, accountReference };
   });
 
 export const checkGooglePlayPurchase = createServerFn({ method: "POST" })

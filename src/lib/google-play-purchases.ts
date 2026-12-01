@@ -7,7 +7,7 @@ const store = registerPlugin<{
   getProducts(): Promise<{ products: PlayOffer[] }>;
   getPurchases(): Promise<{ purchaseTokens: string[] }>;
   purchase(input: { productId: string; basePlanId: string; accountReference: string }): Promise<
-    { status: "purchased"; purchaseToken: string } | { status: "pending" | "cancelled" }
+    { status: "purchased"; purchaseToken: string } | { status: "pending" | "cancelled" | "already_subscribed" }
   >;
 }>("MesGarantiesPlayBilling");
 
@@ -28,7 +28,9 @@ export async function buyGooglePlayProduct(offerId: string) {
   if (!productId || !basePlanId) throw new Error("google_play_invalid_offer");
   const { session, householdId } = await purchaseContext();
   const headers = { Authorization: `Bearer ${session.access_token}` };
-  const accountReference = await startGooglePlayPurchase({ data: { householdId }, headers });
+  const start = await startGooglePlayPurchase({ data: { householdId }, headers });
+  if (start.status === "already_subscribed") return start.status;
+  const { accountReference } = start;
   const result = await store.purchase({ productId, basePlanId, accountReference });
   if (result.status !== "purchased") return result.status;
 
