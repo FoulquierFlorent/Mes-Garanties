@@ -15,3 +15,10 @@ export async function purchaseContext() {
   return { session, householdId: household.household_id };
 }
 
+
+export async function readStoreCheckoutState() {
+  const { householdId } = await purchaseContext();
+  const { data, error } = await supabase.rpc("get_store_checkout_state", { _household_id: householdId }).maybeSingle();
+  if (error) throw new Error("Impossible de vérifier l’état des achats.");
+  return data;
+}

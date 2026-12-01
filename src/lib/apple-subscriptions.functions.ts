@@ -4,6 +4,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 const subscriptionInput = z.object({
   householdId: z.string().uuid(),
+  reservationId: z.string().uuid().optional(),
   originalTransactionId: z.string().regex(/^\d{1,32}$/),
 });
 
@@ -43,6 +44,6 @@ export const checkAppleSubscription = createServerFn({ method: "POST" })
       return { persisted: false as const, active: subscription.active };
     }
 
-    const plan = await recordAppleSubscription(subscription, household.id, context.userId, checkedAt);
+    const plan = await recordAppleSubscription(subscription, household.id, context.userId, checkedAt, data.reservationId);
     return { persisted: true as const, active: subscription.active, plan };
   });

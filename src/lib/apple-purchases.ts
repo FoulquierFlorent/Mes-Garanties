@@ -28,9 +28,9 @@ export function appleProductId(plan: Exclude<PlanId, "gratuit">, period: "monthl
 
 export const listAppleProducts = () => store.getProducts();
 
-async function confirmTransaction(context: Awaited<ReturnType<typeof purchaseContext>>, id: string) {
+async function confirmTransaction(context: Awaited<ReturnType<typeof purchaseContext>>, id: string, reservationId?: string) {
   const result = await checkAppleSubscription({
-    data: { householdId: context.householdId, originalTransactionId: id },
+    data: { householdId: context.householdId, originalTransactionId: id, ...(reservationId && { reservationId }) },
     headers: { Authorization: `Bearer ${context.session.access_token}` },
   });
   if (result?.persisted || (result?.active && !result.persisted)) {
@@ -54,7 +54,7 @@ export async function buyAppleProduct(productId: string) {
     });
   }
   if (result.status !== "verified") return result.status;
-  const confirmed = await confirmTransaction(context, result.originalTransactionId);
+  const confirmed = await confirmTransaction(context, result.originalTransactionId, start.reservationId);
   if (confirmed?.active) return confirmed.persisted ? "active" : "sandbox";
   return "unconfirmed";
 }

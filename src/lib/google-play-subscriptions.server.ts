@@ -9,6 +9,7 @@ const subscription = z.object({
   subscriptionState: z.string(),
   acknowledgementState: z.string(),
   linkedPurchaseToken: z.string().optional(),
+  startTime: z.string().datetime({ offset: true }).optional(),
   testPurchase: z.object({}).optional(),
   externalAccountIdentifiers: z.object({ obfuscatedExternalAccountId: z.string().optional() }).optional(),
   lineItems: z.array(z.object({
@@ -97,6 +98,7 @@ export function readGooglePlaySubscription(response: unknown, accountReference: 
     active: !isTest && paidStates.has(data.subscriptionState) && expiresAt !== null && expiresAt > now,
     acknowledged: data.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
     linkedPurchaseToken: data.linkedPurchaseToken,
+    purchasedAt: data.startTime ? Date.parse(data.startTime) : undefined,
   };
 }
 
@@ -159,10 +161,11 @@ export async function recordGooglePlaySubscription(
     active = paidStates.has(purchase.state) && purchase.expiresAt !== null && purchase.expiresAt > Date.now();
   }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const tokenHash = await googlePlayTokenHash(token);
   const { error } = await supabaseAdmin.rpc("record_google_play_household_entitlement", {
     _household_id: householdId,
     _purchaser_id: userId,
-    _token_hash: await googlePlayTokenHash(token),
+    _token_hash: tokenHash,
     _linked_hash: purchase.linkedPurchaseToken ? await googlePlayTokenHash(purchase.linkedPurchaseToken) : null,
     _plan: purchase.plan,
     _active: active,
@@ -170,9 +173,14 @@ export async function recordGooglePlaySubscription(
     _checked_at: checkedAt,
   });
   if (error) throw new Error("google_play_entitlement_not_saved");
-  if (active) {
+  const terminal = purchase.state === "SUBSCRIPTION_STATE_EXPIRED" || purchase.state === "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED";
+  if ((active || terminal) && purchase.purchasedAt !== undefined) {
     const { reconcileStoreCheckout } = await import("./store-checkout.server");
-    await reconcileStoreCheckout(householdId, userId, "google", `${purchase.plan}.${purchase.period}`);
+    await reconcileStoreCheckout({
+      householdId, purchaserId: userId, store: "google",
+      product: `${purchase.plan}.${purchase.period}`,
+      transactionKey: tokenHash, purchasedAt: purchase.purchasedAt, terminal,
+    });
   }
   return active;
 }

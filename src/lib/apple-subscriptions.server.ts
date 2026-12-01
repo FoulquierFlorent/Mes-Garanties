@@ -38,6 +38,8 @@ const transaction = z.object({
   appAccountToken: z.string().uuid().optional(),
   inAppOwnershipType: z.literal("PURCHASED"),
   expiresDate: z.number().int(),
+  purchaseDate: z.number().int().positive().optional(),
+  originalPurchaseDate: z.number().int().positive().optional(),
   signedDate: z.number().int(),
   revocationDate: z.number().int().optional(),
   isUpgraded: z.boolean().optional(),
@@ -114,6 +116,8 @@ export function readAppleSubscription(
     status: entry.status,
     expiresAt: payload.expiresDate,
     signedAt: payload.signedDate,
+    purchasedAt: payload.originalPurchaseDate,
+    currentPurchaseAt: payload.purchaseDate,
     active: entry.status === 1 && payload.expiresDate > now &&
       payload.revocationDate === undefined && payload.isUpgraded !== true,
   };
@@ -149,6 +153,7 @@ export async function recordAppleSubscription(
   householdId: string,
   purchaserId: string,
   checkedAt: Date,
+  reservationId?: string,
 ) {
   if (subscription.environment === "Sandbox" && !canRecordStoreReviewPurchase(purchaserId)) {
     throw new Error("apple_sandbox_write_refused");
@@ -165,9 +170,16 @@ export async function recordAppleSubscription(
     _checked_at: checkedAt.toISOString(),
   });
   if (error) throw new Error("apple_household_entitlement_not_saved");
-  if (subscription.active) {
+  const terminal = subscription.status === 2 || subscription.status === 5;
+  const purchasedAt = reservationId ? subscription.currentPurchaseAt : subscription.purchasedAt;
+  if ((subscription.active || terminal) && purchasedAt !== undefined) {
     const { reconcileStoreCheckout } = await import("./store-checkout.server");
-    await reconcileStoreCheckout(householdId, purchaserId, "apple", subscription.productId.slice("com.mesgaranties.app.".length));
+    await reconcileStoreCheckout({
+      householdId, purchaserId, store: "apple",
+      product: subscription.productId.slice(bundleId.length + 1),
+      transactionKey: subscription.originalTransactionId,
+      purchasedAt, terminal, ...(reservationId && { reservationId }),
+    });
   }
   return plan;
 }
