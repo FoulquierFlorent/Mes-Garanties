@@ -170,6 +170,10 @@ export async function recordGooglePlaySubscription(
     _checked_at: checkedAt,
   });
   if (error) throw new Error("google_play_entitlement_not_saved");
+  if (active) {
+    const { reconcileStoreCheckout } = await import("./store-checkout.server");
+    await reconcileStoreCheckout(householdId, userId, "google", `${purchase.plan}.${purchase.period}`);
+  }
   return active;
 }
 

@@ -9,19 +9,20 @@ const subscriptionInput = z.object({
 
 export const startApplePurchase = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator(subscriptionInput.pick({ householdId: true }))
+  .inputValidator(subscriptionInput.pick({ householdId: true }).extend({
+    productId: z.string().regex(/^com\.mesgaranties\.app\.(solo|famille|titane)\.(monthly|yearly)$/),
+  }))
   .handler(async ({ context, data }) => {
-    const { data: allowed, error } = await context.supabase.rpc("can_start_store_purchase", {
+    const { checkAppleStoreConfiguration } = await import("./apple-subscriptions.server");
+    await checkAppleStoreConfiguration();
+    const { data: reservationId, error } = await context.supabase.rpc("reserve_store_checkout", {
       _household_id: data.householdId,
       _store: "apple",
       _replacing: false,
+      _product: data.productId.slice("com.mesgaranties.app.".length),
     });
     if (error) throw new Error("apple_subscription_check_failed");
-    if (!allowed) return "already_subscribed" as const;
-
-    const { checkAppleStoreConfiguration } = await import("./apple-subscriptions.server");
-    await checkAppleStoreConfiguration();
-    return "ready" as const;
+    return reservationId ? { status: "ready" as const, reservationId } : { status: "checkout_blocked" as const };
   });
 
 export const checkAppleSubscription = createServerFn({ method: "POST" })

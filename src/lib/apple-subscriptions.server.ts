@@ -165,6 +165,10 @@ export async function recordAppleSubscription(
     _checked_at: checkedAt.toISOString(),
   });
   if (error) throw new Error("apple_household_entitlement_not_saved");
+  if (subscription.active) {
+    const { reconcileStoreCheckout } = await import("./store-checkout.server");
+    await reconcileStoreCheckout(householdId, purchaserId, "apple", subscription.productId.slice("com.mesgaranties.app.".length));
+  }
   return plan;
 }
 

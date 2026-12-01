@@ -59,7 +59,17 @@ export const startGooglePlayPurchase = createServerFn({ method: "POST" })
       return { status: "already_subscribed" as const };
     }
     const accountReference = await googlePlayAccountReference(context.userId, data.householdId);
-    return { status: "ready" as const, accountReference, oldProductId };
+    const { data: reservationId, error: reservationError } = await context.supabase.rpc("reserve_store_checkout", {
+      _household_id: data.householdId,
+      _store: "google",
+      _replacing: Boolean(oldProductId),
+      _product: `${data.productId}.${data.basePlanId}`,
+    });
+    if (reservationError) throw new Error("google_play_subscription_check_failed");
+    return reservationId
+      ? { status: "ready" as const, accountReference, oldProductId, reservationId }
+      : { status: "checkout_blocked" as const };
+
   });
 
 export const checkGooglePlayPurchase = createServerFn({ method: "POST" })
@@ -80,6 +90,7 @@ export const checkGooglePlayPurchase = createServerFn({ method: "POST" })
       if (canRecordStoreReviewPurchase(context.userId)) {
         const active = await recordGooglePlaySubscription(data.purchaseToken, purchase, context.userId, data.householdId, checkedAt);
         if (active && !purchase.acknowledged) await acknowledgeGooglePlaySubscription(data.purchaseToken, purchase.plan);
+
         return active ? "active" as const : "unconfirmed" as const;
       }
       if (purchase.state !== "SUBSCRIPTION_STATE_ACTIVE") return "unconfirmed" as const;
@@ -91,5 +102,6 @@ export const checkGooglePlayPurchase = createServerFn({ method: "POST" })
     if (purchase.active && !purchase.acknowledged) {
       await acknowledgeGooglePlaySubscription(data.purchaseToken, purchase.plan);
     }
+
     return purchase.active ? "active" as const : "unconfirmed" as const;
   });

@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { checkGooglePlayPurchase, startGooglePlayPurchase } from "./google-play-subscriptions.functions";
+import { cancelStoreCheckout } from "./store-checkout.functions";
 import { purchaseContext } from "./purchase-context";
 
 type PlayOffer = { productId: string; basePlanId: string; displayPrice: string };
@@ -40,10 +41,13 @@ export async function buyGooglePlayProduct(offerId: string) {
   const [oldPurchaseToken] = purchaseTokens;
   const start = await startGooglePlayPurchase({ data: { householdId, productId, basePlanId, oldPurchaseToken }, headers });
   if (start.status !== "ready") return start.status;
-  const { accountReference, oldProductId } = start;
+  const { accountReference, oldProductId, reservationId } = start;
   if (Boolean(oldPurchaseToken) !== Boolean(oldProductId)) return "already_subscribed" as const;
   const replacement = oldPurchaseToken && oldProductId ? { purchaseToken: oldPurchaseToken, productId: oldProductId } : undefined;
   const result = await store.purchase({ productId, basePlanId, accountReference, ...(replacement && { replacement }) });
+  if (result.status === "cancelled") {
+    await cancelStoreCheckout({ data: { householdId, store: "google", reservationId }, headers });
+  }
   if (result.status !== "purchased") return result.status;
 
   return checkGooglePlayPurchase({
