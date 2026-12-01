@@ -1,6 +1,7 @@
 import { registerPlugin, Capacitor } from "@capacitor/core";
 import { supabase } from "@/integrations/supabase/client";
 import type { OAuthProvider, OAuthResult } from "@/lib/mobile-auth";
+import { isStagingOrigin } from "@/lib/staging-oauth-policy";
 
 export const IOS_OAUTH_CALLBACK = "com.mesgaranties.app://oauth-callback";
 interface IOSOAuthPlugin {
@@ -32,6 +33,10 @@ export async function signInWithIOSOAuth(provider: OAuthProvider): Promise<OAuth
   active = true;
   try {
     const origin = window.location.origin;
+    if (isStagingOrigin(origin)) {
+      const { signInWithStagingIOSOAuth } = await import("@/lib/staging-ios-oauth");
+      return await signInWithStagingIOSOAuth(provider);
+    }
     if (origin !== "https://mesgaranties.com" && origin !== "https://www.mesgaranties.com") {
       throw new Error("invalid_origin");
     }
