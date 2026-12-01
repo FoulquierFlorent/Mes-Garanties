@@ -210,6 +210,8 @@ function Tarifs() {
         setMessage("Transaction de test vérifiée.");
       } else if (result === "pending") {
         setMessage("La boutique attend encore la confirmation de l’achat.");
+      } else if (result === "already_subscribed") {
+        setMessage("Un abonnement Mes Garanties est déjà actif ou en attente. Gérez-le dans la boutique d’origine ou utilisez Restaurer mes achats.");
       } else if (result === "unconfirmed") {
         setMessage(productId ? "Achat en cours de vérification. Si besoin, utilisez Restaurer mes achats." : "Aucun abonnement actif n’a été retrouvé pour ce compte.");
       }
