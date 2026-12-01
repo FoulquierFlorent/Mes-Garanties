@@ -21,6 +21,7 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [inventory, setInventory] = useState<{ blob: Blob; filename: string } | null>(null);
   const [ready, setReady] = useState<{ blob: Blob; label: string } | null>(null);
 
   const years = useMemo(
@@ -62,6 +63,24 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
     setOpen(false);
   };
 
+  const downloadInventory = async () => {
+    setBusy(true);
+    try {
+      const file = inventory ?? {
+        blob: await fetchAuthenticatedExport("/api/exports/inventaire-pdf", "POST"),
+        filename: `inventaire-garanties-${todayISO()}.pdf`,
+      };
+      setInventory(file);
+      await saveOrShareBlob(file.blob, file.filename, { title: "Inventaire des garanties" });
+    } catch (error) {
+      toast.error(error instanceof Error && error.message === "quota_pdf_mensuel_atteint"
+        ? "Votre inventaire PDF a déjà été généré ce mois-ci. Un nouvel export sera disponible le mois prochain."
+        : "L’inventaire PDF n’a pas pu être téléchargé.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const option = (m: Mode, label: string) => (
     <button
       type="button"
@@ -79,6 +98,14 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
         <div className="min-w-0 flex-1">
           <p className="font-medium">Votre dossier assurance</p>
           <p className="mt-1 text-sm text-muted-foreground">Vos objets, factures et justificatifs réunis dans un seul document, utile en cas de vol, d’incendie ou de dégât des eaux.</p>
+          {plan === "gratuit" && items.length > 0 && (
+            <div className="mt-3">
+              <Button variant="outline" onClick={downloadInventory} disabled={busy}>
+                <FileDown /> {busy ? "Préparation…" : "Télécharger mon inventaire PDF"}
+              </Button>
+              <p className="mt-2 text-xs text-muted-foreground">Un inventaire des objets et de leurs garanties par mois civil.</p>
+            </div>
+          )}
           <div className="mt-3">
             <Button disabled className="h-auto min-h-9 w-full max-w-full whitespace-normal px-3 py-2 text-center leading-snug"><Lock /> Télécharger mon dossier PDF</Button>
             <p className="mt-2 text-xs text-muted-foreground">Réservé aux offres Solo, Famille et Titane — <Link to="/tarifs" className="underline">voir les tarifs</Link>.</p>

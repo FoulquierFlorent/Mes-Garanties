@@ -9,10 +9,11 @@ import { parseReceipt, readReceiptText, type ScanFields } from "@/lib/scan";
 type Props = {
   onResult: (fields: ScanFields, file: File, text: string) => void;
   disabled?: boolean;
+  scanPhotosLocally: boolean;
 };
 
 /** Scanner de justificatif : ticket photographié, capture d'écran ou facture PDF. */
-export function ReceiptScanner({ onResult, disabled }: Props) {
+export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props) {
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
   const pdf = useRef<HTMLInputElement>(null);
@@ -58,7 +59,7 @@ export function ReceiptScanner({ onResult, disabled }: Props) {
     setFilled(null);
     setDetected(null);
 
-    const ai = await tryAi(file);
+    const ai = scanPhotosLocally && file.type !== "application/pdf" ? null : await tryAi(file);
     if (ai) {
       onResult(ai, file, "");
       setDetected(describe(ai));
@@ -103,7 +104,9 @@ export function ReceiptScanner({ onResult, disabled }: Props) {
     <div className="rounded-lg border border-dashed p-3">
       <p className="text-sm font-medium">Scanner un justificatif</p>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        Ticket de caisse photographié, capture d'écran ou facture PDF : la lecture intelligente remplit la fiche, à vérifier avant l’enregistrement.
+        {scanPhotosLocally
+          ? "Les photos sont lues sur votre appareil. Vous pouvez aussi joindre une facture PDF."
+          : "La lecture intelligente extrait les informations des photos et des factures PDF. Vérifiez-les avant l’enregistrement."}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => camera.current?.click()}>
