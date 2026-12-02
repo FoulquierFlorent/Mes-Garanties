@@ -1,4 +1,5 @@
 name: Cloudflare staging
+# Trigger staging deployment after branch authorization and successful validation.
 
 on:
   push:
