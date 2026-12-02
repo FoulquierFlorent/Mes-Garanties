@@ -4,7 +4,16 @@ import { supabase } from "@/integrations/supabase/client";
 export async function uploadReceipt(itemId: string, file: File, text?: string): Promise<string> {
   const safe = file.name.replace(/[^\w.\-]/g, "_");
   const name = `${Date.now()}-${safe}`;
-  const { error } = await supabase.storage.from("receipts").upload(`${itemId}/${name}`, file);
+  // iOS Files can omit the MIME type for a valid PDF. Keep the original bytes,
+  // but use the explicit content type after checking the PDF signature.
+  const pdf = file.type.toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name);
+  let contentType = file.type || undefined;
+  if (pdf) {
+    const header = new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer());
+    if (!header.includes("%PDF-")) throw new Error("invalid_pdf");
+    contentType = "application/pdf";
+  }
+  const { error } = await supabase.storage.from("receipts").upload(`${itemId}/${name}`, file, contentType ? { contentType } : undefined);
   if (error) throw error;
   if (text && text.trim()) {
     await supabase.storage
