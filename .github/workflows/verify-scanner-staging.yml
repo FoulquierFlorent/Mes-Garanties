@@ -16,15 +16,14 @@ jobs:
         run: |
           set -euo pipefail
           origin="https://mes-garanties-staging.foulquier-f.workers.dev"
-          for route in /auth '/auth?release=610a3cb3' /assets/index-CzT6dyVC.js /assets/app-CACIr3G7.js; do
-            echo "Inspecting $route"
-            curl -sS --max-time 20 -H 'Cache-Control: no-cache' -D "$RUNNER_TEMP/headers" -o "$RUNNER_TEMP/body" "$origin$route"
-            grep -iE '^(HTTP/|content-type:|cache-control:|age:|cf-cache-status:|location:|etag:)' "$RUNNER_TEMP/headers" || true
-            wc -c "$RUNNER_TEMP/body"
-            if [[ "$route" == /auth* ]]; then
-              grep -oE '<title>[^<]*|/assets/index-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/body" | head -n 8 || true
-            else
-              grep -oF 'Utiliser cette couverture' "$RUNNER_TEMP/body" | head -n 1 || true
-              sha256sum "$RUNNER_TEMP/body"
-            fi
-          done
+          curl -fsS --max-time 20 -H 'Cache-Control: no-cache' "$origin/auth" -o "$RUNNER_TEMP/auth.html"
+          grep -aiq '<title>Connexion' "$RUNNER_TEMP/auth.html"
+          entry=$(grep -aoE '/assets/index-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | head -n 1 || true)
+          echo "Actual HTML entry: $entry"
+          grep -aoE '/assets/app-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | sort -u || true
+          test "$entry" = "/assets/index-CzT6dyVC.js"
+          curl -fsS --max-time 20 "$origin$entry" -o "$RUNNER_TEMP/index.js"
+          curl -fsS --max-time 20 "$origin/assets/app-CACIr3G7.js" -o "$RUNNER_TEMP/app.js"
+          grep -aqF 'Utiliser cette couverture' "$RUNNER_TEMP/app.js"
+          grep -aqF 'app-CACIr3G7.js' "$RUNNER_TEMP/index.js"
+          echo "New staging HTML, entry point and scanner chunk verified."
