@@ -35,6 +35,7 @@ import { InsuranceExport } from "@/components/InsuranceExport";
 import { TitaneExports } from "@/components/TitaneExports";
 import { uploadReceipt } from "@/lib/receipt-upload";
 import { CategoryPicker } from "@/components/CategoryPicker";
+import { inferProductCategory, resolveReceiptCategory } from "@/lib/item-categories";
 import { DEFAULT_LEGAL_CONTEXT, estimateLegalWarranty, type ItemCondition, type LegalContext, type PurchaseCountry, type SellerType } from "@/lib/legal-warranty";
 
 function LegalSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {
@@ -51,7 +52,8 @@ export const Route = createFileRoute("/_authenticated/app")({
 
 function AddItem({ householdId, scanPhotosLocally, blocked = false }: { householdId: string | null; scanPhotosLocally: boolean; blocked?: boolean }) {
   const qc = useQueryClient();
-  const [category, setCategory] = useState("Électronique");
+  const [category, setCategory] = useState("Autre");
+  const [categoryManual, setCategoryManual] = useState(false);
   const [open, setOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [f, setF] = useState({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24 });
@@ -142,6 +144,8 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       setScanFile(null);
       setScanText("");
       setReview(null);
+      setCategory("Autre");
+      setCategoryManual(false);
       setMode("scan");
       setLegal(DEFAULT_LEGAL_CONTEXT);
       setLegalStart(""); setDefectDiscovery(""); setDefectFile(null);
@@ -154,7 +158,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
   });
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24 }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
+    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setCategory("Autre"); setCategoryManual(false); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24 }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
@@ -181,9 +185,11 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 price: fields.price || prev.price,
                 warranty_months: prev.warranty_months,
               }));
-              if (fields.category) setCategory(fields.category);
+              const detectedCategory = resolveReceiptCategory(fields);
+              setCategory(detectedCategory ?? "Autre");
+              setCategoryManual(false);
               if (fields.brand || fields.store || fields.price || fields.order_number) setDetailsOpen(true);
-              const missing = [!fields.name && "nom de l’objet", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture", !fields.price && "prix"].filter(Boolean) as string[];
+              const missing = [!fields.name && "nom de l’objet", !detectedCategory && "catégorie", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture", !fields.price && "prix"].filter(Boolean) as string[];
               setReview(missing);
             }}
           />}
@@ -194,9 +200,10 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             </div>
           )}
           <fieldset disabled={m.isPending || savedItemId !== null} className="min-w-0 space-y-4">
-          <div className="space-y-1.5"><Label htmlFor="new-name">Nom</Label><Input id="new-name" className="h-11" required placeholder="Lave-linge" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
+          <div className="space-y-1.5"><Label htmlFor="new-name">Nom</Label><Input id="new-name" className="h-11" required placeholder="Lave-linge" value={f.name} onChange={(e) => { const name = e.target.value; setF({ ...f, name }); if (!categoryManual) setCategory(inferProductCategory(name) ?? "Autre"); }} /></div>
           <div className="space-y-1.5"><Label>Catégorie</Label>
-            <CategoryPicker category={category} onCategory={setCategory} name={f.name} onType={(t) => setF((prev) => ({ ...prev, name: t }))} />
+            <CategoryPicker category={category} onCategory={(c) => { setCategory(c); setCategoryManual(true); }} name={f.name} onType={(t) => { setCategoryManual(true); setF((prev) => ({ ...prev, name: t })); }} />
+            {!categoryManual && category === "Autre" && <p className="text-xs text-muted-foreground">Catégorie non reconnue : vous pouvez la choisir ou conserver « Autre ».</p>}
           </div>
           <div className="space-y-1.5"><Label htmlFor="new-date">Date d'achat</Label><Input id="new-date" className="h-11" type="date" required value={f.purchase_date} onChange={(e) => setF({ ...f, purchase_date: e.target.value })} /></div>
           <div className="space-y-3 rounded-lg border p-3">
