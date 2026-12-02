@@ -25,15 +25,28 @@ export const extractReceiptWithAi = createServerFn({ method: "POST" })
     if (d.dataUrl.length > 8_000_000) throw new Error("Fichier trop lourd");
     return { dataUrl: d.dataUrl, filename: String(d.filename || "facture.pdf").slice(0, 100) };
   })
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    // Paid extraction must be enforced by the server, not just by the client interface.
+    const backend = String(process.env["SUPABASE_URL"] ?? "").replace(/\/+$/, "");
+    if (backend === "https://suavbysbjsrfjwwolrnt.supabase.co" && process.env["MG_STAGING_RECEIPT_AI_ENABLED"] !== "true") {
+      return { fields: null, error: "Lecture IA distante désactivée en préproduction. Utilisez la lecture locale." };
+    }
     const key = process.env["LOVABLE_API_KEY"];
     if (!key) return { fields: null, error: "Lecture intelligente non configurée." };
+    const { data: membership, error: membershipError } = await context.supabase.from("household_members")
+      .select("household_id").eq("user_id", context.userId).limit(1).maybeSingle();
+    if (membershipError || !membership) return { fields: null, error: "La lecture IA distante est réservée aux offres payantes." };
+    const { data: plan, error: planError } = await context.supabase.rpc("get_household_effective_plan", { _household_id: membership.household_id });
+    if (planError || !plan || !["solo", "famille", "titane"].includes(plan)) {
+      return { fields: null, error: "La lecture IA distante est réservée aux offres payantes." };
+    }
     const isPdf = data.dataUrl.startsWith("data:application/pdf");
     const media = isPdf
       ? { type: "input_file", filename: data.filename, file_data: data.dataUrl }
       : { type: "input_image", image_url: data.dataUrl };
     const res = await fetch("https://ai.gateway.lovable.dev/v1/responses", {
       method: "POST",
+      signal: AbortSignal.timeout(45_000),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, "X-Lovable-AIG-SDK": "fetch" },
       body: JSON.stringify({
         model: "openai/gpt-6-astra",
