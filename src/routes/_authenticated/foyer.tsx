@@ -71,8 +71,10 @@ function FoyerPage() {
   }
 
   async function leave() {
-    const { data } = await supabase.auth.getUser();
-    await supabase.from("household_members").delete().eq("household_id", h!.id).eq("user_id", data.user!.id);
+    const { data, error: authError } = await supabase.auth.getUser();
+    if (authError || !data.user || !h) { toast.error("Impossible de vérifier votre compte."); return; }
+    const { error } = await supabase.from("household_members").delete().eq("household_id", h.id).eq("user_id", data.user.id);
+    if (error) { toast.error("Impossible de quitter le foyer."); return; }
     refresh();
   }
 
@@ -84,7 +86,7 @@ function FoyerPage() {
     const share = async () => {
       const text = `Rejoignez notre foyer « ${h.name} » sur Mes garanties avec le code ${h.invite_code}`;
       if (navigator.share) { try { await navigator.share({ title: "Mes garanties", text }); } catch { /* annulé */ } }
-      else { await navigator.clipboard.writeText(text); toast.success("Message d'invitation copié"); }
+      else { try { await navigator.clipboard.writeText(text); toast.success("Message d'invitation copié"); } catch { toast.error("Impossible de copier le message."); } }
     };
     return (
       <main className="mx-auto max-w-xl px-4 py-8 sm:px-5 sm:py-10">
@@ -98,7 +100,7 @@ function FoyerPage() {
         {showCode && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
             <p className="mr-auto font-serif text-3xl tracking-[0.2em] text-accent" aria-label={`Code d'invitation ${h.invite_code}`}>{h.invite_code}</p>
-            <Button variant="outline" className="h-11" onClick={() => { navigator.clipboard.writeText(h.invite_code); toast.success("Code copié"); }}><Copy />Copier</Button>
+            <Button variant="outline" className="h-11" onClick={async () => { try { await navigator.clipboard.writeText(h.invite_code); toast.success("Code copié"); } catch { toast.error("Impossible de copier le code."); } }}><Copy />Copier</Button>
             <Button className="h-11" onClick={share}><Share2 />Partager</Button>
           </div>
         )}
