@@ -64,3 +64,10 @@ describe("Explicit receipt totals", () => {
     expect(parseReceipt("Date de livraison prévue : 04/12/2026").purchase_date).toBeUndefined();
   });
 });
+
+describe("Book invoice layout", () => {
+  it("uses the item TTC price rather than shipping-inclusive total and keeps ISBN", () => {
+    const fields = parseReceipt("FNAC DIRECT\nCOMMANDE : CMD12345\nDu : 26/08/23\nFACTURE/INVOICE : 735000123\nDu : 28/08/23\nTVA EAN Référence Quantité Libellé Prix Unitaire Net HT Prix Unitaire Net TTC Montant Net HT\n1 9780306406157 5064000 1 Livre de physique / Panini Comics 19.90 € 20.99 € 19.90 €\nTotal TTC 21.00 €");
+    expect(fields).toMatchObject({name:"Livre de physique",brand:"Panini Comics",store:"Fnac",product_reference:"9780306406157",price:"20.99",purchase_date:"2023-08-26",order_date:"2023-08-28",invoice_number:"735000123",purchase_order_number:"CMD12345"});
+  });
+});
