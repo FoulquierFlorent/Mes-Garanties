@@ -4,12 +4,12 @@ import { Camera, FileText, Image as ImageIcon } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { extractReceiptWithAi } from "@/lib/receipt-ai.functions";
-import { parseReceipt, readReceiptText, type ScanFields } from "@/lib/scan";
+import { parseReceipt, parseReceiptItems, readReceiptText, type ScanFields } from "@/lib/scan";
 import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
 import { resolveReceiptCategory } from "@/lib/item-categories";
 
 type Props = {
-  onResult: (fields: ScanFields, file: File, text: string) => void;
+  onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[]) => void;
   disabled?: boolean;
   scanPhotosLocally: boolean;
 };
@@ -72,20 +72,37 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       if (isPdf) {
         try { const result = await readLocalReceiptPdf(file); text = result.text; partialPdf = result.incomplete; } catch { partialPdf = true; }
       }
+      // Analyze locally first so a recognizable multi-item invoice never becomes one AI-selected article.
+      if (!isPdf) {
+        try { text = await readReceiptText(file, setProgress); } catch { /* paid AI may still be available */ }
+      }
+      const multiple = text ? parseReceiptItems(text) : [];
+      if (multiple.length > 1) {
+        const [first, ...remaining] = multiple;
+        onResult(first, file, text, remaining);
+        setDetected(describe(first));
+        setFilled(multiple.length + " articles reconnus. Vérifiez et enregistrez chaque fiche à tour de rôle.");
+        setExtracted(text.slice(0, 1500));
+        return;
+      }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
       const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category);
       const ai = needsAi ? await tryAi(file) : null;
       if (ai) {
-        const combined = { ...localFields, ...ai };
+        // Never merge product-specific details from two different detected names.
+        const norm = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        const localName = norm(localFields.name ?? ""), aiName = norm(ai.name ?? "");
+        const sameProduct = localName && aiName && (localName === aiName || (Math.min(localName.length, aiName.length) >= 8 && (localName.includes(aiName) || aiName.includes(localName))));
+        const shared = { store: localFields.store, purchase_date: localFields.purchase_date, order_number: localFields.order_number, order_date: localFields.order_date };
+        const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields };
         const fields = { ...combined, category: resolveReceiptCategory(combined) };
         onResult(fields, file, text);
         setDetected(describe(fields));
         setFilled("Informations détectées — vérifiez-les avant l’enregistrement.");
         return;
       }
-      if (!isPdf) text = await readReceiptText(file, setProgress);
-      const raw = text.trim() ? parseReceipt(text) : {};
+      const raw = localFields;
       const fields = { ...raw, category: resolveReceiptCategory(raw) };
       onResult(fields, file, text);
       if (text.trim()) setExtracted(text.slice(0, 1500));
