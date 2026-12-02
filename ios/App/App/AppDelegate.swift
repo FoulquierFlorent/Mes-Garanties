@@ -2,13 +2,46 @@ import UIKit
 import Capacitor
 import AuthenticationServices
 import StoreKit
+import PDFKit
 
 // Registered in the app's existing source file so no signing/project settings change.
 @objc(MesGarantiesViewController)
 class MesGarantiesViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(MesGarantiesOAuthPlugin())
+        bridge?.registerPluginInstance(MesGarantiesReceiptPDFPlugin())
         bridge?.registerPluginInstance(MesGarantiesStoreKitPlugin())
+    }
+}
+
+// Read embedded PDF text locally; never send document contents to an external AI service.
+@objc(MesGarantiesReceiptPDFPlugin)
+class MesGarantiesReceiptPDFPlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "MesGarantiesReceiptPDFPlugin"
+    let jsName = "MesGarantiesReceiptPDF"
+    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "readText", returnType: CAPPluginReturnPromise)]
+
+    @objc func readText(_ call: CAPPluginCall) {
+        guard let encoded = call.getString("base64"), encoded.count <= 14_000_000 else {
+            call.reject("pdf_too_large"); return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = Data(base64Encoded: encoded), data.count <= 10_000_000,
+                  let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else {
+                DispatchQueue.main.async { call.reject("pdf_unreadable") }; return
+            }
+            guard pdf.pageCount <= 20 else {
+                DispatchQueue.main.async { call.reject("pdf_too_many_pages") }; return
+            }
+            var pages: [String] = []
+            for index in 0..<pdf.pageCount {
+                if let text = pdf.page(at: index)?.string {
+                    pages.append(String(text.prefix(50_000)))
+                }
+            }
+            let result = String(pages.joined(separator: "\n").prefix(150_000))
+            DispatchQueue.main.async { call.resolve(["text": result]) }
+        }
     }
 }
 
