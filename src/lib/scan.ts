@@ -127,10 +127,14 @@ function referenceCandidates(line: string): string[] {
 /** Extract separately labelled identifiers without confusing customer or delivery numbers. */
 export function findDocumentIdentifiers(text: string): { invoice?: string; order?: string } {
   const result: { invoice?: string; order?: string } = {};
-  const invoice = text.match(/^\s*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:?[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
-  const order = text.match(/^\s*(?:(?:notre|votre)\s+)?(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+)?commande|commande\s*(?:n[°ºo.]|#)?)[ \t]*[:#]?[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
-  if (invoice?.[1] && isReference(invoice[1])) result.invoice = invoice[1];
-  if (order?.[1] && isReference(order[1])) result.order = order[1];
+  const invoiceHeader = text.match(/^\s*FACTURE\s+([A-Z]\d+[ \t]+[A-Z0-9]+[-/][A-Z0-9/-]+)\s+du\b/im);
+  const invoices = [...text.matchAll(/^[ \t]*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gim)].map(m => m[1]).filter((v): v is string => !!v && isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
+  const orders = [...text.matchAll(/^[ \t]*(?:(?:notre|votre)\s+)?(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+)?commande|commande\s*(?:n[°ºo.]|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gim)].map(m => m[1]).filter((v): v is string => !!v && isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
+  const uniqueInvoices = [...new Set(invoices)];
+  const uniqueOrders = [...new Set(orders)];
+  if (invoiceHeader?.[1]) result.invoice = invoiceHeader[1].replace(/[ \t]+/g, " ");
+  else if (uniqueInvoices.length === 1 && uniqueInvoices[0]) result.invoice = uniqueInvoices[0];
+  if (uniqueOrders.length === 1 && uniqueOrders[0]) result.order = uniqueOrders[0];
   return result;
 }
 
@@ -258,14 +262,14 @@ export function parseReceipt(text: string): ScanFields {
   if (date) out.purchase_date = date;
   // Preserve the invoice date separately when explicitly printed.
   const invoiceLines = text.replace(/(facture(?:\/invoice)?\s*:[^\r\n]+)[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ")
-    .split(/\r?\n/).filter(line => /\b(?:date de (?:la )?facture|date facture|facture\s*(?:du|le|:|\/invoice)|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/i.test(fold(line)));
+    .split(/\r?\n/).filter(line => /\b(?:date de (?:la )?facture|date facture|facture\s*(?:du|le|\/invoice)|facture\s*:(?=\s*\w)|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/i.test(fold(line)));
   const invoiceDate = findDate(invoiceLines.join("\n"));
   const documentDate = invoiceDate ?? date;
   if (documentDate) out.order_date = documentDate;
   const identifiers = findDocumentIdentifiers(text);
   if (identifiers.invoice) out.invoice_number = identifiers.invoice;
   if (identifiers.order) out.purchase_order_number = identifiers.order;
-  const order = findOrderNumber(text);
+  const order = identifiers.invoice ?? identifiers.order ?? findOrderNumber(text);
   if (order) out.order_number = order;
   const total = findTotal(text);
   if (total) out.price = total;
