@@ -154,12 +154,26 @@ function RootComponent() {
   }, []);
 
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((event) => {
-      if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
-      router.invalidate();
-      if (event !== "SIGNED_OUT") queryClient.invalidateQueries();
+    let activeUserId: string | null | undefined;
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user.id ?? null;
+      const changed = activeUserId !== undefined && activeUserId !== nextUserId;
+      activeUserId = nextUserId;
+      // Never retain household or signed file queries from a previous identity.
+      if (changed || event === "SIGNED_OUT" || event === "PASSWORD_RECOVERY") queryClient.clear();
+      if (!changed && event !== "SIGNED_OUT" && event !== "USER_UPDATED" && event !== "PASSWORD_RECOVERY") return;
+      if (pending !== undefined) clearTimeout(pending);
+      // Avoid re-entering Supabase auth while its event callback holds a lock.
+      pending = setTimeout(() => {
+        void router.invalidate();
+        if (nextUserId) void queryClient.invalidateQueries();
+      }, 0);
     });
-    return () => data.subscription.unsubscribe();
+    return () => {
+      data.subscription.unsubscribe();
+      if (pending !== undefined) clearTimeout(pending);
+    };
   }, [router, queryClient]);
 
   return (
