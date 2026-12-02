@@ -25,7 +25,9 @@ export const Route = createFileRoute("/auth")({
 });
 
 function AuthPage() {
-  const [mode, setMode] = useState<"in" | "up">("in");
+  const [mode, setMode] = useState<"in" | "up" | "forgot" | "recovery">("in");
+  const [recoveryReady, setRecoveryReady] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -40,9 +42,25 @@ function AuthPage() {
   useEffect(() => {
     setEnvironment(isStagingOrigin(window.location.origin) ? "staging" : "production");
     setNativeIos(isIosNative());
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) navigate({ to: "/calendrier", replace: true });
+    // A recovery marker prevents normal navigation, but is not proof of authorization.
+    const recoveryLink = new URLSearchParams(window.location.search).get("recovery") === "1";
+    let receivingRecovery = recoveryLink;
+    let mounted = true;
+    if (recoveryLink) setMode("recovery");
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY" && session && mounted) {
+        receivingRecovery = true;
+        setRecoveryReady(true);
+        setMode("recovery");
+        setPassword("");
+        setConfirmation("");
+      }
+      if (event === "SIGNED_OUT" && mounted) setRecoveryReady(false);
     });
+    supabase.auth.getSession().then(({ data }) => {
+      if (mounted && data.session && !receivingRecovery) navigate({ to: "/calendrier", replace: true });
+    }).catch(() => { /* Keep sign-in available if the session cannot be read. */ });
+    return () => { mounted = false; subscription.subscription.unsubscribe(); };
   }, [navigate]);
 
   async function submit(e: React.FormEvent) {
@@ -51,6 +69,30 @@ function AuthPage() {
     setLoading(true);
     try {
       const normalizedEmail = email.trim();
+      if (mode === "forgot") {
+        const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+          redirectTo: window.location.origin + "/auth?recovery=1",
+        });
+        if (error && (error.status === 429 || (error.status ?? 0) >= 500)) {
+          toast.error("Envoi indisponible. Réessayez plus tard.");
+          return;
+        }
+        toast.success("Si un compte correspond à cette adresse, un e-mail de réinitialisation vous sera envoyé.");
+        return;
+      }
+      if (mode === "recovery") {
+        if (!recoveryReady) { toast.error("Lien non valide ou expiré. Demandez un nouveau lien."); return; }
+        if (password.length < 8 || password !== confirmation) { toast.error("Saisissez deux mots de passe identiques d’au moins 8 caractères."); return; }
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) { toast.error("Mot de passe non modifié. Vérifiez les conditions de sécurité ou demandez un nouveau lien."); return; }
+        setRecoveryReady(false);
+        setPassword("");
+        setConfirmation("");
+        window.history.replaceState(null, "", "/auth");
+        toast.success("Mot de passe modifié.");
+        navigate({ to: "/calendrier", replace: true });
+        return;
+      }
       if (mode === "in") {
         const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
         if (error || !data.session) {
@@ -80,7 +122,7 @@ function AuthPage() {
   }
 
   async function oauth(p: OAuthProvider) {
-    if (loading || !showSocial || p === "lovable") return;
+    if (loading || !showSocial || p === "lovable" || mode === "forgot" || mode === "recovery") return;
     setLoading(true);
     try {
       const r = await signInWithOAuthProvider(p);
@@ -102,18 +144,21 @@ function AuthPage() {
 
   return (
     <main className="mx-auto max-w-sm px-5 py-20">
-      <h1 className="text-4xl">{mode === "in" ? "Bon retour" : "Créer un compte"}</h1>
+      <h1 className="text-4xl">{mode === "in" ? "Bon retour" : mode === "up" ? "Créer un compte" : mode === "forgot" ? "Mot de passe oublié" : "Nouveau mot de passe"}</h1>
       {environment === "staging" && (
         <p className="mt-4 text-sm text-muted-foreground" role="note">
           Version de test : utilisez uniquement un compte de préproduction et des données fictives. Votre compte habituel n’est pas automatiquement disponible ici.
         </p>
       )}
       <form onSubmit={submit} className="mt-8 space-y-4">
-        <div className="space-y-1.5"><Label htmlFor="auth-email">E-mail</Label><Input id="auth-email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-        <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><Input id="auth-password" autoComplete={mode === "in" ? "current-password" : "new-password"} type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>
-        <Button className="w-full" disabled={loading}>{mode === "in" ? "Se connecter" : "S'inscrire"}</Button>
+        {mode !== "recovery" && <div className="space-y-1.5"><Label htmlFor="auth-email">E-mail</Label><Input id="auth-email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>}
+        {mode === "recovery" && !recoveryReady && <p role="status" className="text-sm text-muted-foreground">Ouvrez un lien de réinitialisation valide reçu par e-mail. Si le lien est expiré, demandez-en un nouveau.</p>}
+        {mode !== "forgot" && (mode !== "recovery" || recoveryReady) && <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><Input id="auth-password" autoComplete={mode === "in" ? "current-password" : "new-password"} type="password" required minLength={mode === "recovery" ? 8 : 6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>}
+        {mode === "recovery" && recoveryReady && <div className="space-y-1.5"><Label htmlFor="auth-confirmation">Confirmer le mot de passe</Label><Input id="auth-confirmation" autoComplete="new-password" type="password" required minLength={8} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></div>}
+        <Button className="w-full" disabled={loading || (mode === "recovery" && !recoveryReady)}>{mode === "in" ? "Se connecter" : mode === "up" ? "S'inscrire" : mode === "forgot" ? "Envoyer un lien de réinitialisation" : "Enregistrer le nouveau mot de passe"}</Button>
       </form>
-      {showSocial && <>
+      {mode === "in" && <button type="button" className="mt-3 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => { setPassword(""); setMode("forgot"); }}>Mot de passe oublié ?</button>}
+      {showSocial && (mode === "in" || mode === "up") && <>
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
         <button type="button" aria-label="Continuer avec Apple" disabled={loading}
@@ -132,8 +177,12 @@ function AuthPage() {
         </button>
       </div>
       </>}
-      <button className="mt-6 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode(mode === "in" ? "up" : "in")}>
-        {mode === "in" ? "Pas de compte ? S'inscrire" : "Déjà inscrit ? Se connecter"}
+      <button type="button" disabled={loading} className="mt-6 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => {
+        setPassword(""); setConfirmation("");
+        if (mode === "recovery") { setRecoveryReady(false); setMode("forgot"); return; }
+        setMode(mode === "in" ? "up" : "in");
+      }}>
+        {mode === "in" ? "Pas de compte ? S'inscrire" : mode === "recovery" ? "Demander un nouveau lien" : "Retour à la connexion"}
       </button>
     </main>
   );
