@@ -98,10 +98,10 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     brand: fields.brand || "",
     store: fields.store || "",
     purchase_date: fields.purchase_date || "",
-    order_number: fields.order_number || "",
+    order_number: fields.invoice_number || fields.order_number || fields.purchase_order_number || "",
     order_date: fields.order_date || "",
     price: fields.price || "",
-    description: [fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
+    description: [fields.invoice_number && "N° de facture : " + fields.invoice_number, fields.purchase_order_number && "N° de commande : " + fields.purchase_order_number, fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
     warranty_months: prev.warranty_months,
   }));
   // A new scan replaces old suggestions, but is still fully editable before saving.
