@@ -28,6 +28,7 @@ describe("receipt regression from staging feedback", () => {
     expect(result.order_number).toBe("FA-2026-888");
     expect(result.purchase_date).toBe("2026-11-10");
     expect(result.purchase_order_number).toBe("CMD-2026-111");
+    expect(result.order_date).toBe("2026-11-14");
     expect(result.brand).toBe("Shark");
     expect(result.price).toBe("299.00");
   });
@@ -49,5 +50,17 @@ describe("receipt regression from staging feedback", () => {
     expect(result.name!.length).toBeLessThanOrEqual(65);
     expect(result.name).toContain("Tineco FLOOR ONE i7");
     expect(shortenProductTitle("Dyson V15 Detect")).toBe("Dyson V15 Detect");
+  });
+});
+
+describe("Explicit receipt totals", () => {
+  it("uses an isolated amount following an explicit TTC label", () => {
+    expect(parseReceipt("Aspirateur Dyson\nTotal HT : 100,00\nTotal TTC\n120,00 €").price).toBe("120.00");
+  });
+  it("does not choose between conflicting payable totals", () => {
+    expect(parseReceipt("Total TTC : 120,00\nNet à payer : 150,00").price).toBeUndefined();
+  });
+  it("excludes an estimated delivery date", () => {
+    expect(parseReceipt("Date de livraison prévue : 04/12/2026").purchase_date).toBeUndefined();
   });
 });
