@@ -27,13 +27,13 @@ function fold(s: string) {
 }
 
 const STORES = [
-  "Carrefour", "Leclerc", "E.Leclerc", "Intermarché", "Auchan", "Monoprix", "Boulanger", "Darty",
+  "Allopneus", "MODYF", "Carrefour", "Leclerc", "E.Leclerc", "Intermarché", "Auchan", "Monoprix", "Boulanger", "Darty",
   "Fnac", "IKEA", "Decathlon", "Leroy Merlin", "Castorama", "Conforama", "BUT", "Amazon", "Cora",
   "Système U", "Hypermarché", "Supermarché", "Magasin",
 ];
 
 const BRANDS = [
-  "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
+  "Würth MODYF", "Kumho", "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
   "Adidas", "Hoka", "Decathlon", "Rockrider", "Quechua", "Chicco", "Britax", "Lego", "HP", "Canon",
   "Nikon", "NordicTrack", "Garmin", "JBL", "Herman Miller", "Maisons du Monde", "Patagonia",
   "Herschel", "Fossil", "Ray-Ban", "De'Longhi", "Whirlpool", "Panasonic", "Toshiba", "Electrolux",
@@ -63,8 +63,8 @@ function findDate(text: string): string | undefined {
     const normalized = fold(line);
     if (/\b(?:expiration|echeance|fin de garantie|date de livraison|date de naissance|immatriculation|rcs|siret|conditions generales)\b/.test(normalized)) continue;
     const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 4 :
-      /\b(?:date de facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
-      /\b(?:date de commande|commande du|commande le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
+      /\b(?:date de (?:la )?facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
+      /\b(?:date de (?:la )?commande|commande du|commande le|passee le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
     const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
     for (const m of normalized.matchAll(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/g)) {
       const monthName = m[2];
@@ -120,10 +120,15 @@ function referenceCandidates(line: string): string[] {
 /** Numéro de facture, de commande ou de ticket repéré sur son libellé, ou juste en dessous. */
 export function findOrderNumber(text: string): string | undefined {
   // Explicit document labels also support bare numeric IDs and labels split by OCR.
-  const explicit = /(?:^|\n)\s*(?:(?:n[°ºo.]|numéro|numero|no\.?)\s*(?:de\s+)?(?:facture|commande)|(?:facture|commande|invoice|order)\s*(?:n[°ºo.]|numéro|numero|no\.?|number|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gi;
+  const explicit = /(?:^|\n)\s*(?:(?:n[°ºo.]|numéro|numero|no\.?)\s*(?:de\s+(?:la\s+)?)?(?:facture|commande)|(?:facture|commande|invoice|order)\s*(?:n[°ºo.]|numéro|numero|no\.?|number|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gi;
+  const inlineOrder = text.match(/\b(?:votre\s+)?commande\s*(?:n[°ºo.]|#)\s*[: ]?\s*([A-Z0-9][A-Z0-9._/-]{2,39})\b/i);
+  const invoiceHeader = text.match(/^\s*FACTURE\s+([A-Z]\d+[ \t]+[A-Z0-9]+[-/][A-Z0-9/-]+)\s+du\b/im);
+  if (invoiceHeader?.[1]) return invoiceHeader[1].replace(/[ \t]+/g, " ");
+
   const matches = [...text.matchAll(explicit)].map(m => m[1]!).filter(v => isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
   const unique = [...new Set(matches)];
   if (unique.length === 1) return unique[0];
+  if (inlineOrder?.[1] && isReference(inlineOrder[1])) return inlineOrder[1];
 
   const lines = text.split(/\r?\n/);
   const passes = [/facture|invoice/i, ORDER_KEYWORD];
