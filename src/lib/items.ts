@@ -14,7 +14,10 @@ export const itemsQuery = queryOptions({
   },
 });
 
-export const todayISO = () => new Date().toISOString().slice(0, 10);
+export const todayISO = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+};
 export const fmt = (d: string) =>
   new Date(d + "T00:00:00").toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
 
@@ -29,10 +32,11 @@ export const householdQuery = queryOptions({
     const { data: m, error } = await supabase.from("household_members").select("household_id, households(id, name, invite_code, plan)").limit(1).maybeSingle();
     if (error) throw error;
     if (!m) return null;
-    const [{ data: members }, { data: effectivePlan, error: planError }] = await Promise.all([
+    const [{ data: members, error: membersError }, { data: effectivePlan, error: planError }] = await Promise.all([
       supabase.from("household_members").select("user_id, email, display_name, color").eq("household_id", m.household_id),
       callStoreRpc(supabase, "get_household_effective_plan", { _household_id: m.household_id }),
     ]);
+    if (membersError) throw membersError;
     if (planError && planError.code !== "PGRST202") throw planError;
     const household = m.households as { id: string; name: string; invite_code: string; plan: string };
     return { ...household, plan: effectivePlan ?? household.plan, members: members ?? [] };
