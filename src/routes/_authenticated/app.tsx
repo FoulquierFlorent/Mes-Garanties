@@ -56,7 +56,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [categoryManual, setCategoryManual] = useState(false);
   const [open, setOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [f, setF] = useState({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24 });
+  const [f, setF] = useState({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" });
   const [alerts, setAlerts] = useState<AlertKey[]>(ALERT_PRESETS.standard);
   const [alertMode, setAlertMode] = useState<AlertMode>("standard");
   const [details, setDetails] = useState<Record<string, { provider: string; start_date: string; conditions: string }>>({});
@@ -149,7 +149,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       setMode("scan");
       setLegal(DEFAULT_LEGAL_CONTEXT);
       setLegalStart(""); setDefectDiscovery(""); setDefectFile(null);
-      setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24 });
+      setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" });
       toast.success("Objet ajouté");
     },
     onError: (error) => {
@@ -158,7 +158,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
   });
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setCategory("Autre"); setCategoryManual(false); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24 }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
+    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setCategory("Autre"); setCategoryManual(false); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
@@ -176,15 +176,27 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               setScanText(text);
               setF((prev) => ({
                 ...prev,
-                name: fields.name || prev.name,
-                brand: fields.brand || prev.brand,
-                store: fields.store || prev.store,
+                name: fields.name || "",
+                brand: fields.brand || "",
+                store: fields.store || "",
                 purchase_date: fields.purchase_date || "",
-                order_number: fields.order_number || prev.order_number,
-                order_date: fields.order_date || prev.order_date,
-                price: fields.price || prev.price,
+                order_number: fields.order_number || "",
+                order_date: fields.order_date || "",
+                price: fields.price || "",
+                description: [fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
                 warranty_months: prev.warranty_months,
               }));
+              // A new scan replaces old suggestions, but is still fully editable before saving.
+              const nextLegal = { ...DEFAULT_LEGAL_CONTEXT, condition: fields.condition ?? DEFAULT_LEGAL_CONTEXT.condition };
+              applyLegal(nextLegal);
+              setLegalStart("");
+              setDetails({});
+              setContracts({});
+              setStoreYears(fields.store_warranty_years ? Number(fields.store_warranty_years) : null);
+              setBrandYears(fields.brand_warranty_years ? Number(fields.brand_warranty_years) : null);
+              setConstructorYears(fields.constructor_warranty_years ? Number(fields.constructor_warranty_years) : null);
+              setExtensionYears(fields.extension_warranty_years ? Number(fields.extension_warranty_years) : null);
+              setRepairYears(null);
               const detectedCategory = resolveReceiptCategory(fields);
               setCategory(detectedCategory ?? "Autre");
               setCategoryManual(false);
@@ -247,6 +259,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 <div className="space-y-1.5"><Label>Prix (€, facultatif)</Label><Input className="h-11" type="text" inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" title="Exemple : 49,90" placeholder="ex. 49,90" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></div>
                 <div className="space-y-1.5"><Label htmlFor="new-order">N° de facture ou de commande</Label><Input id="new-order" className="h-11" placeholder="Rempli par le ticket, ou à saisir" value={f.order_number} onChange={(e) => setF({ ...f, order_number: e.target.value })} /></div>
                 <div className="space-y-1.5"><Label htmlFor="new-order-date">Date de la facture ou de la commande</Label><Input id="new-order-date" className="h-11" type="date" value={f.order_date} onChange={(e) => setF({ ...f, order_date: e.target.value })} /></div>
+                <div className="space-y-1.5"><Label htmlFor="new-description">Descriptif (modèle, référence, numéro de série)</Label><Textarea id="new-description" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></div>
                 <div className="space-y-4 rounded-lg border p-3">
                   <p className="text-sm font-medium">Garanties supplémentaires</p>
                   {([
