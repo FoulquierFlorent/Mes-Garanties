@@ -119,7 +119,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   setCategory(detectedCategory ?? "Autre");
   setCategoryManual(false);
   if (fields.brand || fields.store || fields.price || fields.order_number) setDetailsOpen(true);
-  const missing = [!fields.name && "nom de l’objet", !detectedCategory && "catégorie", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture", !fields.price && "prix"].filter(Boolean) as string[];
+  const missing = [!fields.name && "nom de l’objet", !detectedCategory && "catégorie", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture ou de commande", !fields.price && "prix"].filter(Boolean) as string[];
   setReview(missing);
   }
   function advanceBatch() {
@@ -254,6 +254,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             {!categoryManual && category === "Autre" && <p className="text-xs text-muted-foreground">Catégorie non reconnue : vous pouvez la choisir ou conserver « Autre ».</p>}
           </div>
           <div className="space-y-1.5"><Label htmlFor="new-date">Date d'achat</Label><Input id="new-date" className="h-11" type="date" required value={f.purchase_date} onChange={(e) => setF({ ...f, purchase_date: e.target.value })} /></div>
+          <div className="space-y-1.5"><Label htmlFor="new-order">N° de facture ou de commande</Label><Input id="new-order" className="h-11" placeholder="Rempli par le ticket, ou à saisir" value={f.order_number} onChange={(e) => setF({ ...f, order_number: e.target.value })} /></div>
           <div className="space-y-3 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-2">
               <p className="flex min-w-0 items-center gap-2 text-sm font-medium"><WarrantyMarker warrantyKey="base" />Garantie légale de conformité</p>
@@ -293,7 +294,6 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                   <div className="space-y-1.5"><Label>Magasin</Label><Input className="h-11" value={f.store} onChange={(e) => setF({ ...f, store: e.target.value })} /></div>
                 </div>
                 <div className="space-y-1.5"><Label>Prix (€, facultatif)</Label><Input className="h-11" type="text" inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" title="Exemple : 49,90" placeholder="ex. 49,90" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></div>
-                <div className="space-y-1.5"><Label htmlFor="new-order">N° de facture ou de commande</Label><Input id="new-order" className="h-11" placeholder="Rempli par le ticket, ou à saisir" value={f.order_number} onChange={(e) => setF({ ...f, order_number: e.target.value })} /></div>
                 <div className="space-y-1.5"><Label htmlFor="new-order-date">Date de la facture ou de la commande</Label><Input id="new-order-date" className="h-11" type="date" value={f.order_date} onChange={(e) => setF({ ...f, order_date: e.target.value })} /></div>
                 <div className="space-y-1.5"><Label htmlFor="new-description">Descriptif (modèle, référence, numéro de série)</Label><Textarea id="new-description" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></div>
                 <div className="space-y-4 rounded-lg border p-3">
