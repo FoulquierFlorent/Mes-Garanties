@@ -12,7 +12,7 @@ describe("receipt regression from staging feedback", () => {
     expect(parseReceipt("Date d'achat : 31 février 2026").purchase_date).toBeUndefined();
   });
 
-  it("préfère le numéro et la date de facture à ceux de la commande", () => {
+  it("conserve le numéro de facture et privilégie la date réelle de commande", () => {
     const text = [
       "Boulanger",
       "N° de commande : CMD-2026-111",
@@ -26,7 +26,8 @@ describe("receipt regression from staging feedback", () => {
     ].join("\n");
     const result = parseReceipt(text);
     expect(result.order_number).toBe("FA-2026-888");
-    expect(result.purchase_date).toBe("2026-11-14");
+    expect(result.purchase_date).toBe("2026-11-10");
+    expect(result.purchase_order_number).toBe("CMD-2026-111");
     expect(result.brand).toBe("Shark");
     expect(result.price).toBe("299.00");
   });
