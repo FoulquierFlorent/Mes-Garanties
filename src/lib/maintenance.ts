@@ -21,11 +21,17 @@ export type Status = "fait" | "programme" | "bientot" | "retard";
 export function entryStatus(e: Entry, today: string): Status {
   if (!e.next_date) return "fait";
   if (e.next_date < today) return "retard";
-  const soon = new Date(today); soon.setDate(soon.getDate() + 30);
+  const soon = new Date(today); soon.setUTCDate(soon.getUTCDate() + 30);
   return e.next_date <= soon.toISOString().slice(0, 10) ? "bientot" : "programme";
 }
 export function addMonths(iso: string, m: number): string {
-  const d = new Date(iso + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + m); return d.toISOString().slice(0, 10);
+  const d = new Date(iso + "T00:00:00Z");
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + m);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last));
+  return d.toISOString().slice(0, 10);
 }
 export function parseCustomMonths(raw: string): number | null {
   const n = Number(raw.trim());
