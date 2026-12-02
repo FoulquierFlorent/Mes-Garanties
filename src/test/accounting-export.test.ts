@@ -24,7 +24,7 @@ describe("export comptable Titane", () => {
     expect(csv).toContain('"Objet";"Catégorie";"Membre"');
     expect(csv).toContain('"Ordinateur ""Pro""; 15 pouces"');
     expect(csv).toContain('"Magasin; République"');
-    expect(csv).toContain('"1299.90";"2";"facture.pdf | ticket.png"');
+    expect(csv).toContain('"1299,90";"2";"facture.pdf | ticket.png"');
     expect(csv).toContain("Électronique");
   });
 
