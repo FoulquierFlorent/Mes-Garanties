@@ -306,20 +306,22 @@ export function parseReceiptItems(text: string): ScanFields[] {
   // Structured HT tables: only use a single explicit VAT rate and reconciled row amounts.
   const tableLines = text.split(/\r?\n/);
   const header = tableLines.findIndex(line => /quantit[eé]/i.test(line) && /montant\s+HT/i.test(line) && /PU\s+HT/i.test(line));
-  const rates = [...new Set([...text.matchAll(/\b(?:TVA|taux(?: de)? TVA)\s*[: ]\s*(\d{1,2}(?:[,.]\d+)?)\s*%/gi)].map(m => Number(m[1].replace(",", "."))))];
-  if (header >= 0 && rates.length === 1 && rates[0] >= 0 && rates[0] <= 30) {
+  const rates = [...new Set([...text.matchAll(/\b(?:TVA|taux(?: de)? TVA)\s*[: ]\s*(\d{1,2}(?:[,.]\d+)?)\s*%/gi)].map(m => Number((m[1] ?? "").replace(",", "."))))];
+  const rate = rates[0];
+  if (header >= 0 && rates.length === 1 && rate !== undefined && rate >= 0 && rate <= 30) {
     const structured: ScanFields[] = [];
     for (const raw of tableLines.slice(header + 1)) {
       const match = raw.trim().match(/^([A-Z0-9][A-Z0-9-]{4,30})\s+(.+?)\s+(\d+(?:[,.]00)?)\s+(?:pc\.?|pcs|unit[eé]s?)\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})$/i);
       if (!match) continue;
       const [, reference, name, qty, , net, total] = match;
+      if (!reference || !name || !qty || !net || !total) continue;
       const number = (v: string) => Number(v.replace(",", "."));
       if (!isReference(reference) || !isReceiptProductName(name) || number(qty) !== 1 || Math.abs(number(net) - number(total)) > 0.011) continue;
       const category = inferProductCategory(name);
       if (!category) continue;
       const row = parseReceipt(name);
       structured.push({ name: shortenProductTitle(name), category, product_reference: reference,
-        price: (number(total) * (1 + rates[0] / 100)).toFixed(2),
+        price: (number(total) * (1 + rate / 100)).toFixed(2),
         ...(row.brand ? { brand: row.brand } : {}),
         ...(shared.store ? { store: shared.store } : {}),
         ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
