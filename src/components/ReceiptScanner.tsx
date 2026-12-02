@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { extractReceiptWithAi } from "@/lib/receipt-ai.functions";
 import { parseReceipt, readReceiptText, type ScanFields } from "@/lib/scan";
 import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
+import { resolveReceiptCategory } from "@/lib/item-categories";
 
 type Props = {
   onResult: (fields: ScanFields, file: File, text: string) => void;
@@ -71,14 +72,16 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       const needsAi = !scanPhotosLocally && (!isPdf || !localFields.name || !localFields.purchase_date);
       const ai = needsAi ? await tryAi(file) : null;
       if (ai) {
-        const fields = { ...localFields, ...ai };
+        const combined = { ...localFields, ...ai };
+        const fields = { ...combined, category: resolveReceiptCategory(combined) };
         onResult(fields, file, text);
         setDetected(describe(fields));
         setFilled("Informations détectées — vérifiez-les avant l’enregistrement.");
         return;
       }
       if (!isPdf) text = await readReceiptText(file, setProgress);
-      const fields = text.trim() ? parseReceipt(text) : {};
+      const raw = text.trim() ? parseReceipt(text) : {};
+      const fields = { ...raw, category: resolveReceiptCategory(raw) };
       onResult(fields, file, text);
       if (text.trim()) setExtracted(text.slice(0, 1500));
       const parts = describe(fields);
