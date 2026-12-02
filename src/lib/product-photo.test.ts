@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isbnCoverUrl, validProductBarcode, readProductPhotoMatch } from "./product-photo";
+import { isbnCoverUrl, validProductBarcode, readProductPhotoMatch, productModelQuery, readModelPhotoMatch } from "./product-photo";
 
 describe("ISBN photo lookup", () => {
   it("uses a validated ISBN-13", () => {
@@ -34,4 +34,17 @@ describe("Exact product barcode photo lookup", () => {
   it("does not invent a missing product", () => {
     expect(readProductPhotoMatch({status:0},barcode)).toBeUndefined();
   });
+});
+
+describe("Model photo matching",()=>{
+  const product={code:"4006381333931",product_name:"Marque X100",brands:"Marque",image_front_url:"https://images.openfoodfacts.org/images/products/400/638/133/3931/front_fr.1.400.jpg"};
+  it("allows explicit brand and model",()=>expect(productModelQuery("Marque","X100")?.query).toBe("Marque X100"));
+  it("rejects personal email and imprecise model",()=>{
+    expect(productModelQuery("user@example.com","X100")).toBeUndefined();
+    expect(productModelQuery("Marque","Aspirateur")).toBeUndefined();
+  });
+  it("accepts a single exact catalog product",()=>expect(readModelPhotoMatch({products:[product]},"Marque","X100")?.name).toBe("Marque X100"));
+  it("rejects a close variant",()=>expect(readModelPhotoMatch({products:[{...product,product_name:"Marque X100 Pro"}]},"Marque","X100")).toBeUndefined());
+  it("rejects ambiguous products",()=>expect(readModelPhotoMatch({products:[product,{...product,code:"036000291452"}]},"Marque","X100")).toBeUndefined());
+  it("rejects incorrect brands",()=>expect(readModelPhotoMatch({products:[{...product,brands:"Autre"}]},"Marque","X100")).toBeUndefined());
 });
