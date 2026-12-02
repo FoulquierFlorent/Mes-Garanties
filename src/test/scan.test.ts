@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseReceipt } from "@/lib/scan";
+import { parseReceipt, parseReceiptItems } from "@/lib/scan";
 import { inferProductCategory, resolveReceiptCategory } from "@/lib/item-categories";
 
 const TICKET_ELECTRO = `MAGASIN BOULANGER
@@ -140,5 +140,28 @@ describe("enrichissement automatique du justificatif", () => {
   });
   it("n'attribue pas le total d'une facture multiarticles à un seul objet", () => {
     expect(parseReceipt("DARTY\nTélévision Samsung\nBouilloire Senya\nTOTAL TTC 550,00").price).toBeUndefined();
+  });
+});
+
+describe("factures multiarticles", () => {
+  it("crée des suggestions distinctes avec le prix imprimé de chaque article", () => {
+    const rows = parseReceiptItems("DARTY\nFacture N° FA-2026-123\nDate d'achat 02/12/2026\nTélévision Samsung 499,99 €\nBouilloire Senya 29,99 €\nTOTAL TTC 529,98");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ name: "Télévision Samsung", price: "499.99", category: "Électronique", purchase_date: "2026-12-02", order_number: "FA-2026-123" });
+    expect(rows[1]).toMatchObject({ name: "Bouilloire Senya", price: "29.99", category: "Cuisine", store: "Darty" });
+  });
+  it("ne répartit pas le total quand les prix individuels manquent", () => {
+    expect(parseReceiptItems("DARTY\nTélévision Samsung\nBouilloire Senya\nTOTAL 529,98")).toEqual([]);
+  });
+  it("ne confond pas prix de lot et prix unitaire", () => {
+    expect(parseReceiptItems("DARTY\n2 x Bouilloire Senya 59,98\nTélévision Samsung 499,99\nTOTAL 559,97")).toEqual([]);
+  });
+  it("ne copie pas un numéro de série ou une garantie globale entre articles", () => {
+    const rows = parseReceiptItems("DARTY\nTélévision Samsung 499,99\nBouilloire Senya 29,99\nN° de série : SN111\nGarantie constructeur : 3 ans");
+    expect(rows).toHaveLength(2);
+    expect(rows.every(row => !row.serial_number && !row.constructor_warranty_years)).toBe(true);
+  });
+  it("ne crée pas d'article à partir d'une publicité ou d'un total", () => {
+    expect(parseReceiptItems("BOULANGER\nPar téléphone 09,69\nBouilloire Senya 29,99\nTOTAL 29,99")).toEqual([]);
   });
 });
