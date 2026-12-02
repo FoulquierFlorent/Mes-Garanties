@@ -259,7 +259,8 @@ export function parseReceipt(text: string): ScanFields {
   const invoiceLines = text.replace(/(facture(?:\/invoice)?\s*:[^\r\n]+)[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ")
     .split(/\r?\n/).filter(line => /\b(?:date de (?:la )?facture|date facture|facture\s*(?:du|le|:|\/invoice)|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/i.test(fold(line)));
   const invoiceDate = findDate(invoiceLines.join("\n"));
-  if (invoiceDate ?? date) out.order_date = invoiceDate ?? date;
+  const documentDate = invoiceDate ?? date;
+  if (documentDate) out.order_date = documentDate;
   const identifiers = findDocumentIdentifiers(text);
   if (identifiers.invoice) out.invoice_number = identifiers.invoice;
   if (identifiers.order) out.purchase_order_number = identifiers.order;
@@ -319,9 +320,13 @@ export function parseReceiptItems(text: string): ScanFields[] {
       const row = parseReceipt(name);
       structured.push({ name: shortenProductTitle(name), category, product_reference: reference,
         price: (number(total) * (1 + rates[0] / 100)).toFixed(2),
-        brand: row.brand, store: shared.store, purchase_date: shared.purchase_date,
-        order_number: shared.order_number, invoice_number: shared.invoice_number,
-        purchase_order_number: shared.purchase_order_number, order_date: shared.order_date });
+        ...(row.brand ? { brand: row.brand } : {}),
+        ...(shared.store ? { store: shared.store } : {}),
+        ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
+        ...(shared.order_number ? { order_number: shared.order_number } : {}),
+        ...(shared.invoice_number ? { invoice_number: shared.invoice_number } : {}),
+        ...(shared.purchase_order_number ? { purchase_order_number: shared.purchase_order_number } : {}),
+        ...(shared.order_date ? { order_date: shared.order_date } : {}) });
     }
     // Never return a partial invoice as a complete list.
     const expected = tableLines.slice(header + 1).filter(line => /^[A-Z0-9][A-Z0-9-]{4,30}\s+.+\s+\d+(?:[,.]00)?\s+(?:pc\.?|pcs|unit[eé]s?)\s+/i.test(line.trim())).length;
