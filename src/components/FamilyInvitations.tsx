@@ -23,7 +23,7 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const key = ["household-invitations", householdId];
-  const { data: invitations = [] } = useQuery({
+  const { data: invitations = [], isError, isPending } = useQuery({
     queryKey: key,
     enabled: plan === "famille",
     queryFn: async () => {
@@ -48,14 +48,16 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
     const address = email.trim().toLowerCase();
     setBusy("new");
     try {
-      const { data, error } = await supabase.from("household_invitations").insert({ household_id: householdId, email: address, invited_by: me, last_sent_at: new Date().toISOString() }).select("token").single();
+      const { data, error } = await supabase.from("household_invitations").insert({ household_id: householdId, email: address, invited_by: me, last_sent_at: null }).select("id, token").single();
       if (error) throw error;
       await sendEmail(address, data.token);
+      const { error: trackingError } = await supabase.from("household_invitations").update({ last_sent_at: new Date().toISOString() }).eq("id", data.id);
       setEmail("");
+      if (trackingError) { toast.error("Invitation envoyée, mais suivi non enregistré."); await qc.invalidateQueries({ queryKey: key }); return; }
       toast.success("Invitation envoyée par e-mail");
       await qc.invalidateQueries({ queryKey: key });
     } catch {
-      toast.error("Invitation non envoyée. Vérifiez l’adresse et réessayez.");
+      toast.error("Envoi non confirmé. Vérifiez les invitations en attente avant de réessayer.");
       await qc.invalidateQueries({ queryKey: key });
     } finally {
       setBusy(null);
@@ -97,8 +99,9 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
           <Label htmlFor="family-invite-email">Adresse e-mail</Label>
           <Input id="family-invite-email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="nom@exemple.fr" />
         </div>
-        <Button disabled={busy !== null}><Mail />{busy === "new" ? "Envoi…" : "Envoyer l’invitation"}</Button>
+        <Button disabled={busy !== null || isError || isPending}><Mail />{busy === "new" ? "Envoi…" : "Envoyer l’invitation"}</Button>
       </form>
+      {isError && <p role="alert" className="mt-3 text-sm text-destructive">Impossible de charger les invitations. Rouvrez cette page pour réessayer.</p>}
       {invitations.length > 0 && (
         <ul className="mt-5 divide-y">
           {invitations.map((invitation) => (
