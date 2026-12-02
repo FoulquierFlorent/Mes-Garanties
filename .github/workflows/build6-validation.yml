@@ -1,0 +1,23 @@
+name: Build 6 - tests de validation isolés
+on:
+  push:
+    branches: [fix/ios-staging-auth-20261202]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build6-validation
+  cancel-in-progress: true
+jobs:
+  tests:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/ios-staging-auth-20261202' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Tests automatisés
+        run: bun run test
