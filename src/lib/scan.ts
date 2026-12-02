@@ -1,4 +1,5 @@
 import { inferProductCategory } from "@/lib/item-categories";
+import { isbnCoverUrl } from "@/lib/product-photo";
 
 /** Lecture et interprétation d'un justificatif (ticket de caisse, facture, capture d'écran). */
 
@@ -8,6 +9,8 @@ export type ScanFields = {
   store?: string;
   purchase_date?: string;
   order_number?: string;
+  invoice_number?: string;
+  purchase_order_number?: string;
   order_date?: string;
   category?: string;
   price?: string;
@@ -27,13 +30,13 @@ function fold(s: string) {
 }
 
 const STORES = [
-  "Carrefour", "Leclerc", "E.Leclerc", "Intermarché", "Auchan", "Monoprix", "Boulanger", "Darty",
+  "Allopneus", "MODYF", "Carrefour", "Leclerc", "E.Leclerc", "Intermarché", "Auchan", "Monoprix", "Boulanger", "Darty",
   "Fnac", "IKEA", "Decathlon", "Leroy Merlin", "Castorama", "Conforama", "BUT", "Amazon", "Cora",
   "Système U", "Hypermarché", "Supermarché", "Magasin",
 ];
 
 const BRANDS = [
-  "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
+  "Panini Comics", "Würth MODYF", "Kumho", "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
   "Adidas", "Hoka", "Decathlon", "Rockrider", "Quechua", "Chicco", "Britax", "Lego", "HP", "Canon",
   "Nikon", "NordicTrack", "Garmin", "JBL", "Herman Miller", "Maisons du Monde", "Patagonia",
   "Herschel", "Fossil", "Ray-Ban", "De'Longhi", "Whirlpool", "Panasonic", "Toshiba", "Electrolux",
@@ -59,12 +62,15 @@ const CATEGORY_HINTS: Array<[string, string[]]> = [
 /** Reject administrative dates and invalid calendar days. Prefer explicitly labelled purchase dates. */
 function findDate(text: string): string | undefined {
   const candidates: { value: string; score: number }[] = [];
+  // A date on the next line belongs to its explicit document label.
+  text = text.replace(/((?:date de (?:la )?(?:commande|facture)|commande\s*:[^\r\n]+|facture(?:\/invoice)?\s*:[^\r\n]+))[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ");
+
   for (const line of text.split(/\r?\n/)) {
     const normalized = fold(line);
-    if (/\b(?:expiration|echeance|fin de garantie|date de livraison|date de naissance|immatriculation|rcs|siret|conditions generales)\b/.test(normalized)) continue;
-    const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 4 :
-      /\b(?:date de facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
-      /\b(?:date de commande|commande du|commande le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
+    if (/\b(?:expiration|echeance|fin de garantie|date de naissance|immatriculation|rcs|siret|conditions generales|livraison estimee|livraison prevue|date d['’]expedition|bon de livraison)\b/.test(normalized) || (/\bdate de livraison\b/.test(normalized) && !/\bdate de (?:la )?facture\b/.test(normalized))) continue;
+    const score = /\b(?:date d['’ ]achat|achete le|date de vente|date de (?:la )?commande|commande\s*:|commande\s+[a-z0-9]+\s+du|passee le|passe le)\b/.test(normalized) || /\bcommande\s*:/.test(normalized) ? 4 :
+      /\b(?:date de (?:la )?facture|facture du|facture le|date facture|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/.test(normalized) ? 3 :
+      /\b(?:date de (?:la )?commande|commande du|commande le|passee le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
     const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
     for (const m of normalized.matchAll(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/g)) {
       const monthName = m[2];
@@ -118,7 +124,36 @@ function referenceCandidates(line: string): string[] {
 }
 
 /** Numéro de facture, de commande ou de ticket repéré sur son libellé, ou juste en dessous. */
+/** Extract separately labelled identifiers without confusing customer or delivery numbers. */
+export function findDocumentIdentifiers(text: string): { invoice?: string; order?: string } {
+  const result: { invoice?: string; order?: string } = {};
+  const invoiceHeader = text.match(/^\s*FACTURE\s+([A-Z]\d+[ \t]+[A-Z0-9]+[-/][A-Z0-9/-]+)\s+du\b/im);
+  const invoices = [...text.matchAll(/^[ \t]*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gim)].map(m => m[1]).filter((v): v is string => !!v && isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
+  const orders = [...text.matchAll(/^[ \t]*(?:(?:notre|votre)\s+)?(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+)?commande|commande\s*(?:n[°ºo.]|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gim)].map(m => m[1]).filter((v): v is string => !!v && isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
+  const uniqueInvoices = [...new Set(invoices)];
+  const uniqueOrders = [...new Set(orders)];
+  if (invoiceHeader?.[1]) result.invoice = invoiceHeader[1].replace(/[ \t]+/g, " ");
+  else if (uniqueInvoices.length === 1 && uniqueInvoices[0]) result.invoice = uniqueInvoices[0];
+  if (uniqueOrders.length === 1 && uniqueOrders[0]) result.order = uniqueOrders[0];
+  return result;
+}
+
 export function findOrderNumber(text: string): string | undefined {
+  // Prefer a clearly labelled invoice identifier over a different order identifier.
+  const invoice = text.match(/^\s*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
+  if (invoice?.[1] && isReference(invoice[1]) && !/^\d+[.,]\d{2}$/.test(invoice[1])) return invoice[1];
+
+  // Explicit document labels also support bare numeric IDs and labels split by OCR.
+  const explicit = /(?:^|\n)\s*(?:(?:n[°ºo.]|numéro|numero|no\.?)\s*(?:de\s+(?:la\s+)?)?(?:facture|commande)|(?:facture|commande|invoice|order)\s*(?:n[°ºo.]|numéro|numero|no\.?|number|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gi;
+  const inlineOrder = text.match(/\b(?:votre\s+)?commande\s*(?:n[°ºo.]|#)\s*[: ]?\s*([A-Z0-9][A-Z0-9._/-]{2,39})\b/i);
+  const invoiceHeader = text.match(/^\s*FACTURE\s+([A-Z]\d+[ \t]+[A-Z0-9]+[-/][A-Z0-9/-]+)\s+du\b/im);
+  if (invoiceHeader?.[1]) return invoiceHeader[1].replace(/[ \t]+/g, " ");
+
+  const matches = [...text.matchAll(explicit)].map(m => m[1]!).filter(v => isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
+  const unique = [...new Set(matches)];
+  if (unique.length === 1) return unique[0];
+  if (inlineOrder?.[1] && isReference(inlineOrder[1])) return inlineOrder[1];
+
   const lines = text.split(/\r?\n/);
   const passes = [/facture|invoice/i, ORDER_KEYWORD];
   for (const pattern of passes) {
@@ -136,22 +171,29 @@ export function findOrderNumber(text: string): string | undefined {
 
 /** Montant total du ticket ("TOTAL 349,99 €", "Net à payer : 1 299,00"). */
 export function findTotal(text: string): string | undefined {
-  let best: { value: string; score: number } | undefined;
-  for (const line of text.split(/\r?\n/)) {
-    const n = fold(line);
-    if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|tva|ht\b|ecopart|eco-participation|frais de port|livraison/i.test(n)) continue;
-    const m = line.match(/(\d{1,3}(?:[ \u00a0.]\d{3})*|\d+)[,.](\d{2})(?!\d)/);
-    if (!m) continue;
-    const value = `${m[1]!.replace(/[ \u00a0.]/g, "")}.${m[2]}`;
-    const score = /total\s*ttc|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n) ? 3 : /total/i.test(n) ? 2 : 1;
-    if (!best || score > best.score) best = { value, score };
+  const candidates: { value: string; score: number }[] = [];
+  const lines = text.split(/\r?\n/);
+  const amounts = (line: string) => [...line.matchAll(/(\d{1,3}(?:[ \u00a0.]\d{3})*|\d+)[,.](\d{2})(?!\d)/g)].map(m => m[1]!.replace(/[ \u00a0.]/g, "") + "." + m[2]);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "", n = fold(line);
+    if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|ecopart|eco-participation|frais de port|livraison|remise|reduction/i.test(n)) continue;
+    const explicit = /total\s*ttc|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n);
+    const afterLabel = line.match(/(?:total\s*ttc|net\s*[àa]\s*payer|montant\s*ttc|total\s*[àa]\s*payer)\s*[:=]?\s*(.*)$/i)?.[1];
+    let values = amounts(afterLabel ?? line);
+    // A total label followed by an isolated amount on the next line is common in PDFs.
+    if (!values.length && explicit && /^\s*[\d ., ]+(?:€|EUR)?\s*$/i.test(lines[i + 1] ?? "")) values = amounts(lines[i + 1] ?? "");
+    if (values.length !== 1 || (!explicit && /\btva\b|\bht\b/.test(n))) continue;
+    const value = values[0];
+    if (value && Number(value) > 0) candidates.push({value, score: explicit ? 3 : /total/i.test(n) ? 2 : 1});
   }
-  return best?.value;
+  const score = Math.max(0, ...candidates.map(c => c.score));
+  const values = [...new Set(candidates.filter(c => c.score === score).map(c => c.value))];
+  return values.length === 1 ? values[0] : undefined;
 }
 
 /** Keeps detected product titles concise without losing brand or model. */
 export function shortenProductTitle(name: string, maxLength = 65): string {
-  const normalized = name.replace(/\s+/g, " ").trim();
+  const normalized = name.replace(/\s+/g, " ").trim().replace(/\s+\d+\s+HT\b.*$/i, "").trim();
   // Remove explicit commercial suffixes, not model numbers or technical specifications.
   const suffix = normalized.search(/\s+(?:[-–—|,]\s*)?(?:livraison (?:gratuite|offerte|incluse)|offre promotionnelle|promotion exceptionnelle|garantie (?:commerciale |constructeur )?(?:de )?\d+\s*(?:ans?|mois)|prix TTC|vendu et expédié par)\b/i);
   const clean = suffix >= 4 ? normalized.slice(0, suffix).replace(/[\s,|–—-]+$/, "") : normalized;
@@ -224,13 +266,43 @@ export function parseReceipt(text: string): ScanFields {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 1);
   const folded = fold(text);
   const date = findDate(text);
-  if (date) { out.purchase_date = date; out.order_date = date; }
-  const order = findOrderNumber(text);
+  if (date) out.purchase_date = date;
+  // Preserve the invoice date separately when explicitly printed.
+  const invoiceLines = text.replace(/(facture(?:\/invoice)?\s*:[^\r\n]+)[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ")
+    .split(/\r?\n/).filter(line => /\b(?:date de (?:la )?facture|date facture|facture\s*(?:du|le|\/invoice)|facture\s*:(?=\s*\w)|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/i.test(fold(line)));
+  const invoiceDate = findDate(invoiceLines.join("\n"));
+  const documentDate = invoiceDate ?? date;
+  if (documentDate) out.order_date = documentDate;
+  const identifiers = findDocumentIdentifiers(text);
+  if (identifiers.invoice) out.invoice_number = identifiers.invoice;
+  if (identifiers.order) out.purchase_order_number = identifiers.order;
+  const order = identifiers.invoice ?? identifiers.order ?? findOrderNumber(text);
   if (order) out.order_number = order;
   const total = findTotal(text);
   if (total) out.price = total;
   const store = STORES.find(s => folded.includes(fold(s)));
   if (store) out.store = store;
+
+  // A printed EAN/ISBN table with an explicit unit TTC column is more reliable
+  // than the invoice total (which may include shipping).
+  if (/\bean\b/i.test(text) && /prix\s+unitaire\s+net\s+ttc/i.test(text) && /montant\s+net\s+ht/i.test(text)) {
+    const bookRows = lines.map(line => line.match(/^\d+\s+(97[89]\d{10})\s+([A-Z0-9-]+)\s+1\s+(.+?)\s+(\d+[,.]\d{2})\s*(?:€|EUR)?\s+(\d+[,.]\d{2})\s*(?:€|EUR)?\s+(\d+[,.]\d{2})\s*(?:€|EUR)?$/i)).filter(row => row && row[1] && isbnCoverUrl(row[1]));
+    if (bookRows.length === 1) {
+      const row = bookRows[0];
+      if (row && row[1] && row[3] && row[4] && row[5] && row[6] && isReceiptProductName(row[3])) {
+        const ht = Number(row[4].replace(",", ".")), ttc = Number(row[5].replace(",", ".")), totalHt = Number(row[6].replace(",", "."));
+        if (ht > 0 && ttc >= ht && ttc <= ht * 1.31 && Math.abs(ht - totalHt) < 0.011) {
+          const title = row[3].split(/\s+\/\s+/)[0] ?? row[3];
+          const brand = BRANDS.find(b => fold(row[3] ?? "").includes(fold(b)));
+          out.name = shortenProductTitle(title);
+          out.product_reference = row[1];
+          out.price = ttc.toFixed(2);
+          if (brand) out.brand = brand;
+          return out;
+        }
+      }
+    }
+  }
 
   const candidates = lines.map((line, index) => {
     const name = cleanLine(line);
@@ -251,7 +323,12 @@ export function parseReceipt(text: string): ScanFields {
     if (best.hit) out.category = best.hit;
     if (best.brand) out.brand = best.brand;
   }
-  if (out.name) Object.assign(out, explicitReceiptDetails(lines));
+  if (out.name) {
+    Object.assign(out, explicitReceiptDetails(lines));
+    // A printed ISBN in a product table can identify a book even without a label on its row.
+    const bookCodes = [...new Set(lines.flatMap(line => [...line.matchAll(/\b97[89]\d{10}\b/g)].map(m => m[0])).filter(code => isbnCoverUrl(code)))];
+    if (/\b(?:ean|isbn)\b/i.test(text) && bookCodes.length === 1 && bookCodes[0] && !out.product_reference) out.product_reference = bookCodes[0];
+  }
   if (best && candidates.some(c => c !== best && c.hit && best.hit && fold(c.name) !== fold(best.name) && !fold(c.name).includes(fold(best.name)) && !fold(best.name).includes(fold(c.name)))) {
     delete out.price;
   }
@@ -259,11 +336,56 @@ export function parseReceipt(text: string): ScanFields {
 }
 
 /** Conservative local detection of distinct purchased rows, with their own printed prices.
- * This intentionally declines ambiguous layouts, quantities > 1, and unpriced rows.
+ * Explicit structured tables support integer quantities; ambiguous or unpriced rows are declined.
  * Never spread a global warranty/serial/reference or the invoice total across items.
  */
 export function parseReceiptItems(text: string): ScanFields[] {
   const shared = parseReceipt(text);
+  // Structured HT tables: only use a single explicit VAT rate and reconciled row amounts.
+  const tableLines = text.split(/\r?\n/);
+  const header = tableLines.findIndex(line => /quantit[eé]/i.test(line) && /montant\s+HT/i.test(line) && /PU\s+HT/i.test(line));
+  const rates = [...new Set([...text.matchAll(/\b(?:TVA|taux(?: de)? TVA)\s*[: ]\s*(\d{1,2}(?:[,.]\d+)?)\s*%/gi)].map(m => Number((m[1] ?? "").replace(",", "."))))];
+  const rate = rates[0];
+  if (header >= 0 && rates.length === 1 && rate !== undefined && rate >= 0 && rate <= 30) {
+    const structured: ScanFields[] = [];
+    let acceptedRows = 0;
+    const rows = tableLines.slice(header + 1);
+    for (let index = 0; index < rows.length; index++) {
+      const raw = rows[index] ?? "";
+      const match = raw.trim().match(/^([A-Z0-9][A-Z0-9-]{4,30})\s+(.+?)\s+(\d+(?:[,.]00)?)\s+(?:pc\.?|pcs|unit[eé]s?)\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})$/i);
+      if (!match) continue;
+      const [, reference, printedName, qty, , net, total] = match;
+      if (!reference || !printedName || !qty || !net || !total) continue;
+      const number = (v: string) => Number(v.replace(",", "."));
+      const quantity = number(qty);
+      if (!isReference(reference) || !isReceiptProductName(printedName) || !Number.isInteger(quantity) || quantity < 1 || quantity > 20 || Math.abs(number(net) * quantity - number(total)) > 0.011) continue;
+      // Preserve a model continuation that begins with a numeric model designation.
+      const following = (rows[index + 1] ?? "").trim();
+      const name = /^\d{2,5}\s+[A-Z][A-Z0-9-]+(?:\s+[A-Z0-9-]+){0,8}$/i.test(following) ? printedName + " " + following : printedName;
+      const category = inferProductCategory(name) ?? "Autre";
+      const row = parseReceipt(name);
+      const cents = Math.round(number(total) * (1 + rate / 100) * 100);
+      if (cents <= 0 || cents >= 100_000_000) continue;
+      acceptedRows++;
+      // Keep each physical item separate; distribute rounding cents without duplicating the line total.
+      for (let unit = 0; unit < quantity; unit++) {
+        const unitCents = Math.floor(cents / quantity) + (unit < cents % quantity ? 1 : 0);
+        structured.push({ name: shortenProductTitle(name), category, product_reference: reference,
+          price: (unitCents / 100).toFixed(2),
+          ...(row.brand ? { brand: row.brand } : {}),
+          ...(shared.store ? { store: shared.store } : {}),
+          ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
+          ...(shared.order_number ? { order_number: shared.order_number } : {}),
+          ...(shared.invoice_number ? { invoice_number: shared.invoice_number } : {}),
+          ...(shared.purchase_order_number ? { purchase_order_number: shared.purchase_order_number } : {}),
+          ...(shared.order_date ? { order_date: shared.order_date } : {}) });
+      }
+    }
+    const expected = rows.filter(line => /^[A-Z0-9][A-Z0-9-]{4,30}\s+.+\s+\d+(?:[,.]00)?\s+(?:pc\.?|pcs|unit[eé]s?)\s+/i.test(line.trim())).length;
+    if (acceptedRows === expected && structured.length >= 2 && structured.length <= 20) return structured;
+    // Do not fall back to a partial list from a recognized but ambiguous table.
+    if (expected > 0) return [];
+  }
   const items = new Map<string, ScanFields>();
   const ambiguous = new Set<string>();
   for (const raw of text.split(/\r?\n/).map(line => line.trim())) {
@@ -292,6 +414,8 @@ export function parseReceiptItems(text: string): ScanFields[] {
       ...(shared.store ? { store: shared.store } : {}),
       ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
       ...(shared.order_number ? { order_number: shared.order_number } : {}),
+      ...(shared.invoice_number ? { invoice_number: shared.invoice_number } : {}),
+      ...(shared.purchase_order_number ? { purchase_order_number: shared.purchase_order_number } : {}),
       ...(shared.order_date ? { order_date: shared.order_date } : {}),
     });
   }

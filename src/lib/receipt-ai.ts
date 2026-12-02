@@ -25,6 +25,8 @@ export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanField
     store: str(r["store"], 80),
     purchase_date: date(r["purchase_date"]),
     order_number: str(r["order_number"], 60),
+    invoice_number: str(r["invoice_number"], 60),
+    purchase_order_number: str(r["purchase_order_number"], 60),
     order_date: date(r["order_date"]),
     price,
     category: cat && categories.includes(cat) ? cat : undefined,
@@ -38,4 +40,21 @@ export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanField
     extension_warranty_years: years(r["extension_warranty_years"]),
   };
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as ScanFields;
+}
+
+/** Keep explicit document metadata, even if the remote reader selects a different product. */
+export function mergeReceiptFields(local: ScanFields, remote: ScanFields): ScanFields {
+  const norm = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const a = norm(local.name ?? ""), b = norm(remote.name ?? "");
+  const same = !!a && !!b && (a === b || (Math.min(a.length, b.length) >= 8 && (a.includes(b) || b.includes(a))));
+  const documentKeys = ["store", "purchase_date", "order_number", "invoice_number", "purchase_order_number", "order_date"] as const;
+  const shared: ScanFields = {};
+  for (const key of documentKeys) {
+    const value = local[key] ?? remote[key];
+    if (value) shared[key] = value;
+  }
+  const combined: ScanFields = remote.name ? { ...(same ? local : {}), ...remote, ...shared } : { ...local, ...shared };
+  const id = combined.invoice_number ?? combined.purchase_order_number ?? combined.order_number;
+  if (id) combined.order_number = id;
+  return combined;
 }

@@ -7,6 +7,7 @@ import { extractReceiptWithAi } from "@/lib/receipt-ai.functions";
 import { parseReceipt, parseReceiptItems, readReceiptText, shortenProductTitle, type ScanFields } from "@/lib/scan";
 import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
 import { resolveReceiptCategory } from "@/lib/item-categories";
+import { mergeReceiptFields } from "@/lib/receipt-ai";
 
 type Props = {
   onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[]) => void;
@@ -30,7 +31,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     const fr = (d?: string) => d && d.split("-").reverse().join("/");
     return ([
       ["Objet", fields.name], ["Marque", fields.brand], ["Magasin", fields.store],
-      ["Date d'achat", fr(fields.purchase_date)], ["N° facture / commande", fields.order_number],
+      ["Date d'achat", fr(fields.purchase_date)], ["N° de facture", fields.invoice_number], ["N° de commande", fields.purchase_order_number], ["N° facture / commande", fields.invoice_number || fields.purchase_order_number ? undefined : fields.order_number],
       ["Date de facture", fr(fields.order_date)], ["Prix", fields.price && `${fields.price.replace(".", ",")} €`],
       ["Catégorie", fields.category], ["Modèle", fields.model], ["Référence produit", fields.product_reference], ["N° de série", fields.serial_number],
       ["État", fields.condition], ["Garantie magasin", fields.store_warranty_years && `${fields.store_warranty_years} an(s)`],
@@ -87,20 +88,10 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category);
+      const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
       const ai = needsAi ? await tryAi(file) : null;
       if (ai) {
-        // Never merge product-specific details from two different detected names.
-        const norm = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
-        const localName = norm(localFields.name ?? ""), aiName = norm(ai.name ?? "");
-        const sameProduct = localName && aiName && (localName === aiName || (Math.min(localName.length, aiName.length) >= 8 && (localName.includes(aiName) || aiName.includes(localName))));
-        const shared: ScanFields = {
-          ...(localFields.store ? { store: localFields.store } : {}),
-          ...(localFields.purchase_date ? { purchase_date: localFields.purchase_date } : {}),
-          ...(localFields.order_number ? { order_number: localFields.order_number } : {}),
-          ...(localFields.order_date ? { order_date: localFields.order_date } : {}),
-        };
-        const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields };
+        const combined = mergeReceiptFields(localFields, ai);
         if (combined.name) combined.name = shortenProductTitle(combined.name);
         const aiCategory = resolveReceiptCategory(combined);
         const fields: ScanFields = aiCategory ? { ...combined, category: aiCategory } : { ...combined };

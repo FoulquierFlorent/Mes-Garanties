@@ -12,7 +12,7 @@ describe("receipt regression from staging feedback", () => {
     expect(parseReceipt("Date d'achat : 31 février 2026").purchase_date).toBeUndefined();
   });
 
-  it("préfère le numéro et la date de facture à ceux de la commande", () => {
+  it("conserve le numéro de facture et privilégie la date réelle de commande", () => {
     const text = [
       "Boulanger",
       "N° de commande : CMD-2026-111",
@@ -26,7 +26,9 @@ describe("receipt regression from staging feedback", () => {
     ].join("\n");
     const result = parseReceipt(text);
     expect(result.order_number).toBe("FA-2026-888");
-    expect(result.purchase_date).toBe("2026-11-14");
+    expect(result.purchase_date).toBe("2026-11-10");
+    expect(result.purchase_order_number).toBe("CMD-2026-111");
+    expect(result.order_date).toBe("2026-11-14");
     expect(result.brand).toBe("Shark");
     expect(result.price).toBe("299.00");
   });
@@ -48,5 +50,24 @@ describe("receipt regression from staging feedback", () => {
     expect(result.name!.length).toBeLessThanOrEqual(65);
     expect(result.name).toContain("Tineco FLOOR ONE i7");
     expect(shortenProductTitle("Dyson V15 Detect")).toBe("Dyson V15 Detect");
+  });
+});
+
+describe("Explicit receipt totals", () => {
+  it("uses an isolated amount following an explicit TTC label", () => {
+    expect(parseReceipt("Aspirateur Dyson\nTotal HT : 100,00\nTotal TTC\n120,00 €").price).toBe("120.00");
+  });
+  it("does not choose between conflicting payable totals", () => {
+    expect(parseReceipt("Total TTC : 120,00\nNet à payer : 150,00").price).toBeUndefined();
+  });
+  it("excludes an estimated delivery date", () => {
+    expect(parseReceipt("Date de livraison prévue : 04/12/2026").purchase_date).toBeUndefined();
+  });
+});
+
+describe("Book invoice layout", () => {
+  it("uses the item TTC price rather than shipping-inclusive total and keeps ISBN", () => {
+    const fields = parseReceipt("FNAC DIRECT\nCOMMANDE : CMD12345\nDu : 26/08/23\nFACTURE/INVOICE : 735000123\nDu : 28/08/23\nTVA EAN Référence Quantité Libellé Prix Unitaire Net HT Prix Unitaire Net TTC Montant Net HT\n1 9780306406157 5064000 1 Livre de physique / Panini Comics 19.90 € 20.99 € 19.90 €\nTotal TTC 21.00 €");
+    expect(fields).toMatchObject({name:"Livre de physique",brand:"Panini Comics",store:"Fnac",product_reference:"9780306406157",price:"20.99",purchase_date:"2023-08-26",order_date:"2023-08-28",invoice_number:"735000123",purchase_order_number:"CMD12345"});
   });
 });

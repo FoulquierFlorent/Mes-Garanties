@@ -162,9 +162,13 @@ export async function readLocalReceiptPdf(file: File): Promise<{ text: string; i
     for (let i = 0; i < bytes.length; i += 8192) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
     }
-    const result = await NativePDF.readText({ base64: btoa(binary) });
-    const nativeText = typeof result.text === "string" ? result.text.trim() : "";
-    if (nativeText) return { text: nativeText, incomplete: result.incomplete === true };
+    try {
+      const result = await NativePDF.readText({ base64: btoa(binary) });
+      const nativeText = typeof result.text === "string" ? result.text.trim() : "";
+      if (nativeText) return { text: nativeText, incomplete: result.incomplete === true };
+    } catch {
+      // A native reader failure must not discard the selectable text fallback.
+    }
   }
   const text = await extractPdfTextFromBytes(bytes);
   return { text, incomplete: text.length === 0 };
