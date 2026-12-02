@@ -39,23 +39,24 @@ export function ItemThumbnail({ itemId, category }: { itemId: string; category: 
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const { data: photo } = useQuery({
+  const { data: photo, isError: photoError } = useQuery({
     queryKey: ["item-thumbnail", itemId],
     enabled: visible,
     staleTime: 300_000,
     queryFn: async () => {
       const storage = supabase.storage.from("item-photos");
       const { data, error } = await storage.list(itemId, { limit: 10, sortBy: { column: "created_at", order: "asc" } });
-      if (error) return null;
+      if (error) throw error;
       const first = data?.find((f) => f.id);
       if (!first) return null;
       const result = await storage.createSignedUrl(`${itemId}/${first.name}`, 3600);
-      return result.error ? null : result.data?.signedUrl ?? null;
+      if (result.error) throw result.error;
+      return result.data?.signedUrl ?? null;
     },
   });
   const actual = photo && photo !== failedUrl ? photo : null;
   const source = actual ?? categoryImage(category);
-  return <span ref={ref} className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-muted">
+  return <span ref={ref} title={photoError ? "Photo temporairement indisponible" : undefined} className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-muted">
     {source && <img src={source} alt={actual ? "Photo jointe à l’objet" : ""} loading="lazy" width={40} height={40}
       className="h-full w-full object-cover" onError={() => { if (actual) setFailedUrl(actual); }} />}
   </span>;
