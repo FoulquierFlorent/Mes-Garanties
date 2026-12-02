@@ -36,7 +36,7 @@ export const Route = createFileRoute("/api/public/jobs/send-warranty-reminders")
           ]);
           const [{ data: members, error: membersError }, { data: items, error: itemsError }] = await Promise.all([
             supabaseAdmin.from("household_members").select("user_id, household_id, email, display_name, email_alert_lead").eq("email_alerts_enabled", true),
-            supabaseAdmin.from("items").select("id, name, household_id, purchase_date, warranty_months, store_warranty_years, brand_warranty_years, constructor_warranty_years, extension_warranty_years, repair_warranty_years, warranty_details").not("household_id", "is", null),
+            supabaseAdmin.from("items").select("id, name, household_id, purchase_date, warranty_months, store_warranty_years, brand_warranty_years, constructor_warranty_years, extension_warranty_years, repair_warranty_years, warranty_details, repairs").not("household_id", "is", null),
           ]);
           if (membersError || itemsError) return json({ error: "read_failed" }, 500);
 
@@ -92,7 +92,7 @@ export const Route = createFileRoute("/api/public/jobs/send-warranty-reminders")
             }
           }
 
-          return json({ success: failed === 0, due, sent, suppressed, failed });
+          return json({ success: failed === 0, due, sent, suppressed, failed }, failed ? 503 : 200);
         } catch (error) {
           console.error("Warranty reminder job failed", error instanceof Error ? error.name : "unknown_error");
           return json({ error: "job_failed" }, 500);
