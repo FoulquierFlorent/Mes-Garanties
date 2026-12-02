@@ -89,6 +89,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     mutationFn: async () => {
       let itemId = savedItemId;
       if (!itemId) {
+        if (!f.name.trim() || !f.purchase_date) throw new Error("receipt_fields_required");
         const { data, error } = await supabase.from("items").insert({ ...f, order_number: f.order_number.trim() || null, order_date: f.order_date || null, price: f.price.trim() ? Number(f.price.replace(",", ".")) : null, alerts, category, household_id: householdId, store_warranty_years: storeYears, brand_warranty_years: brandYears, constructor_warranty_years: constructorYears, extension_warranty_years: extensionYears, repair_warranty_years: repairYears, warranty_details: buildDetails() }).select("id").single();
         if (error) throw error;
         itemId = data.id;
@@ -110,12 +111,15 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             toast.error("Le justificatif du vice n’a pas pu être joint : ajoutez-le depuis la fiche.");
           }
         }
-        if (scanFile) {
-          try {
-            await uploadReceipt(itemId, scanFile, scanText);
-          } catch {
-            toast.error("Justificatif non joint : vous pouvez le rajouter depuis la fiche de l'objet.");
-          }
+      }
+      // Preserve the saved object and allow retrying its attachment without duplicating it.
+      if (scanFile) {
+        try {
+          await uploadReceipt(itemId, scanFile, scanText);
+          setScanFile(null);
+          setScanText("");
+        } catch {
+          throw new Error("receipt_upload_failed");
         }
       }
       const failed = await uploadItemPhotos(itemId, photos);
@@ -146,7 +150,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
     onError: (error) => {
       qc.invalidateQueries({ queryKey: ["items"] });
-      if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
+      if (error.message === "receipt_upload_failed") { setDetailsOpen(true); toast.error("Objet enregistré, mais justificatif non joint. Réessayez l’envoi ou ajoutez-le depuis la fiche."); } else if (error.message === "receipt_fields_required") { toast.error("Renseignez le nom de l’objet et la date d’achat avant de l’enregistrer."); } else if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
     },
   });
   return (
@@ -171,7 +175,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 name: fields.name || prev.name,
                 brand: fields.brand || prev.brand,
                 store: fields.store || prev.store,
-                purchase_date: fields.purchase_date || prev.purchase_date,
+                purchase_date: fields.purchase_date || "",
                 order_number: fields.order_number || prev.order_number,
                 order_date: fields.order_date || prev.order_date,
                 price: fields.price || prev.price,
@@ -215,7 +219,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               <div className="space-y-1.5">
                 <Label htmlFor="legal-start" className="text-xs">{legal.seller === "cadeau" ? "Date de livraison initiale" : "Date de départ (livraison, si plus tardive)"}</Label>
                 <Input id="legal-start" className="h-11" type="date" value={legalStart} onChange={(e) => setLegalStart(e.target.value)} />
-                <p className="text-xs text-muted-foreground">Fin prévue : {new Date(warrantyEnd(legalStart || f.purchase_date, f.warranty_months)).toLocaleDateString("fr-FR")}</p>
+                <p className="text-xs text-muted-foreground">Fin prévue : {legalStart || f.purchase_date ? new Date(warrantyEnd(legalStart || f.purchase_date, f.warranty_months)).toLocaleDateString("fr-FR") : "renseignez la date d’achat"}</p>
               </div>
             )}
             {legal.seller === "particulier" && <div className="space-y-3 rounded-md border bg-background p-3">
