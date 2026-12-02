@@ -5,7 +5,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
 import { isStagingOrigin } from "@/lib/staging-oauth-policy";
 import { isIosNative } from "@/lib/platform";
-import appleSignInLogo from "@/assets/brand/apple-sign-in-white.svg.asset.json";
 import "@lovable.dev/cloud-auth-js/styles.css";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,6 +31,8 @@ function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [environment, setEnvironment] = useState<"unknown" | "production" | "staging">("unknown");
   const [nativeIos, setNativeIos] = useState(false);
+  const [appleImageFailed, setAppleImageFailed] = useState(false);
+  const [googleImageFailed, setGoogleImageFailed] = useState(false);
   const showSocial = environment === "production" ||
     (environment === "staging" && nativeIos && import.meta.env.VITE_STAGING_OAUTH_ENABLED === "true");
   const navigate = useNavigate();
@@ -79,7 +80,7 @@ function AuthPage() {
   }
 
   async function oauth(p: OAuthProvider) {
-    if (loading || !showSocial || (environment === "staging" && p === "lovable")) return;
+    if (loading || !showSocial || p === "lovable") return;
     setLoading(true);
     try {
       const r = await signInWithOAuthProvider(p);
@@ -115,33 +116,20 @@ function AuthPage() {
       {showSocial && <>
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
-        <Button
-          type="button"
-          variant="outline"
-          className="apple-sign-in-button oauth-provider-button"
-          disabled={loading}
-          onClick={() => oauth("apple")}
-        >
-          <img src={appleSignInLogo.url} alt="" aria-hidden="true" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.style.display = "none"; }} />
-          <span>Continuer avec Apple</span>
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          className="oauth-provider-button"
-          disabled={loading}
-          onClick={() => oauth("google")}
-        >
+        <button type="button" aria-label="Continuer avec Apple" disabled={loading}
+          className="flex h-11 w-full items-center justify-center overflow-hidden rounded-md bg-black text-white disabled:opacity-50"
+          onClick={() => oauth("apple")}>
+          {appleImageFailed ? <span>Continuer avec Apple</span> : <img
+            src="https://appleid.cdn-apple.com/appleid/button?height=44&width=300&color=black&border=false&type=continue&border_radius=6&scale=2&locale=fr_FR"
+            referrerPolicy="no-referrer" alt="" aria-hidden="true" className="h-full max-w-full object-contain"
+            onError={() => setAppleImageFailed(true)} />}
+        </button>
+        <button type="button" disabled={loading} onClick={() => oauth("google")}
+          className="flex h-11 w-full items-center justify-center gap-3 rounded-md border border-[#747775] bg-white px-4 text-sm font-medium text-[#1f1f1f] disabled:opacity-50"
+          style={{ fontFamily: "Roboto, Arial, sans-serif" }}>
+          {!googleImageFailed && <img src="https://developers.google.com/static/identity/images/g-logo.png?hl=fr" referrerPolicy="no-referrer" alt="" aria-hidden="true" className="h-[18px] w-[18px] object-contain" onError={() => setGoogleImageFailed(true)} />}
           Continuer avec Google
-        </Button>
-        {environment === "production" && <button
-          type="button"
-          className="lovable-auth-button lovable-auth-button--full-width oauth-provider-button"
-          disabled={loading}
-          onClick={() => oauth("lovable")}
-        >
-          Continuer avec Lovable
-        </button>}
+        </button>
       </div>
       </>}
       <button className="mt-6 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode(mode === "in" ? "up" : "in")}>
