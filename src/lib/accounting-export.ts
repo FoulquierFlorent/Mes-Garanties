@@ -7,7 +7,9 @@ export type AccountingEntry = {
 };
 
 function csvCell(value: string | number | null): string {
-  const text = value === null ? "" : String(value);
+  const raw = value === null ? "" : String(value);
+  // Quoting alone does not prevent spreadsheet formula execution.
+  const text = typeof value === "string" && (/^[\s\uFEFF]*[=+@-]/.test(raw) || /^[\t\r\n]/.test(raw)) ? `'${raw}` : raw;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -23,7 +25,7 @@ export function buildAccountingCsv(entries: AccountingEntry[]): string {
     item.order_number,
     item.store,
     item.brand,
-    item.price === null ? null : item.price.toFixed(2),
+    item.price === null ? null : item.price.toFixed(2).replace(".", ","),
     receiptNames.length,
     receiptNames.join(" | "),
   ].map(csvCell).join(";"));
