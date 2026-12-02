@@ -16,7 +16,15 @@ export function parseRepairs(v: unknown): Repair[] {
 }
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const iso = (x: Date) => x.toISOString().slice(0, 10);
-function addMonths(s: string, m: number) { const x = d(s); x.setUTCMonth(x.getUTCMonth() + m); return iso(x); }
+function addMonths(s: string, m: number) {
+  const x = d(s);
+  const day = x.getUTCDate();
+  x.setUTCDate(1);
+  x.setUTCMonth(x.getUTCMonth() + m);
+  const lastDay = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0)).getUTCDate();
+  x.setUTCDate(Math.min(day, lastDay));
+  return iso(x);
+}
 function addDays(s: string, n: number) { const x = d(s); x.setUTCDate(x.getUTCDate() + n); return iso(x); }
 const days = (a: string, b: string) => Math.max(0, Math.round((d(b).getTime() - d(a).getTime()) / 86400000));
 
