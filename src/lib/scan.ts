@@ -1,3 +1,5 @@
+import { inferProductCategory } from "@/lib/item-categories";
+
 /** Lecture et interprétation d'un justificatif (ticket de caisse, facture, capture d'écran). */
 
 export type ScanFields = {
@@ -150,7 +152,8 @@ export function parseReceipt(text: string): ScanFields {
     const name = cleanLine(line);
     const n = fold(name);
     if (!isReceiptProductName(name) || STORES.some(s => n === fold(s))) return null;
-    const hit = CATEGORY_HINTS.find(([, keys]) => keys.some(k => n.includes(k)));
+    const inferred = inferProductCategory(name);
+    const hit = inferred ?? CATEGORY_HINTS.find(([, keys]) => keys.some(k => n.includes(k)))?.[0];
     const brand = BRANDS.find(b => new RegExp("(?:^|[^a-z0-9])" + fold(b).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:$|[^a-z0-9])").test(n));
     if (!hit && !brand) return null;
     if (brand && n === fold(brand)) return null;
@@ -161,7 +164,7 @@ export function parseReceipt(text: string): ScanFields {
   const best = candidates[0];
   if (best && (!candidates[1] || candidates[1].score < best.score || fold(candidates[1].name) === fold(best.name))) {
     out.name = best.name;
-    if (best.hit) out.category = best.hit[0];
+    if (best.hit) out.category = best.hit;
     if (best.brand) out.brand = best.brand;
   }
   return out;
