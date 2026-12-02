@@ -177,7 +177,7 @@ export function findTotal(text: string): string | undefined {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "", n = fold(line);
     if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|ecopart|eco-participation|frais de port|livraison|remise|reduction/i.test(n)) continue;
-    const explicit = /total\s*ttc|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n);
+    const explicit = /total\s*(?:general\s*)?t\.?t\.?c\.?|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n);
     const afterLabel = line.match(/(?:total\s*ttc|net\s*[àa]\s*payer|montant\s*ttc|total\s*[àa]\s*payer)\s*[:=]?\s*(.*)$/i)?.[1];
     let values = amounts(afterLabel ?? line);
     // A total label followed by an isolated amount on the next line is common in PDFs.
@@ -270,7 +270,9 @@ export function parseReceipt(text: string): ScanFields {
   // Preserve the invoice date separately when explicitly printed.
   const invoiceLines = text.replace(/(facture(?:\/invoice)?\s*:[^\r\n]+)[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ")
     .split(/\r?\n/).filter(line => /\b(?:date de (?:la )?facture|date facture|facture\s*(?:du|le|\/invoice)|facture\s*:(?=\s*\w)|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/i.test(fold(line)));
-  const invoiceDate = findDate(invoiceLines.join("\n"));
+  // An invoice may print its issue date in a city/date/page heading.
+  const issueHeadings = lines.filter(line => /^[\p{L} .'-]+,\s*le\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s+page\s+\d+\s+(?:de|sur)\s+\d+\b/iu.test(line));
+  const invoiceDate = findDate(invoiceLines.join("\n")) ?? (/\bfacture\b/i.test(text) ? findDate(issueHeadings.join("\n")) : undefined);
   const documentDate = invoiceDate ?? date;
   if (documentDate) out.order_date = documentDate;
   const identifiers = findDocumentIdentifiers(text);
@@ -297,6 +299,26 @@ export function parseReceipt(text: string): ScanFields {
           out.name = shortenProductTitle(title);
           out.product_reference = row[1];
           out.price = ttc.toFixed(2);
+          if (brand) out.brand = brand;
+          return out;
+        }
+      }
+    }
+  }
+
+  // Single-item receipt with a separately printed code, quantity and unit TTC above its label.
+  if (/reference de l'achat\s+code\s+qte\s+p\.?u\.?ttc/i.test(fold(text))) {
+    const productRows = lines.map((line,index) => ({match:line.match(/^encaiss[eé] au nom et pour le compte de\s+(\d{5,18})\s+1\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})$/i),name:lines[index+1]})).filter(row => row.match && row.name && isReceiptProductName(row.name));
+    if (productRows.length === 1) {
+      const row = productRows[0];
+      if (row?.match?.[1] && row.match[2] && row.match[4] && row.name && Number(row.match[2].replace(",",".")) === Number(row.match[4].replace(",","."))) {
+        const category = inferProductCategory(row.name);
+        if (category) {
+          out.name = shortenProductTitle(row.name);
+          out.category = category;
+          out.product_reference = row.match[1];
+          out.price = Number(row.match[2].replace(",",".")).toFixed(2);
+          const brand = BRANDS.find(b => (" " + fold(row.name ?? "") + " ").includes(" " + fold(b) + " "));
           if (brand) out.brand = brand;
           return out;
         }
@@ -347,6 +369,16 @@ export function parseReceiptItems(text: string): ScanFields[] {
   const tableLines = text.split(/\r?\n/);
   const header = tableLines.findIndex(line => /quantit[eé]/i.test(line) && /montant\s+HT/i.test(line) && /PU\s+HT/i.test(line));
   const rates = [...new Set([...text.matchAll(/\b(?:TVA|taux(?: de)? TVA)\s*[: ]\s*(\d{1,2}(?:[,.]\d+)?)\s*%/gi)].map(m => Number((m[1] ?? "").replace(",", "."))))];
+  // Some invoices print a VAT table with the percentage in the next numeric row.
+  const vatHeader = tableLines.findIndex(line => /^\s*TVA\s*\(%\)\s+Montant HT\s+Montant TVA\s*$/i.test(line));
+  if (vatHeader >= 0) {
+    const row = tableLines.slice(vatHeader + 1).find(line => line.trim())?.trim().match(/^(\d{1,2}[,.]\d{2})\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})$/);
+    if (row?.[1] && row[2] && row[3]) {
+      const decimal = (v: string) => Number(v.replace(",", "."));
+      const r = decimal(row[1]), base = decimal(row[2]), tax = decimal(row[3]);
+      if (base > 0 && Math.abs(Math.round(base * r) / 100 - tax) < 0.011 && !rates.includes(r)) rates.push(r);
+    }
+  }
   const rate = rates[0];
   if (header >= 0 && rates.length === 1 && rate !== undefined && rate >= 0 && rate <= 30) {
     const structured: ScanFields[] = [];

@@ -11,19 +11,53 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Check published staging release only
+      - name: Verify live photo search release
         shell: bash
         run: |
           set -euo pipefail
           origin="https://mes-garanties-staging.foulquier-f.workers.dev"
-          curl -fsS --max-time 20 -H 'Cache-Control: no-cache' "$origin/auth" -o "$RUNNER_TEMP/auth.html"
-          grep -aiq '<title>Connexion' "$RUNNER_TEMP/auth.html"
-          entry=$(grep -aoE '/assets/index-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | head -n 1 || true)
-          echo "Actual HTML entry: $entry"
-          grep -aoE '/assets/app-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | sort -u || true
-          test "$entry" = "/assets/index-CzT6dyVC.js"
-          curl -fsS --max-time 20 "$origin$entry" -o "$RUNNER_TEMP/index.js"
-          curl -fsS --max-time 20 "$origin/assets/app-CACIr3G7.js" -o "$RUNNER_TEMP/app.js"
-          grep -aqF 'Utiliser cette couverture' "$RUNNER_TEMP/app.js"
-          grep -aqF 'app-CACIr3G7.js' "$RUNNER_TEMP/index.js"
-          echo "New staging HTML, entry point and scanner chunk verified."
+          for attempt in 1 2 3 4 5; do
+            curl -fsS --max-time 15 -H 'Cache-Control: no-cache' "$origin/auth" -o "$RUNNER_TEMP/auth.html"
+            entry=$(grep -aoE '/assets/index-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | head -n 1 || true)
+            if [[ -n "$entry" ]] && curl -fsS --max-time 15 "$origin$entry" -o "$RUNNER_TEMP/index.js"; then
+              echo "Live entry: $entry"
+              chunk=$(grep -aoE 'app-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/index.js" | sort -u | head -n 1 || true)
+              if [[ -n "$chunk" ]] && curl -fsS --max-time 15 "$origin/assets/$chunk" -o "$RUNNER_TEMP/app.js" && grep -aqF 'Rechercher par marque et modèle' "$RUNNER_TEMP/app.js"; then
+                echo "Live application includes the new photo search form."
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "::error::New photo search form is not confirmed on staging"
+          exit 1
+      - name: Probe public catalog with generic product query
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.parse
+          headers={"User-Agent":"MesGaranties/1.0 (https://mesgaranties.com/aide)","Accept":"application/json"}
+          params=urllib.parse.urlencode({"search_terms":"Bosch","search_simple":"1","action":"process","json":"1","page_size":"5","fields":"code,product_name,brands,image_front_url"})
+          def get(url):
+              with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=15) as response:
+                  print("HTTP",response.status,"host",urllib.parse.urlparse(response.url).hostname)
+                  return json.load(response)
+          try:
+              result=get("https://world.openproductsfacts.org/cgi/search.pl?"+params)
+              products=result.get("products",[])
+              print("Search count:",result.get("count"),"returned:",len(products))
+              for p in products:
+                  code=str(p.get("code",""))
+                  image=p.get("image_front_url","")
+                  if not code.isdigit() or not image: continue
+                  product=get("https://world.openproductsfacts.org/api/v2/product/"+code+".json?fields=code,product_name,brands,image_front_url")
+                  match=product.get("product",{})
+                  print("Barcode exact:",str(match.get("code"))==code,"status:",product.get("status"),"image host:",urllib.parse.urlparse(match.get("image_front_url","")).hostname)
+                  break
+              else:
+                  print("No product with image in sample results")
+          except Exception as e:
+              print("Catalog probe failed:",type(e).__name__,str(e)[:200])
+              raise SystemExit(1)
+          PY
