@@ -87,7 +87,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category);
+      const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
       const ai = needsAi ? await tryAi(file) : null;
       if (ai) {
         // Never merge product-specific details from two different detected names.
@@ -100,7 +100,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           ...(localFields.order_number ? { order_number: localFields.order_number } : {}),
           ...(localFields.order_date ? { order_date: localFields.order_date } : {}),
         };
-        const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields };
+        const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields, ...Object.fromEntries(Object.entries(ai).filter(([key]) => ['store', 'purchase_date', 'order_number', 'order_date'].includes(key))) };
         if (combined.name) combined.name = shortenProductTitle(combined.name);
         const aiCategory = resolveReceiptCategory(combined);
         const fields: ScanFields = aiCategory ? { ...combined, category: aiCategory } : { ...combined };
