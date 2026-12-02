@@ -151,7 +151,10 @@ export function findTotal(text: string): string | undefined {
 
 /** Keeps detected product titles concise without losing brand or model. */
 export function shortenProductTitle(name: string, maxLength = 65): string {
-  const clean = name.replace(/\s{2,}/g, " ").trim();
+  const normalized = name.replace(/\s+/g, " ").trim();
+  // Remove explicit commercial suffixes, not model numbers or technical specifications.
+  const suffix = normalized.search(/\s+(?:[-–—|,]\s*)?(?:livraison (?:gratuite|offerte|incluse)|offre promotionnelle|promotion exceptionnelle|garantie (?:commerciale |constructeur )?(?:de )?\d+\s*(?:ans?|mois)|prix TTC|vendu et expédié par)\b/i);
+  const clean = suffix >= 4 ? normalized.slice(0, suffix).replace(/[\s,|–—-]+$/, "") : normalized;
   if (clean.length <= maxLength) return clean;
   const withoutParens = clean.replace(/\s*\([^)]{4,}\)/g, "").replace(/\s{2,}/g, " ").trim();
   const base = withoutParens.length >= 12 ? withoutParens : clean;
