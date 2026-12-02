@@ -34,7 +34,8 @@ async function confirmTransaction(context: Awaited<ReturnType<typeof purchaseCon
     headers: { Authorization: `Bearer ${context.session.access_token}` },
   });
   if (result?.persisted || (result?.active && !result.persisted)) {
-    await store.finishTransactions({ originalTransactionId: id });
+    try { await store.finishTransactions({ originalTransactionId: id }); }
+    catch { console.warn("StoreKit transaction finalization pending"); }
   }
   return result;
 }
@@ -62,8 +63,10 @@ export async function buyAppleProduct(productId: string) {
 export async function syncApplePurchases(restore: boolean) {
   const context = await purchaseContext();
   const { originalTransactionIds } = restore ? await store.restorePurchases() : await store.getTransactions();
-  const checks = await Promise.all(originalTransactionIds.map((id) => confirmTransaction(context, id)));
+  const outcomes = await Promise.allSettled([...new Set(originalTransactionIds)].map((id) => confirmTransaction(context, id)));
+  const checks = outcomes.flatMap((outcome) => outcome.status === "fulfilled" ? [outcome.value] : []);
   if (checks.some((result) => result?.active && result.persisted)) return "active";
   if (checks.some((result) => result?.active)) return "sandbox";
+  if (outcomes.some((outcome) => outcome.status === "rejected")) throw new Error("apple_sync_incomplete");
   return "unconfirmed";
 }
