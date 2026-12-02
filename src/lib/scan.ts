@@ -33,7 +33,7 @@ const STORES = [
 ];
 
 const BRANDS = [
-  "Würth MODYF", "Kumho", "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
+  "Panini Comics", "Würth MODYF", "Kumho", "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
   "Adidas", "Hoka", "Decathlon", "Rockrider", "Quechua", "Chicco", "Britax", "Lego", "HP", "Canon",
   "Nikon", "NordicTrack", "Garmin", "JBL", "Herman Miller", "Maisons du Monde", "Patagonia",
   "Herschel", "Fossil", "Ray-Ban", "De'Longhi", "Whirlpool", "Panasonic", "Toshiba", "Electrolux",
@@ -119,6 +119,10 @@ function referenceCandidates(line: string): string[] {
 
 /** Numéro de facture, de commande ou de ticket repéré sur son libellé, ou juste en dessous. */
 export function findOrderNumber(text: string): string | undefined {
+  // Prefer a clearly labelled invoice identifier over a different order identifier.
+  const invoice = text.match(/^\s*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
+  if (invoice?.[1] && isReference(invoice[1]) && !/^\d+[.,]\d{2}$/.test(invoice[1])) return invoice[1];
+
   // Explicit document labels also support bare numeric IDs and labels split by OCR.
   const explicit = /(?:^|\n)\s*(?:(?:n[°ºo.]|numéro|numero|no\.?)\s*(?:de\s+(?:la\s+)?)?(?:facture|commande)|(?:facture|commande|invoice|order)\s*(?:n[°ºo.]|numéro|numero|no\.?|number|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gi;
   const inlineOrder = text.match(/\b(?:votre\s+)?commande\s*(?:n[°ºo.]|#)\s*[: ]?\s*([A-Z0-9][A-Z0-9._/-]{2,39})\b/i);
