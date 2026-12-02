@@ -1,0 +1,30 @@
+name: Verify scanner staging assets
+on:
+  push:
+    branches: [fix/quality-audit-20261202]
+    paths: [".github/workflows/verify-scanner-staging.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check published staging release only
+        shell: bash
+        run: |
+          set -euo pipefail
+          origin="https://mes-garanties-staging.foulquier-f.workers.dev"
+          for attempt in 1 2 3 4 5; do
+            curl -fsS --max-time 15 -H 'Cache-Control: no-cache' "$origin/auth?release=610a3cb3&check=$attempt" -o "$RUNNER_TEMP/auth.html"
+            entry=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | head -n 1 || true)
+            echo "Attempt $attempt: $entry"
+            if [[ "$entry" == "/assets/index-CzT6dyVC.js" ]] && curl -fsS --max-time 15 "$origin/assets/app-CACIr3G7.js" -o "$RUNNER_TEMP/app.js" && grep -q 'Utiliser cette couverture' "$RUNNER_TEMP/app.js"; then
+              echo "The new scanner application bundle is accessible from the staging origin."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::New staging entry or expected scanner bundle not confirmed"
+          exit 1
