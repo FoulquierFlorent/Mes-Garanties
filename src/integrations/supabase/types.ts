@@ -14,36 +14,6 @@ export type Database = {
   }
   public: {
     Tables: {
-      google_play_household_entitlements: {
-        Row: {
-          token_hash: string
-          household_id: string
-          purchaser_id: string
-          plan: string
-          active: boolean
-          superseded: boolean
-          expires_at: string | null
-          checked_at: string
-        }
-        Insert: never
-        Update: never
-        Relationships: []
-      }
-      apple_household_entitlements: {
-        Row: {
-          original_transaction_id: string
-          household_id: string
-          purchaser_id: string
-          plan: string
-          active: boolean
-          expires_at: string
-          signed_at: string
-          checked_at: string
-        }
-        Insert: never
-        Update: never
-        Relationships: []
-      }
       household_invitations: {
         Row: {
           accepted_by: string | null
@@ -57,6 +27,7 @@ export type Database = {
           status: string
           token: string
         }
+        ComputedFields: never
         Insert: {
           accepted_by?: string | null
           created_at?: string
@@ -102,6 +73,7 @@ export type Database = {
           joined_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           color?: string | null
           display_name?: string | null
@@ -141,6 +113,7 @@ export type Database = {
           name: string
           plan: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string
@@ -179,7 +152,7 @@ export type Database = {
           purchase_date: string
           receipt_summary: string | null
           repair_warranty_years: number | null
-          repairs: Json
+          repairs: NonNullable<Json>
           replacement_letter: Json | null
           return_notes: string | null
           return_sent_date: string | null
@@ -188,9 +161,10 @@ export type Database = {
           store: string | null
           store_warranty_years: number | null
           user_id: string
-          warranty_details: Json
+          warranty_details: NonNullable<Json>
           warranty_months: number
         }
+        ComputedFields: never
         Insert: {
           alerts?: string[]
           brand?: string | null
@@ -210,7 +184,7 @@ export type Database = {
           purchase_date: string
           receipt_summary?: string | null
           repair_warranty_years?: number | null
-          repairs?: Json
+          repairs?: NonNullable<Json>
           replacement_letter?: Json | null
           return_notes?: string | null
           return_sent_date?: string | null
@@ -219,7 +193,7 @@ export type Database = {
           store?: string | null
           store_warranty_years?: number | null
           user_id?: string
-          warranty_details?: Json
+          warranty_details?: NonNullable<Json>
           warranty_months?: number
         }
         Update: {
@@ -241,7 +215,7 @@ export type Database = {
           purchase_date?: string
           receipt_summary?: string | null
           repair_warranty_years?: number | null
-          repairs?: Json
+          repairs?: NonNullable<Json>
           replacement_letter?: Json | null
           return_notes?: string | null
           return_sent_date?: string | null
@@ -250,7 +224,7 @@ export type Database = {
           store?: string | null
           store_warranty_years?: number | null
           user_id?: string
-          warranty_details?: Json
+          warranty_details?: NonNullable<Json>
           warranty_months?: number
         }
         Relationships: [
@@ -282,6 +256,7 @@ export type Database = {
           provider: string | null
           title: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number | null
           by_professional?: boolean
@@ -339,6 +314,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           birth_date?: string | null
@@ -373,6 +349,7 @@ export type Database = {
           subject: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           category: string
           created_at?: string
@@ -411,43 +388,6 @@ export type Database = {
       is_household_member: {
         Args: { _hid: string; _uid: string }
         Returns: boolean
-      }
-      get_store_checkout_state: { Args: { _household_id: string }; Returns: { unresolved_store: string | null; billing_overlap: boolean }[] }
-      resolve_verified_store_checkout: {
-        Args: { _household_id: string; _purchaser_id: string; _store: string; _product: string; _transaction_key: string; _purchased_at: string; _terminal: boolean; _reservation_id?: string }
-        Returns: undefined
-      }
-      reserve_store_checkout: { Args: { _household_id: string; _store: string; _replacing: boolean; _product: string }; Returns: string | null }
-      reconcile_store_checkout: { Args: { _household_id: string; _purchaser_id: string; _store: string; _product: string }; Returns: undefined }
-      finish_store_checkout: { Args: { _household_id: string; _purchaser_id: string; _store: string; _reservation_id: string }; Returns: undefined }
-      can_start_store_purchase: { Args: { _household_id: string; _store: string; _replacing: boolean }; Returns: boolean }
-      claim_free_inventory_pdf: { Args: { _household_id: string }; Returns: boolean }
-      get_household_effective_plan: { Args: { _household_id: string }; Returns: string | null }
-      record_google_play_household_entitlement: {
-        Args: {
-          _household_id: string
-          _purchaser_id: string
-          _token_hash: string
-          _linked_hash: string | null
-          _plan: string
-          _active: boolean
-          _expires_at: string | null
-          _checked_at: string
-        }
-        Returns: string
-      }
-      record_apple_household_entitlement: {
-        Args: {
-          _household_id: string
-          _purchaser_id: string
-          _original_transaction_id: string
-          _plan: string
-          _active: boolean
-          _expires_at: string
-          _signed_at: string
-          _checked_at: string
-        }
-        Returns: string
       }
       join_household: { Args: { _code: string }; Returns: string }
       safe_uuid: { Args: { _t: string }; Returns: string }
