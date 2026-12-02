@@ -65,7 +65,7 @@ function findDate(text: string): string | undefined {
   for (const line of text.split(/\r?\n/)) {
     const normalized = fold(line);
     if (/\b(?:expiration|echeance|fin de garantie|date de naissance|immatriculation|rcs|siret|conditions generales|livraison estimee)\b/.test(normalized) || (/\bdate de livraison\b/.test(normalized) && !/\bdate de (?:la )?facture\b/.test(normalized))) continue;
-    const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 4 :
+    const score = /\b(?:date d['’ ]achat|achete le|date de vente|date de (?:la )?commande|commande\s*:|commande\s+[a-z0-9]+\s+du|passee le)\b/.test(normalized) || /\bcommande\s*:/.test(normalized) ? 4 :
       /\b(?:date de (?:la )?facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
       /\b(?:date de (?:la )?commande|commande du|commande le|passee le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
     const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
