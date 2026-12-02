@@ -45,7 +45,10 @@ export async function buyGooglePlayProduct(offerId: string) {
   });
   if (start.status !== "ready") return start.status;
   const { accountReference, oldProductId, reservationId } = start;
-  if (Boolean(oldPurchaseToken) !== Boolean(oldProductId)) return "already_subscribed" as const;
+  if (Boolean(oldPurchaseToken) !== Boolean(oldProductId)) {
+    await cancelStoreCheckout({ data: { householdId, store: "google", reservationId }, headers });
+    return "already_subscribed" as const;
+  }
   const replacement = oldPurchaseToken && oldProductId ? { purchaseToken: oldPurchaseToken, productId: oldProductId } : undefined;
   const result = await store.purchase({ productId, basePlanId, accountReference, ...(replacement && { replacement }) });
   if (result.status === "cancelled") {
@@ -63,10 +66,12 @@ export async function syncGooglePlayPurchases() {
   const { session, householdId } = await purchaseContext();
   const headers = { Authorization: `Bearer ${session.access_token}` };
   const { purchaseTokens } = await store.getPurchases();
-  const outcomes = await Promise.all(purchaseTokens.map((purchaseToken) =>
+  const results = await Promise.allSettled([...new Set(purchaseTokens)].map((purchaseToken) =>
     checkGooglePlayPurchase({ data: { householdId, purchaseToken }, headers })
   ));
+  const outcomes = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
   if (outcomes.includes("active")) return "active";
   if (outcomes.includes("sandbox")) return "sandbox";
+  if (results.some((result) => result.status === "rejected")) throw new Error("google_sync_incomplete");
   return "unconfirmed";
 }
