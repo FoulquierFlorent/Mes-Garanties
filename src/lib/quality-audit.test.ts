@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { mergeReceiptFields } from "./receipt-ai";
 import { addMonths, entryStatus } from "./maintenance";
 import { canAddItem } from "./plans";
 import { findDocumentIdentifiers, findOrderNumber, parseReceiptItems, shortenProductTitle } from "./scan";
@@ -58,5 +59,17 @@ describe("Structured receipt rows and distinct document identifiers", () => {
     expect(rows.map(r => r.price)).toEqual(["25.00","80.77","6.37","6.37"]);
     expect(rows[1]?.name).toContain("290 S1PL");
     expect(rows[2]?.product_reference).toBe("C12345");
+  });
+});
+
+describe("Receipt extraction metadata merge", () => {
+  it("preserves independent explicit document IDs and dates", () => {
+    expect(mergeReceiptFields({ name:"Aspirateur", invoice_number:"00812345", purchase_order_number:"ABC123", purchase_date:"2026-11-30", order_date:"2026-12-01" }, {name:"Aspirateur Dyson", order_number:"ABC123", purchase_date:"2026-12-01", brand:"Dyson"})).toMatchObject({invoice_number:"00812345",purchase_order_number:"ABC123",order_number:"00812345",purchase_date:"2026-11-30",order_date:"2026-12-01",brand:"Dyson"});
+  });
+  it("does not copy a different product reference", () => {
+    expect(mergeReceiptFields({name:"Aspirateur",product_reference:"ABC123"},{name:"Téléviseur"}).product_reference).toBeUndefined();
+  });
+  it("can complete document metadata without a remote product name", () => {
+    expect(mergeReceiptFields({name:"Aspirateur",brand:"Dyson"},{invoice_number:"00812345"})).toMatchObject({name:"Aspirateur",brand:"Dyson",invoice_number:"00812345",order_number:"00812345"});
   });
 });
