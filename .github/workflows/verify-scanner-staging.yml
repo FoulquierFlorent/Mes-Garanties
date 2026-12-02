@@ -1,0 +1,29 @@
+name: Verify scanner staging assets
+on:
+  push:
+    branches: [fix/quality-audit-20261202]
+    paths: [".github/workflows/verify-scanner-staging.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check published staging release only
+        shell: bash
+        run: |
+          set -euo pipefail
+          origin="https://mes-garanties-staging.foulquier-f.workers.dev"
+          curl -fsS --max-time 20 -H 'Cache-Control: no-cache' "$origin/auth" -o "$RUNNER_TEMP/auth.html"
+          grep -aiq '<title>Connexion' "$RUNNER_TEMP/auth.html"
+          entry=$(grep -aoE '/assets/index-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | head -n 1 || true)
+          echo "Actual HTML entry: $entry"
+          grep -aoE '/assets/app-[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/auth.html" | sort -u || true
+          test "$entry" = "/assets/index-CzT6dyVC.js"
+          curl -fsS --max-time 20 "$origin$entry" -o "$RUNNER_TEMP/index.js"
+          curl -fsS --max-time 20 "$origin/assets/app-CACIr3G7.js" -o "$RUNNER_TEMP/app.js"
+          grep -aqF 'Utiliser cette couverture' "$RUNNER_TEMP/app.js"
+          grep -aqF 'app-CACIr3G7.js' "$RUNNER_TEMP/index.js"
+          echo "New staging HTML, entry point and scanner chunk verified."
