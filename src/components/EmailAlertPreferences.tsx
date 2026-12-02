@@ -11,13 +11,16 @@ export function EmailAlertPreferences({ householdId, userId }: { householdId: st
   const [lead, setLead] = useState<AlertKey>("1m");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setLoadFailed(false);
     supabase.from("household_members").select("email_alert_lead").eq("household_id", householdId).eq("user_id", userId).maybeSingle()
       .then(({ data, error }) => {
         if (!active) return;
-        if (error) toast.error("Impossible de charger votre délai d’alerte");
+        if (error || !data) { setLoadFailed(true); toast.error("Impossible de charger votre délai d’alerte"); }
         if (data) setLead(normalizeEmailAlertLead(data.email_alert_lead));
         setLoading(false);
       });
@@ -40,10 +43,10 @@ export function EmailAlertPreferences({ householdId, userId }: { householdId: st
       <p className="text-sm text-muted-foreground">Un e-mail par objet, envoyé depuis <span className="font-medium text-foreground">{SENDER_EMAIL}</span> à l’adresse de votre compte.</p>
       <div className="mt-3 space-y-1.5">
         <Label htmlFor="email-alert-lead">Me prévenir</Label>
-        <select id="email-alert-lead" value={lead} disabled={loading || busy} onChange={(event) => save(event.target.value as AlertKey)} className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm">
+        <select id="email-alert-lead" value={lead} disabled={loading || busy || loadFailed} onChange={(event) => save(event.target.value as AlertKey)} className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm">
           {EMAIL_ALERT_OPTIONS.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
         </select>
-        <p className="text-xs text-muted-foreground" aria-live="polite">{busy ? "Enregistrement…" : "Enregistré automatiquement."}</p>
+        <p className="text-xs text-muted-foreground" aria-live="polite">{loadFailed ? "Réglage indisponible. Rouvrez cette page pour réessayer." : loading ? "Chargement…" : busy ? "Enregistrement…" : "Enregistré automatiquement."}</p>
       </div>
       <TestEmailButton />
     </div>
