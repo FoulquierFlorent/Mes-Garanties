@@ -2,7 +2,7 @@ name: Cloudflare staging
 
 on:
   push:
-    branches: [mes-garanties-play-billing]
+    branches: [fix/ios-staging-auth-20261202]
     paths:
       - ".github/workflows/deploy-cloudflare-staging.yml"
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/mes-garanties-play-billing' && !github.event.repository.private
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/ios-staging-auth-20261202' && !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: "staging."
@@ -59,12 +59,14 @@ jobs:
           NITRO_PRESET: cloudflare-module
           VITE_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_STAGING_OAUTH_ENABLED: "false"
           VITE_ENABLE_APPLE_PURCHASES: "false"
           VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
         shell: bash
         run: |
           set -euo pipefail
           bun install --frozen-lockfile
+          bun run test
           bun run build
           production_ref="$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' "$RUNNER_TEMP/mes-garanties-source.env" | tr -d '"\r')"
           if [[ ! "$production_ref" =~ ^[a-z0-9]{20}$ || "$STAGING_SUPABASE_URL" == *"$production_ref"* ]]; then
