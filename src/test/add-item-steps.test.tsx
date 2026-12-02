@@ -13,7 +13,7 @@ vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
 }));
 vi.mock("@/hooks/useUserId", () => ({ useUserId: () => "u1" }));
-vi.mock("@/components/ItemPhotos", () => ({ PhotoPicker: () => null, ItemPhotos: () => null }));
+vi.mock("@/components/ItemPhotos", () => ({ PhotoPicker: () => null, ItemPhotos: () => null, ItemThumbnail: () => null }));
 vi.mock("@/components/ReceiptScanner", () => ({ ReceiptScanner: () => "Scanner un ticket" }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
