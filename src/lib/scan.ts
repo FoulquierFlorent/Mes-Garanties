@@ -1,4 +1,5 @@
 import { inferProductCategory } from "@/lib/item-categories";
+import { isbnCoverUrl } from "@/lib/product-photo";
 
 /** Lecture et interprétation d'un justificatif (ticket de caisse, facture, capture d'écran). */
 
@@ -290,7 +291,12 @@ export function parseReceipt(text: string): ScanFields {
     if (best.hit) out.category = best.hit;
     if (best.brand) out.brand = best.brand;
   }
-  if (out.name) Object.assign(out, explicitReceiptDetails(lines));
+  if (out.name) {
+    Object.assign(out, explicitReceiptDetails(lines));
+    // A printed ISBN in a product table can identify a book even without a label on its row.
+    const bookCodes = [...new Set(lines.flatMap(line => [...line.matchAll(/\b97[89]\d{10}\b/g)].map(m => m[0])).filter(code => isbnCoverUrl(code)))];
+    if (/\b(?:ean|isbn)\b/i.test(text) && bookCodes.length === 1 && bookCodes[0] && !out.product_reference) out.product_reference = bookCodes[0];
+  }
   if (best && candidates.some(c => c !== best && c.hit && best.hit && fold(c.name) !== fold(best.name) && !fold(c.name).includes(fold(best.name)) && !fold(best.name).includes(fold(c.name)))) {
     delete out.price;
   }
