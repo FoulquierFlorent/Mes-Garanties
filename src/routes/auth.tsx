@@ -106,6 +106,7 @@ function AuthPage() {
         }
         navigate({ to: "/calendrier", replace: true });
       } else {
+        if (password.length < 8) { toast.error("Choisissez un mot de passe d’au moins 8 caractères."); return; }
         const { data, error } = await supabase.auth.signUp({ email: normalizedEmail, password, options: { emailRedirectTo: window.location.origin + "/calendrier" } });
         if (error) { toast.error("Inscription impossible. Vérifiez vos informations et réessayez."); return; }
         if (data.session) { navigate({ to: "/calendrier", replace: true }); return; }
@@ -148,13 +149,13 @@ function AuthPage() {
         </p>
       )}
       <form onSubmit={submit} className="mt-8 space-y-4">
-        {mode !== "recovery" && <div className="space-y-1.5"><Label htmlFor="auth-email">E-mail</Label><Input id="auth-email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>}
+        {mode !== "recovery" && <div className="space-y-1.5"><Label htmlFor="auth-email">E-mail</Label><Input id="auth-email" disabled={loading} autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>}
         {mode === "recovery" && !recoveryReady && <p role="status" className="text-sm text-muted-foreground">Ouvrez un lien de réinitialisation valide reçu par e-mail. Si le lien est expiré, demandez-en un nouveau.</p>}
-        {mode !== "forgot" && (mode !== "recovery" || recoveryReady) && <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><Input id="auth-password" autoComplete={mode === "in" ? "current-password" : "new-password"} type="password" required minLength={mode === "recovery" ? 8 : 6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>}
-        {mode === "recovery" && recoveryReady && <div className="space-y-1.5"><Label htmlFor="auth-confirmation">Confirmer le mot de passe</Label><Input id="auth-confirmation" autoComplete="new-password" type="password" required minLength={8} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></div>}
+        {mode !== "forgot" && (mode !== "recovery" || recoveryReady) && <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><Input id="auth-password" disabled={loading} autoComplete={mode === "in" ? "current-password" : "new-password"} type="password" required minLength={mode === "in" ? undefined : 8} value={password} onChange={(e) => setPassword(e.target.value)} /></div>}
+        {mode === "recovery" && recoveryReady && <div className="space-y-1.5"><Label htmlFor="auth-confirmation">Confirmer le mot de passe</Label><Input id="auth-confirmation" disabled={loading} autoComplete="new-password" type="password" required minLength={8} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></div>}
         <Button className="w-full" disabled={loading || (mode === "recovery" && !recoveryReady)}>{mode === "in" ? "Se connecter" : mode === "up" ? "S'inscrire" : mode === "forgot" ? "Envoyer un lien de réinitialisation" : "Enregistrer le nouveau mot de passe"}</Button>
       </form>
-      {mode === "in" && <button type="button" className="mt-3 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => { setPassword(""); setMode("forgot"); }}>Mot de passe oublié ?</button>}
+      {mode === "in" && <button type="button" className="mt-3 w-full text-sm text-muted-foreground hover:text-foreground" disabled={loading} onClick={() => { setPassword(""); setMode("forgot"); }}>Mot de passe oublié ?</button>}
       {showSocial && (mode === "in" || mode === "up") && <>
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
