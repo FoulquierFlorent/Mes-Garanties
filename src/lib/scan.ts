@@ -131,7 +131,7 @@ export function findTotal(text: string): string | undefined {
 export function isReceiptProductName(line: string): boolean {
   const n = fold(line).trim();
   return n.length >= 3 && n.length <= 160 && /[a-z]/.test(n) &&
-    !/^(?:par telephone|par email|par e-mail|dans votre espace|avec (?:l['’]app|vous)|service apres[- ]vente|suivi de commande|vos (?:factures|achats)|donnez votre avis|merci|total\b|sous[- ]total|net a payer|montant|tva\b|reglement|carte bancaire|facture\b|ticket\b|date\b|garantie legale|reference de l['’]achat|encaisse au nom|systeme d['’]encaissement|conditions generales|adresse\b|contact\b|tel[.: ]|rcs\b|siret\b|au capital)/.test(n) &&
+    !/^(?:par telephone|par email|par e-mail|dans votre espace|avec (?:l['’]app|vous)|service apres[- ]vente|suivi de commande|vos (?:factures|achats)|donnez votre avis|merci|total\b|sous[- ]total|net a payer|montant|tva\b|reglement|carte bancaire|facture\b|ticket\b|date\b|garantie\b|extension de garantie|modele\s*[:=]|reference (?:produit|article)|numero de serie|etat\s*:|reference de l['’]achat|encaisse au nom|systeme d['’]encaissement|conditions generales|adresse\b|contact\b|tel[.: ]|rcs\b|siret\b|au capital)/.test(n) &&
     !/\b(?:service apres[- ]vente|suivi de commande|donnez votre avis|boulanger avec vous|par telephone au|depuis la france)\b/.test(n);
 }
 
@@ -210,6 +210,9 @@ export function parseReceipt(text: string): ScanFields {
     if (best.brand) out.brand = best.brand;
   }
   if (out.name) Object.assign(out, explicitReceiptDetails(lines));
+  if (best && candidates.some(c => c !== best && c.hit && best.hit && fold(c.name) !== fold(best.name) && !fold(c.name).includes(fold(best.name)) && !fold(best.name).includes(fold(c.name)))) {
+    delete out.price;
+  }
   return out;
 }
 
