@@ -23,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Rubrique } from "@/components/Rubrique";
+import { CategoryPicker } from "@/components/CategoryPicker";
 import { RepairsSection } from "@/components/RepairsSection";
 import { currentReturnStep } from "@/lib/deadlines";
 
@@ -78,6 +79,11 @@ function ItemPage() {
     setRepairYears(item?.repair_warranty_years ?? null);
     setBaseYears(item && item.warranty_months > 0 && item.warranty_months % 12 === 0 ? item.warranty_months / 12 : null);
   }, [item?.id, item?.warranty_months, item?.store_warranty_years, item?.brand_warranty_years, item?.constructor_warranty_years, item?.extension_warranty_years, item?.repair_warranty_years]);
+  const [identity, setIdentity] = useState({ name: item?.name ?? "", category: item?.category ?? "Autre", brand: item?.brand ?? "", store: item?.store ?? "" });
+  const [savingIdentity, setSavingIdentity] = useState(false);
+  useEffect(() => {
+    setIdentity({ name: item?.name ?? "", category: item?.category ?? "Autre", brand: item?.brand ?? "", store: item?.store ?? "" });
+  }, [item?.id, item?.name, item?.category, item?.brand, item?.store]);
   const [price, setPrice] = useState(item?.price != null ? String(item.price) : "");
   const [savingPrice, setSavingPrice] = useState(false);
   // Resynchronise le prix avec la fiche enregistrée (rechargement, autre membre du foyer).
@@ -197,6 +203,18 @@ function ItemPage() {
     await qc.invalidateQueries({ queryKey: ["items"] });
     toast.success("Objet attribué au membre");
   }
+  async function saveIdentity() {
+    const name = identity.name.trim(), category = identity.category.trim();
+    if (!name || !category) { toast.error("Le nom et la catégorie sont obligatoires"); return; }
+    setSavingIdentity(true);
+    try {
+      const { data, error } = await supabase.from("items").update({ name, category, brand: identity.brand.trim(), store: identity.store.trim() }).eq("id", id).select("id").single();
+      if (error || !data) throw error ?? new Error("not_updated");
+      await qc.invalidateQueries({ queryKey: ["items"] });
+      toast.success("Informations de l’objet enregistrées");
+    } catch { toast.error("Impossible de modifier l’objet"); }
+    finally { setSavingIdentity(false); }
+  }
   async function saveDescription() {
     setSavingDescription(true);
     try {
@@ -283,6 +301,19 @@ function ItemPage() {
       <p className="mt-2 text-muted-foreground">Acheté le {fmt(item.purchase_date)}{item.store ? ` chez ${item.store}` : ""}{item.price != null ? ` · ${formatPrice(item.price)}` : ""}</p>
 
       <p className="mt-2 text-sm text-muted-foreground">{item.brand || "Marque non renseignée"}</p>
+      <Rubrique compact title="Modifier le nom et la catégorie" open={openSections.includes("identity")} onOpenChange={(o) => setSection("identity", o)}>
+        <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
+          <fieldset disabled={savingIdentity} className="space-y-3">
+            <div className="space-y-1"><Label htmlFor="edit-item-name">Nom de l’objet</Label><Input id="edit-item-name" required value={identity.name} onChange={(e) => setIdentity((v) => ({ ...v, name: e.target.value }))} /></div>
+            <div className="space-y-1"><Label>Catégorie</Label><CategoryPicker category={identity.category} onCategory={(category) => setIdentity((v) => ({ ...v, category }))} name={identity.name} onType={() => { /* Keep the exact existing product name. */ }} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1"><Label htmlFor="edit-item-brand">Marque</Label><Input id="edit-item-brand" value={identity.brand} onChange={(e) => setIdentity((v) => ({ ...v, brand: e.target.value }))} /></div>
+              <div className="space-y-1"><Label htmlFor="edit-item-store">Enseigne</Label><Input id="edit-item-store" value={identity.store} onChange={(e) => setIdentity((v) => ({ ...v, store: e.target.value }))} /></div>
+            </div>
+            <Button type="submit" disabled={savingIdentity}>{savingIdentity ? "Enregistrement…" : "Enregistrer les modifications"}</Button>
+          </fieldset>
+        </form>
+      </Rubrique>
       <div className="mt-3">{itemCoverage(item, todayISO()).status ? <StatusBadge value={itemCoverage(item, todayISO()).status ?? "expired"} /> : <span className="text-sm text-muted-foreground">Informations insuffisantes</span>}</div>
 
       <section className="mt-6 border-y py-6">
