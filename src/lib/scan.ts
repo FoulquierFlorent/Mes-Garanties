@@ -27,12 +27,12 @@ const BRANDS = [
   "Adidas", "Hoka", "Decathlon", "Rockrider", "Quechua", "Chicco", "Britax", "Lego", "HP", "Canon",
   "Nikon", "NordicTrack", "Garmin", "JBL", "Herman Miller", "Maisons du Monde", "Patagonia",
   "Herschel", "Fossil", "Ray-Ban", "De'Longhi", "Whirlpool", "Panasonic", "Toshiba", "Electrolux",
-  "Braun", "Rowenta", "Severin", "Sauter", "Cristal", "Columbia", "Eric Bompard", "Sandro",
+  "Braun", "Rowenta", "Senya", "Severin", "Sauter", "Cristal", "Columbia", "Eric Bompard", "Sandro",
 ];
 
 const CATEGORY_HINTS: Array<[string, string[]]> = [
   ["Électronique", ["smartphone", "telephone", "mobile", "casque", "ecouteur", "ecran", "ordinateur", "portable", "tablette", "televiseur", "television", "tv ", "appareil photo", "enceinte", "montre connectee", "imprimante", "console", "lecteur"]],
-  ["Électroménager", ["lave-linge", "lave linge", "lave-vaisselle", "lave vaisselle", "refrigerateur", "congelateur", "aspirateur", "seche-linge", "seche linge", "micro-ondes", "micro ondes", "cafetiere", "machine a cafe", "four ", "plaque", "climatisation", "climatiseur", "fer a repasser", "aspirateur"]],
+  ["Électroménager", ["bouilloire", "grille-pain", "grille pain", "lave-linge", "lave linge", "lave-vaisselle", "lave vaisselle", "refrigerateur", "congelateur", "aspirateur", "seche-linge", "seche linge", "micro-ondes", "micro ondes", "cafetiere", "machine a cafe", "four ", "plaque", "climatisation", "climatiseur", "fer a repasser", "aspirateur"]],
   ["Meuble", ["canape", "fauteuil", "table", "chaise", "bureau", "lit ", "matelas", "bibliotheque", "armoire", "commode", "meuble", "etagere", "chevet"]],
   ["Sport", ["velo", "velo electrique", "tapis de course", "haltere", "halteres", "rameur", "yoga", "tapis de sol", "raquette", "skateboard", "roller"]],
   ["Enfant", ["poussette", "siege auto", "lit bebe", "chaise haute", "trotinette", "tricycle", "doudou", "lange", "porte-bebe"]],
@@ -42,26 +42,29 @@ const CATEGORY_HINTS: Array<[string, string[]]> = [
   ["Bricolage", ["visseuse", "perceuse", "scie", "marteau", "ponceuse", "poste a souder", "banc de scie", "outillage", "clipso", "peinture", "visserie"]],
 ];
 
-/** Date française (jj/mm/aaaa) ou ISO (aaaa-mm-jj) cherchée dans le texte. */
+/** Reject administrative dates and invalid calendar days. Prefer explicitly labelled purchase dates. */
 function findDate(text: string): string | undefined {
-  const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
-  if (iso) {
-    const y = Number(iso[1]);
-    const m = Number(iso[2]);
-    const d = Number(iso[3]);
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-  }
-  const fr = fold(text).match(/\b(\d{1,2})[/\-. ](\d{1,2})[/\-. ](\d{4}|\d{2})\b/);
-  if (fr) {
-    const d = Number(fr[1]);
-    const m = Number(fr[2]);
-    let y = Number(fr[3]);
-    if (y < 100) y += 2000;
-    if (d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1990 && y <= 2100) {
-      return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const candidates: { value: string; score: number }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const normalized = fold(line);
+    if (/\b(?:expiration|echeance|fin de garantie|date de livraison|date de naissance|immatriculation|rcs|siret|conditions generales)\b/.test(normalized)) continue;
+    const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 3 :
+      /\b(?:facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
+    const matches = line.matchAll(/(?<![\w/-])(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2}))(?![\w/-])/g);
+    for (const m of matches) {
+      let year = Number(m[1] ?? m[6]);
+      if (year < 100) year += 2000;
+      const month = Number(m[2] ?? m[5]), day = Number(m[3] ?? m[4]);
+      if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) continue;
+      const iso = [String(year), String(month).padStart(2, "0"), String(day).padStart(2, "0")].join("-");
+      const date = new Date(Date.UTC(year, month - 1, day));
+      if (date.toISOString().slice(0, 10) !== iso) continue;
+      candidates.push({ value: iso, score });
     }
   }
-  return undefined;
+  const highest = Math.max(0, ...candidates.map(c => c.score));
+  const values = [...new Set(candidates.filter(c => c.score === highest).map(c => c.value))];
+  return values.length === 1 ? values[0] : undefined;
 }
 
 /** Ligne qui annonce un numéro : facture, commande, ticket… */
@@ -114,52 +117,53 @@ export function findTotal(text: string): string | undefined {
   return undefined;
 }
 
-/** Enlève prix, étoiles et espaces superflus d'une ligne de ticket. */
-function cleanLine(line: string) {
-  return line
-    .replace(/[*#=]/g, " ")
-    .replace(/\d[\d\s.,]\s*(eur|euros|€)\s*$/i, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+/** Reject headings, payment lines and contact/marketing copy, not product words alone. */
+export function isReceiptProductName(line: string): boolean {
+  const n = fold(line).trim();
+  return n.length >= 3 && n.length <= 160 && /[a-z]/.test(n) &&
+    !/^(?:par telephone|par email|par e-mail|dans votre espace|avec (?:l['’]app|vous)|service apres[- ]vente|suivi de commande|vos (?:factures|achats)|donnez votre avis|merci|total\b|sous[- ]total|net a payer|montant|tva\b|reglement|carte bancaire|facture\b|ticket\b|date\b|garantie legale|reference de l['’]achat|encaisse au nom|systeme d['’]encaissement|conditions generales|adresse\b|contact\b|tel[.: ]|rcs\b|siret\b|au capital)/.test(n) &&
+    !/\b(?:service apres[- ]vente|suivi de commande|donnez votre avis|boulanger avec vous|par telephone au|depuis la france)\b/.test(n);
 }
 
-/** Reconstruit une fiche à partir du texte lu sur le justificatif. */
+/** Clean price suffixes without deleting product model numbers. */
+function cleanLine(line: string) {
+  return line.replace(/[*#=]/g, " ")
+    .replace(/\s+\d[\d \u00a0]*[,.]\d{2}\s*(?:eur(?:os)?|€)?\s*$/i, "")
+    .replace(/\s{2,}/g, " ").trim();
+}
+
 export function parseReceipt(text: string): ScanFields {
   const out: ScanFields = {};
   if (!text.trim()) return out;
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 1);
   const folded = fold(text);
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 1);
-
   const date = findDate(text);
   if (date) { out.purchase_date = date; out.order_date = date; }
-
   const order = findOrderNumber(text);
   if (order) out.order_number = order;
-
   const total = findTotal(text);
   if (total) out.price = total;
-
-  const store = STORES.find((s) => folded.includes(fold(s)));
+  const store = STORES.find(s => folded.includes(fold(s)));
   if (store) out.store = store;
 
-  const brand = BRANDS.find((b) => folded.includes(fold(b)));
-  if (brand) out.brand = brand;
-
-  const hit = CATEGORY_HINTS.find(([, keys]) => keys.some((k) => folded.includes(k)));
-  if (hit) out.category = hit[0];
-
-  const keywords = hit ? hit[1] : [];
-  for (const line of lines) {
-    const foldedLine = fold(line);
-    const looksLikeProduct = keywords.some((k) => foldedLine.includes(k)) || (brand ? foldedLine.includes(fold(brand)) : false);
-    if (!looksLikeProduct) continue;
-    const cleaned = cleanLine(line);
-    if (cleaned.length >= 3 && cleaned.length <= 60) {
-      out.name = cleaned;
-      break;
-    }
+  const candidates = lines.map((line, index) => {
+    const name = cleanLine(line);
+    const n = fold(name);
+    if (!isReceiptProductName(name) || STORES.some(s => n === fold(s))) return null;
+    const hit = CATEGORY_HINTS.find(([, keys]) => keys.some(k => n.includes(k)));
+    const brand = BRANDS.find(b => new RegExp("(?:^|[^a-z0-9])" + fold(b).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:$|[^a-z0-9])").test(n));
+    if (!hit && !brand) return null;
+    if (brand && n === fold(brand)) return null;
+    const nearby = lines.slice(Math.max(0, index - 1), index + 2).join(" ");
+    const score = (hit ? 5 : 0) + (brand ? 4 : 0) + (/\d+[,.]\d{2}/.test(nearby) ? 2 : 0);
+    return { name, hit, brand, score };
+  }).filter((c): c is NonNullable<typeof c> => c !== null).sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  if (best && (!candidates[1] || candidates[1].score < best.score || fold(candidates[1].name) === fold(best.name))) {
+    out.name = best.name;
+    if (best.hit) out.category = best.hit[0];
+    if (best.brand) out.brand = best.brand;
   }
-
   return out;
 }
 
