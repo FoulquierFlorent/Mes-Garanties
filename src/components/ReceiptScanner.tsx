@@ -64,12 +64,13 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     const isPdf = isReceiptPdf(file);
     try {
       let text = "";
+      let partialPdf = false;
       if (isPdf) {
-        try { text = await readLocalReceiptPdf(file); } catch { /* retain original PDF */ }
+        try { const result = await readLocalReceiptPdf(file); text = result.text; partialPdf = result.incomplete; } catch { partialPdf = true; }
       }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = !scanPhotosLocally && (!isPdf || !localFields.name || !localFields.purchase_date);
+      const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category);
       const ai = needsAi ? await tryAi(file) : null;
       if (ai) {
         const combined = { ...localFields, ...ai };
@@ -87,7 +88,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       const parts = describe(fields);
       setDetected(parts.length ? parts : null);
       setFilled(parts.length
-        ? "Informations détectées — vérifiez-les avant l’enregistrement."
+        ? (partialPdf ? "Lecture partielle du PDF — vérifiez toutes les informations avant l’enregistrement." : "Informations détectées — vérifiez-les avant l’enregistrement.")
         : isPdf
           ? "PDF sélectionné : lecture automatique indisponible. Complétez la fiche ; le PDF sera joint lors de l’enregistrement."
           : "Photo sélectionnée : aucun texte reconnu. Complétez la fiche à la main.");
@@ -106,7 +107,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       <p className="text-sm font-medium">Scanner un justificatif</p>
       <p className="mt-0.5 text-xs text-muted-foreground">
         {scanPhotosLocally
-          ? "Les photos et les PDF texte compatibles sont lus sur votre appareil. Les autres PDF peuvent être joints sans lecture automatique."
+          ? "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."
           : "La lecture intelligente extrait les informations des photos et des factures PDF. Vérifiez-les avant l’enregistrement."}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
