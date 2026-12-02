@@ -31,6 +31,7 @@ import { useUserId } from "@/hooks/useUserId";
 import { memberBorderClass } from "@/lib/members";
 import { categoryImage } from "@/lib/category-images";
 import { ReceiptScanner } from "@/components/ReceiptScanner";
+import type { ScanFields } from "@/lib/scan";
 import { InsuranceExport } from "@/components/InsuranceExport";
 import { TitaneExports } from "@/components/TitaneExports";
 import { uploadReceipt } from "@/lib/receipt-upload";
@@ -71,6 +72,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
   const [scanFile, setScanFile] = useState<File | null>(null);
   const [scanText, setScanText] = useState("");
+  const [batch, setBatch] = useState<{ file: File; text: string; pending: ScanFields[]; total: number; index: number } | null>(null);
   const [review, setReview] = useState<string[] | null>(null);
   const [mode, setMode] = useState<"scan" | "manuel">("scan");
   const [legal, setLegal] = useState<LegalContext>(DEFAULT_LEGAL_CONTEXT);
@@ -87,6 +89,53 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     if (legal.seller === "particulier" && defectDiscovery) out["vices_caches"] = { discovery_date: defectDiscovery };
     return out;
   };
+  function applyScan(fields: ScanFields, file: File, text: string) {
+  setScanFile(file);
+  setScanText(text);
+  setF((prev) => ({
+    ...prev,
+    name: fields.name || "",
+    brand: fields.brand || "",
+    store: fields.store || "",
+    purchase_date: fields.purchase_date || "",
+    order_number: fields.order_number || "",
+    order_date: fields.order_date || "",
+    price: fields.price || "",
+    description: [fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
+    warranty_months: prev.warranty_months,
+  }));
+  // A new scan replaces old suggestions, but is still fully editable before saving.
+  const nextLegal = { ...DEFAULT_LEGAL_CONTEXT, condition: fields.condition ?? DEFAULT_LEGAL_CONTEXT.condition };
+  applyLegal(nextLegal);
+  setLegalStart("");
+  setDetails({});
+  setContracts({});
+  setStoreYears(fields.store_warranty_years ? Number(fields.store_warranty_years) : null);
+  setBrandYears(fields.brand_warranty_years ? Number(fields.brand_warranty_years) : null);
+  setConstructorYears(fields.constructor_warranty_years ? Number(fields.constructor_warranty_years) : null);
+  setExtensionYears(fields.extension_warranty_years ? Number(fields.extension_warranty_years) : null);
+  setRepairYears(null);
+  const detectedCategory = resolveReceiptCategory(fields);
+  setCategory(detectedCategory ?? "Autre");
+  setCategoryManual(false);
+  if (fields.brand || fields.store || fields.price || fields.order_number) setDetailsOpen(true);
+  const missing = [!fields.name && "nom de l’objet", !detectedCategory && "catégorie", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture", !fields.price && "prix"].filter(Boolean) as string[];
+  setReview(missing);
+  }
+  function advanceBatch() {
+    if (!batch?.pending.length) return false;
+    const [next, ...pending] = batch.pending;
+    setBatch({ ...batch, pending, index: batch.index + 1 });
+    // The same original is attached independently to each confirmed item.
+    applyScan({ ...next, purchase_date: next.purchase_date ?? (f.purchase_date || undefined) }, batch.file, batch.text);
+    setSavedItemId(null);
+    setPhotos([]);
+    setAlerts(ALERT_PRESETS.standard);
+    setAlertMode("standard");
+    setDefectDiscovery("");
+    setDefectFile(null);
+    return true;
+  }
   const m = useMutation({
     mutationFn: async () => {
       let itemId = savedItemId;
@@ -130,6 +179,10 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["items"] });
+      if (advanceBatch()) { toast.success("Objet ajouté. Vérifiez le suivant."); return; }
+      setBatch(null);
+      setAlerts(ALERT_PRESETS.standard);
+      setAlertMode("standard");
       setOpen(false);
       setDetailsOpen(false);
       setStoreYears(null);
@@ -158,7 +211,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
   });
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setCategory("Autre"); setCategoryManual(false); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
+    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setBatch(null); setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setCategory("Autre"); setCategoryManual(false); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
@@ -168,43 +221,20 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`h-10 rounded-md transition-colors ${mode === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>{k === "scan" ? "Ajout intelligent" : "Ajout manuel"}</button>
             ))}
           </div>
-          {mode === "scan" && <ReceiptScanner
-            disabled={m.isPending}
+          {mode === "scan" && !batch && <ReceiptScanner
+            disabled={m.isPending || savedItemId !== null}
             scanPhotosLocally={scanPhotosLocally}
-            onResult={(fields, file, text) => {
-              setScanFile(file);
-              setScanText(text);
-              setF((prev) => ({
-                ...prev,
-                name: fields.name || "",
-                brand: fields.brand || "",
-                store: fields.store || "",
-                purchase_date: fields.purchase_date || "",
-                order_number: fields.order_number || "",
-                order_date: fields.order_date || "",
-                price: fields.price || "",
-                description: [fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
-                warranty_months: prev.warranty_months,
-              }));
-              // A new scan replaces old suggestions, but is still fully editable before saving.
-              const nextLegal = { ...DEFAULT_LEGAL_CONTEXT, condition: fields.condition ?? DEFAULT_LEGAL_CONTEXT.condition };
-              applyLegal(nextLegal);
-              setLegalStart("");
-              setDetails({});
-              setContracts({});
-              setStoreYears(fields.store_warranty_years ? Number(fields.store_warranty_years) : null);
-              setBrandYears(fields.brand_warranty_years ? Number(fields.brand_warranty_years) : null);
-              setConstructorYears(fields.constructor_warranty_years ? Number(fields.constructor_warranty_years) : null);
-              setExtensionYears(fields.extension_warranty_years ? Number(fields.extension_warranty_years) : null);
-              setRepairYears(null);
-              const detectedCategory = resolveReceiptCategory(fields);
-              setCategory(detectedCategory ?? "Autre");
-              setCategoryManual(false);
-              if (fields.brand || fields.store || fields.price || fields.order_number) setDetailsOpen(true);
-              const missing = [!fields.name && "nom de l’objet", !detectedCategory && "catégorie", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture", !fields.price && "prix"].filter(Boolean) as string[];
-              setReview(missing);
+            onResult={(fields, file, text, remaining = []) => {
+              setBatch(remaining.length ? { file, text, pending: remaining, total: remaining.length + 1, index: 1 } : null);
+              applyScan(fields, file, text);
             }}
           />}
+          {batch && <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
+            <p className="font-medium">Facture multiarticles — objet {batch.index} sur {batch.total}</p>
+            <p className="text-muted-foreground">Le justificatif sera joint à chaque objet confirmé. Vérifiez le prix et les garanties de cet article.</p>
+            {batch.pending.length > 0 && <p className="text-xs">À suivre : {batch.pending.map((p) => p.name).join(", ")}</p>}
+            {batch.pending.length > 0 && !savedItemId && <Button type="button" variant="outline" size="sm" disabled={m.isPending} onClick={() => advanceBatch()}>Ignorer cet article</Button>}
+          </div>}
           {review && !savedItemId && (
             <div role="note" className="rounded-lg border border-accent/40 bg-accent/10 p-3 text-sm">
               <p className="font-medium">Vérifiez la fiche avant de l’enregistrer</p>
@@ -306,7 +336,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
           <div className="safe-area-dialog-actions sticky -bottom-6 -mx-6 border-t bg-background px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
-            <Button className="h-11 w-full" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des photos" : "Enregistrer l’objet"}</Button>
+            <Button className="h-11 w-full" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
           </div>
         </form>
       </DialogContent>
