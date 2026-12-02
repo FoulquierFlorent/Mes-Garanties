@@ -128,7 +128,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     if (!next) return false;
     setBatch({ ...batch, pending, index: batch.index + 1 });
     // The same original is attached independently to each confirmed item.
-    const nextPurchaseDate = next.purchase_date ?? (f.purchase_date || undefined);
+    const nextPurchaseDate = next.purchase_date;
     applyScan({ ...next, ...(nextPurchaseDate ? { purchase_date: nextPurchaseDate } : {}) }, batch.file, batch.text);
     setSavedItemId(null);
     setPhotos([]);
@@ -140,6 +140,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   }
   const m = useMutation({
     mutationFn: async () => {
+      let attachmentWarning = false;
       let itemId = savedItemId;
       if (!itemId) {
         if (!f.name.trim() || !f.purchase_date) throw new Error("receipt_fields_required");
@@ -155,12 +156,13 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             wd[k] = { ...(wd[k] ?? {}), contract_file: name };
             const { error: detailsError } = await supabase.from("items").update({ warranty_details: wd }).eq("id", itemId);
             if (detailsError) throw detailsError;
-          } catch { toast.error("Un contrat n’a pas pu être joint : ajoutez-le depuis la fiche."); }
+          } catch { attachmentWarning = true; toast.error("Un contrat n’a pas pu être joint : ajoutez-le depuis la fiche."); }
         }
         if (defectFile) {
           try {
             await uploadReceipt(itemId, defectFile);
           } catch {
+            attachmentWarning = true;
             toast.error("Le justificatif du vice n’a pas pu être joint : ajoutez-le depuis la fiche.");
           }
         }
@@ -178,11 +180,12 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       const failed = await uploadItemPhotos(itemId, photos);
       setPhotos(failed);
       if (failed.length) throw new Error("photos");
+      return { attachmentWarning };
     },
-    onSuccess: () => {
+    onSuccess: ({ attachmentWarning }) => {
       qc.invalidateQueries({ queryKey: ["items"] });
       qc.invalidateQueries({ queryKey: ["item-thumbnail"] });
-      if (advanceBatch()) { toast.success("Objet ajouté. Vérifiez le suivant."); return; }
+      if (advanceBatch()) { if (!attachmentWarning) toast.success("Objet ajouté. Vérifiez le suivant."); return; }
       setBatch(null);
       setAlerts(ALERT_PRESETS.standard);
       setAlertMode("standard");
@@ -206,7 +209,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       setLegal(DEFAULT_LEGAL_CONTEXT);
       setLegalStart(""); setDefectDiscovery(""); setDefectFile(null);
       setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" });
-      toast.success("Objet ajouté");
+      if (!attachmentWarning) toast.success("Objet ajouté");
     },
     onError: (error) => {
       qc.invalidateQueries({ queryKey: ["items"] });
