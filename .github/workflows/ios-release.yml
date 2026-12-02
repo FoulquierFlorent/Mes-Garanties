@@ -122,14 +122,31 @@ jobs:
         shell: bash
         env:
           UPLOAD_TF: ${{ inputs.upload_to_testflight }}
+          BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
+          NATIVE_TEST_ORIGIN: ${{ inputs.test_origin }}
+          RECIPIENT_CERTIFICATE: ${{ inputs.recipient_certificate }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] ||
-             [ "$GITHUB_REF" != "refs/heads/mes-garanties-play-billing" ] ||
-             [ "$UPLOAD_TF" != "false" ]; then
-            echo "::error::Ce workflow est réservé à la branche de test et interdit tout envoi."
+          if [[ "$GITHUB_REPOSITORY" != "FoulquierFlorent/Mes-Garanties" ||
+                "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$UPLOAD_TF" != "false" ]]; then
+            echo "::error::Seule une compilation manuelle sans upload est autorisée."
             exit 1
           fi
+          case "$GITHUB_REF" in
+            refs/heads/mes-garanties-play-billing) ;;
+            refs/heads/fix/ios-staging-auth-20261202)
+              if [[ "$BUILD_NUMBER_INPUT" != "6" ||
+                    "$NATIVE_TEST_ORIGIN" != "https://mes-garanties-staging.foulquier-f.workers.dev" ||
+                    -z "$RECIPIENT_CERTIFICATE" ]]; then
+                echo "::error::Le build 6 exige le Worker de test et une destination chiffrée."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Branche désactivée pour ce workflow."
+              exit 1
+              ;;
+          esac
 
       - name: Vérification de la présence des secrets requis
         shell: bash
