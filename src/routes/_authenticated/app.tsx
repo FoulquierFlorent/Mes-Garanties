@@ -19,7 +19,7 @@ import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { itemCoverage, StatusBadge } from "@/components/HouseholdUi";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { OfficialSources, WarrantyInfo } from "@/components/WarrantyInfo";
-import { PhotoPicker } from "@/components/ItemPhotos";
+import { PhotoPicker, ItemThumbnail } from "@/components/ItemPhotos";
 import { uploadItemPhotos } from "@/lib/item-photos";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -179,6 +179,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["items"] });
+      qc.invalidateQueries({ queryKey: ["item-thumbnail"] });
       if (advanceBatch()) { toast.success("Objet ajouté. Vérifiez le suivant."); return; }
       setBatch(null);
       setAlerts(ALERT_PRESETS.standard);
@@ -381,11 +382,10 @@ function AppPage() {
   const activeItems = items.filter((i) => !isArchived(i, today));
   const archivedItems = items.filter((i) => isArchived(i, today));
   const renderItem = (i: (typeof items)[number]) => {
-            const catImg = categoryImage(i.category);
             return (
               <li key={i.id} className={`rounded-xl border-2 bg-card p-3 ${memberBorderClass(i.user_id)}`}>
                 <div className="flex items-start gap-3">
-                  {catImg ? <img src={catImg} alt="" loading="lazy" width={40} height={40} className="h-10 w-10 shrink-0 rounded-lg object-cover" /> : <span aria-hidden className="h-10 w-10 shrink-0 rounded-lg bg-muted" />}
+                  <ItemThumbnail itemId={i.id} category={i.category} />
                   <div className="min-w-0 flex-1">
                     <Link to="/objet/$id" params={{ id: i.id }} className="font-medium hover:text-accent">{i.name} {i.brand && <span className="text-muted-foreground font-normal">· {i.brand}</span>}</Link>
                     {i.return_status !== "none" && <p className="text-xs text-warning">Retour : {RETURN_LABELS[i.return_status] ?? i.return_status}</p>}
