@@ -33,7 +33,7 @@ const STORES = [
 ];
 
 const BRANDS = [
-  "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
+  "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
   "Adidas", "Hoka", "Decathlon", "Rockrider", "Quechua", "Chicco", "Britax", "Lego", "HP", "Canon",
   "Nikon", "NordicTrack", "Garmin", "JBL", "Herman Miller", "Maisons du Monde", "Patagonia",
   "Herschel", "Fossil", "Ray-Ban", "De'Longhi", "Whirlpool", "Panasonic", "Toshiba", "Electrolux",
@@ -60,6 +60,13 @@ function findDate(text: string): string | undefined {
     if (/\b(?:expiration|echeance|fin de garantie|date de livraison|date de naissance|immatriculation|rcs|siret|conditions generales)\b/.test(normalized)) continue;
     const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 3 :
       /\b(?:facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
+    const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
+    for (const m of normalized.matchAll(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/g)) {
+      const year = Number(m[3]), month = months.indexOf(m[2]) + 1, day = Number(m[1]);
+      if (year < 1990 || year > 2100 || day < 1 || day > 31) continue;
+      const iso = [String(year), String(month).padStart(2, "0"), String(day).padStart(2, "0")].join("-");
+      if (new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10) === iso) candidates.push({ value: iso, score });
+    }
     const matches = line.matchAll(/(?<![\w/-])(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2}))(?![\w/-])/g);
     for (const m of matches) {
       let year = Number(m[1] ?? m[6]);
