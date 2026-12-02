@@ -36,3 +36,33 @@ export function readProductPhotoMatch(raw: unknown, barcode: string): ProductPho
     return {name, brand, imageUrl:url.href, sourceUrl:"https://world.openproductsfacts.org/product/" + barcode};
   } catch { return undefined; }
 }
+
+/** Search only a confirmed brand/model, not a document or an arbitrary description. */
+export function productModelQuery(brand: string, model: string): {brand:string;model:string;query:string} | undefined {
+  brand = brand.trim(); model = model.trim();
+  const valid = (s: string) => s.length <= 80 && /^[\p{L}\p{N} ._+/'’()\-]+$/u.test(s) && /\p{L}/u.test(s);
+  if (!valid(brand) || !valid(model) || brand.length < 2 || model.length < 2 || !/\d/.test(model)) return undefined;
+  return {brand,model,query:brand + " " + model};
+}
+const normalizePhotoTerm = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+/** A model search may return several variants. Never pick an approximate or ambiguous match. */
+export function readModelPhotoMatch(raw:unknown,brand:string,model:string): ProductPhotoMatch | undefined {
+  if (!productModelQuery(brand,model) || !raw || typeof raw !== "object") return undefined;
+  const rows = (raw as {products?:unknown}).products;
+  if (!Array.isArray(rows)) return undefined;
+  const matches = new Map<string,ProductPhotoMatch>();
+  for (const p of rows.slice(0,20)) {
+    if (!p || typeof p !== "object" || typeof p.code !== "string" || !validProductBarcode(p.code)) continue;
+    const candidate = readProductPhotoMatch({status:1,product:p},p.code);
+    if (!candidate) continue;
+    const brands = candidate.brand.split(",").map(normalizePhotoTerm);
+    if (!brands.includes(normalizePhotoTerm(brand))) continue;
+    const modelName = normalizePhotoTerm(model);
+    const name = normalizePhotoTerm(candidate.name);
+    const brandName = normalizePhotoTerm(brand);
+    // Exact catalog title (with or without brand), not a substring of a different version.
+    if (name !== modelName && name !== brandName + " " + modelName && name !== modelName + " " + brandName) continue;
+    matches.set(p.code,candidate);
+  }
+  return matches.size === 1 ? [...matches.values()][0] : undefined;
+}
