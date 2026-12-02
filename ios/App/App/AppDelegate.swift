@@ -3,6 +3,7 @@ import Capacitor
 import AuthenticationServices
 import StoreKit
 import PDFKit
+import Vision
 
 // Registered in the app's existing source file so no signing/project settings change.
 @objc(MesGarantiesViewController)
@@ -14,7 +15,7 @@ class MesGarantiesViewController: CAPBridgeViewController {
     }
 }
 
-// Read embedded PDF text locally; never send document contents to an external AI service.
+// Read embedded PDF text or recognize scanned pages locally.
 @objc(MesGarantiesReceiptPDFPlugin)
 class MesGarantiesReceiptPDFPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "MesGarantiesReceiptPDFPlugin"
@@ -34,14 +35,47 @@ class MesGarantiesReceiptPDFPlugin: CAPPlugin, CAPBridgedPlugin {
                 DispatchQueue.main.async { call.reject("pdf_too_many_pages") }; return
             }
             var pages: [String] = []
+            var scannedPages = 0
+            var incomplete = false
             for index in 0..<pdf.pageCount {
-                if let text = pdf.page(at: index)?.string {
-                    pages.append(String(text.prefix(50_000)))
+                autoreleasepool {
+                    guard let page = pdf.page(at: index) else { incomplete = true; return }
+                    let embedded = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if embedded.count >= 40 {
+                        pages.append(String(embedded.prefix(50_000)))
+                    } else if scannedPages < 5 {
+                        scannedPages += 1
+                        if let recognized = Self.recognizePage(page), !recognized.isEmpty {
+                            pages.append(recognized)
+                        } else {
+                            pages.append(embedded)
+                            incomplete = true
+                        }
+                    } else {
+                        pages.append(embedded)
+                        incomplete = true
+                    }
                 }
             }
             let result = String(pages.joined(separator: "\n").prefix(150_000))
-            DispatchQueue.main.async { call.resolve(["text": result]) }
+            DispatchQueue.main.async { call.resolve(["text": result, "incomplete": incomplete]) }
         }
+    }
+    private static func recognizePage(_ page: PDFPage) -> String? {
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
+        let ratio = min(3.0, 2200.0 / max(bounds.width, bounds.height))
+        let size = CGSize(width: max(1, bounds.width * ratio), height: max(1, bounds.height * ratio))
+        let image = page.thumbnail(of: size, for: .mediaBox)
+        guard let cgImage = image.cgImage else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["fr-FR", "en-US"]
+        request.usesLanguageCorrection = true
+        do {
+            try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+            return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        } catch { return nil }
     }
 }
 
