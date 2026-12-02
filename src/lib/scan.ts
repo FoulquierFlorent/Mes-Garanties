@@ -302,6 +302,31 @@ export function parseReceipt(text: string): ScanFields {
  */
 export function parseReceiptItems(text: string): ScanFields[] {
   const shared = parseReceipt(text);
+  // Structured HT tables: only use a single explicit VAT rate and reconciled row amounts.
+  const tableLines = text.split(/\r?\n/);
+  const header = tableLines.findIndex(line => /quantit[eé]/i.test(line) && /montant\s+HT/i.test(line) && /PU\s+HT/i.test(line));
+  const rates = [...new Set([...text.matchAll(/\b(?:TVA|taux(?: de)? TVA)\s*[: ]\s*(\d{1,2}(?:[,.]\d+)?)\s*%/gi)].map(m => Number(m[1].replace(",", "."))))];
+  if (header >= 0 && rates.length === 1 && rates[0] >= 0 && rates[0] <= 30) {
+    const structured: ScanFields[] = [];
+    for (const raw of tableLines.slice(header + 1)) {
+      const match = raw.trim().match(/^([A-Z0-9][A-Z0-9-]{4,30})\s+(.+?)\s+(\d+(?:[,.]00)?)\s+(?:pc\.?|pcs|unit[eé]s?)\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})$/i);
+      if (!match) continue;
+      const [, reference, name, qty, , net, total] = match;
+      const number = (v: string) => Number(v.replace(",", "."));
+      if (!isReference(reference) || !isReceiptProductName(name) || number(qty) !== 1 || Math.abs(number(net) - number(total)) > 0.011) continue;
+      const category = inferProductCategory(name);
+      if (!category) continue;
+      const row = parseReceipt(name);
+      structured.push({ name: shortenProductTitle(name), category, product_reference: reference,
+        price: (number(total) * (1 + rates[0] / 100)).toFixed(2),
+        brand: row.brand, store: shared.store, purchase_date: shared.purchase_date,
+        order_number: shared.order_number, invoice_number: shared.invoice_number,
+        purchase_order_number: shared.purchase_order_number, order_date: shared.order_date });
+    }
+    // Never return a partial invoice as a complete list.
+    const expected = tableLines.slice(header + 1).filter(line => /^[A-Z0-9][A-Z0-9-]{4,30}\s+.+\s+\d+(?:[,.]00)?\s+(?:pc\.?|pcs|unit[eé]s?)\s+/i.test(line.trim())).length;
+    if (structured.length === expected && expected >= 2 && expected <= 20) return structured;
+  }
   const items = new Map<string, ScanFields>();
   const ambiguous = new Set<string>();
   for (const raw of text.split(/\r?\n/).map(line => line.trim())) {
