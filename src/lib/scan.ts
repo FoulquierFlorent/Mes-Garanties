@@ -283,6 +283,27 @@ export function parseReceipt(text: string): ScanFields {
   const store = STORES.find(s => folded.includes(fold(s)));
   if (store) out.store = store;
 
+  // A printed EAN/ISBN table with an explicit unit TTC column is more reliable
+  // than the invoice total (which may include shipping).
+  if (/\bean\b/i.test(text) && /prix\s+unitaire\s+net\s+ttc/i.test(text) && /montant\s+net\s+ht/i.test(text)) {
+    const bookRows = lines.map(line => line.match(/^\d+\s+(97[89]\d{10})\s+([A-Z0-9-]+)\s+1\s+(.+?)\s+(\d+[,.]\d{2})\s*(?:€|EUR)?\s+(\d+[,.]\d{2})\s*(?:€|EUR)?\s+(\d+[,.]\d{2})\s*(?:€|EUR)?$/i)).filter(row => row && row[1] && isbnCoverUrl(row[1]));
+    if (bookRows.length === 1) {
+      const row = bookRows[0];
+      if (row && row[1] && row[3] && row[4] && row[5] && row[6] && isReceiptProductName(row[3])) {
+        const ht = Number(row[4].replace(",", ".")), ttc = Number(row[5].replace(",", ".")), totalHt = Number(row[6].replace(",", "."));
+        if (ht > 0 && ttc >= ht && ttc <= ht * 1.31 && Math.abs(ht - totalHt) < 0.011) {
+          const title = row[3].split(/\s+\/\s+/)[0] ?? row[3];
+          const brand = BRANDS.find(b => fold(row[3] ?? "").includes(fold(b)));
+          out.name = shortenProductTitle(title);
+          out.product_reference = row[1];
+          out.price = ttc.toFixed(2);
+          if (brand) out.brand = brand;
+          return out;
+        }
+      }
+    }
+  }
+
   const candidates = lines.map((line, index) => {
     const name = cleanLine(line);
     const n = fold(name);
