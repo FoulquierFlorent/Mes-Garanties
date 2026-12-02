@@ -77,10 +77,10 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
         try { text = await readReceiptText(file, setProgress); } catch { /* paid AI may still be available */ }
       }
       const multiple = text ? parseReceiptItems(text) : [];
-      if (multiple.length > 1) {
+      if (multiple.length > 1 && multiple[0]) {
         const [first, ...remaining] = multiple;
-        onResult(first, file, text, remaining);
-        setDetected(describe(first));
+        onResult(first!, file, text, remaining);
+        setDetected(describe(first!));
         setFilled(multiple.length + " articles reconnus. Vérifiez et enregistrez chaque fiche à tour de rôle.");
         setExtracted(text.slice(0, 1500));
         return;
@@ -96,14 +96,16 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
         const sameProduct = localName && aiName && (localName === aiName || (Math.min(localName.length, aiName.length) >= 8 && (localName.includes(aiName) || aiName.includes(localName))));
         const shared = { store: localFields.store, purchase_date: localFields.purchase_date, order_number: localFields.order_number, order_date: localFields.order_date };
         const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields };
-        const fields = { ...combined, category: resolveReceiptCategory(combined) };
+        const aiCategory = resolveReceiptCategory(combined);
+        const fields: ScanFields = aiCategory ? { ...combined, category: aiCategory } : { ...combined };
         onResult(fields, file, text);
         setDetected(describe(fields));
         setFilled("Informations détectées — vérifiez-les avant l’enregistrement.");
         return;
       }
       const raw = localFields;
-      const fields = { ...raw, category: resolveReceiptCategory(raw) };
+      const localCategory = resolveReceiptCategory(raw);
+      const fields: ScanFields = localCategory ? { ...raw, category: localCategory } : { ...raw };
       onResult(fields, file, text);
       if (text.trim()) setExtracted(text.slice(0, 1500));
       const parts = describe(fields);
