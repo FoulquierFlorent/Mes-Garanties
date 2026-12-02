@@ -31,7 +31,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("@/hooks/useUserId", () => ({ useUserId: () => "u1" }));
 vi.mock("@/components/TestEmailButton", () => ({ TestEmailButton: () => null }));
-vi.mock("@/components/ItemPhotos", () => ({ PhotoPicker: () => null, ItemPhotos: () => null }));
+vi.mock("@/components/ItemPhotos", () => ({ PhotoPicker: () => null, ItemPhotos: () => null, ItemThumbnail: () => null }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     from: () => ({
