@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { receiptPageLines } from "./receipt-pdf-layout";
 
 interface ReceiptPDFPlugin {
   readText(options: { base64: string }): Promise<{ text: string; incomplete?: boolean }>;
@@ -152,10 +153,40 @@ function readFileBytes(file: Blob): Promise<Uint8Array> {
   });
 }
 
+/** Decode fonts and coordinates using the bundled PDF.js worker, without uploading the file. */
+async function readPdfJs(bytes: Uint8Array): Promise<{text:string;incomplete:boolean}> {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const { default: workerUrl } = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const task = pdfjs.getDocument({data:bytes.slice(),isEvalSupported:false,useSystemFonts:true,enableXfa:false});
+  try {
+    const doc = await task.promise;
+    const pages:string[] = [];
+    let incomplete = doc.numPages > 30;
+    for (let n=1;n<=Math.min(doc.numPages,30);n++) {
+      const page=await doc.getPage(n);
+      try {
+        const content=await page.getTextContent();
+        const text=receiptPageLines(content.items.filter(item=>"str" in item));
+        if (text.trim()) pages.push(text);
+        else incomplete=true;
+      } catch {incomplete=true;}
+      finally {page.cleanup();}
+    }
+    return {text:pages.join("\n"),incomplete};
+  } finally {await task.destroy();}
+}
+
 /** Native PDF text and limited scanned-page OCR. Older builds retain the original attachment. */
 export async function readLocalReceiptPdf(file: File): Promise<{ text: string; incomplete: boolean }> {
   if (file.size > 10_000_000) return { text: "", incomplete: true };
   const bytes = await readFileBytes(file);
+  // Prefer decoded text with reconstructed rows. Native OCR remains available for scanned pages.
+  let decoded: {text:string;incomplete:boolean} | undefined;
+  try {
+    decoded = await readPdfJs(bytes);
+    if (decoded.text && !decoded.incomplete) return decoded;
+  } catch { /* Native reader and legacy text remain fallback options. */ }
   if (Capacitor.getPlatform() === "ios" && Capacitor.isPluginAvailable("MesGarantiesReceiptPDF")) {
     // Avoid spreading a large array onto the call stack.
     let binary = "";
@@ -165,11 +196,12 @@ export async function readLocalReceiptPdf(file: File): Promise<{ text: string; i
     try {
       const result = await NativePDF.readText({ base64: btoa(binary) });
       const nativeText = typeof result.text === "string" ? result.text.trim() : "";
-      if (nativeText) return { text: nativeText, incomplete: result.incomplete === true };
+      if (nativeText && (!decoded?.text || result.incomplete !== true)) return { text: nativeText, incomplete: result.incomplete === true };
     } catch {
       // A native reader failure must not discard the selectable text fallback.
     }
   }
+  if (decoded?.text) return decoded;
   const text = await extractPdfTextFromBytes(bytes);
-  return { text, incomplete: text.length === 0 };
+  return { text, incomplete: true };
 }
