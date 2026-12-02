@@ -8,6 +8,8 @@ export type ScanFields = {
   store?: string;
   purchase_date?: string;
   order_number?: string;
+  invoice_number?: string;
+  purchase_order_number?: string;
   order_date?: string;
   category?: string;
   price?: string;
@@ -253,6 +255,9 @@ export function parseReceipt(text: string): ScanFields {
   const folded = fold(text);
   const date = findDate(text);
   if (date) { out.purchase_date = date; out.order_date = date; }
+  const identifiers = findDocumentIdentifiers(text);
+  if (identifiers.invoice) out.invoice_number = identifiers.invoice;
+  if (identifiers.order) out.purchase_order_number = identifiers.order;
   const order = findOrderNumber(text);
   if (order) out.order_number = order;
   const total = findTotal(text);
@@ -320,6 +325,8 @@ export function parseReceiptItems(text: string): ScanFields[] {
       ...(shared.store ? { store: shared.store } : {}),
       ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
       ...(shared.order_number ? { order_number: shared.order_number } : {}),
+      ...(shared.invoice_number ? { invoice_number: shared.invoice_number } : {}),
+      ...(shared.purchase_order_number ? { purchase_order_number: shared.purchase_order_number } : {}),
       ...(shared.order_date ? { order_date: shared.order_date } : {}),
     });
   }
