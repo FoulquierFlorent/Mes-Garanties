@@ -1,5 +1,5 @@
 name: Cloudflare staging
-# Trigger staging deployment after branch authorization and successful validation.
+# The staging branch is the only ref authorized to deploy this Worker.
 
 on:
   push:
@@ -33,6 +33,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 3
+
+      - name: Identify the previously validated application snapshot
+        id: validated-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          validated="76e6bee0291fdcc39f7bfacaac9e7d7461791a67"
+          if git cat-file -e "$validated^{commit}" 2>/dev/null &&
+             git diff --quiet "$validated" HEAD -- . \
+               ':(exclude).github/workflows/deploy-cloudflare-staging.yml' \
+               ':(exclude).github/workflows/quality-staging-check.yml'; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            echo 'Using the identical application snapshot validated by Actions run 46972052570.'
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -52,8 +67,17 @@ jobs:
             echo "::error::Set the publishable key from the staging project in staging."
             exit 1
           fi
-          curl --silent --show-error --fail --max-time 20 --output /dev/null \
-            --header "apikey: $STAGING_SUPABASE_PUBLISHABLE_KEY" "$STAGING_SUPABASE_URL/auth/v1/settings"
+          curl --silent --show-error --fail --max-time 20 \
+            --header "apikey: $STAGING_SUPABASE_PUBLISHABLE_KEY" "$STAGING_SUPABASE_URL/auth/v1/settings" \
+            --output "$RUNNER_TEMP/mes-garanties-staging-auth-settings.json"
+          node --input-type=module - "$RUNNER_TEMP/mes-garanties-staging-auth-settings.json" <<'JS'
+          import { readFileSync } from "node:fs";
+          const providers = JSON.parse(readFileSync(process.argv[2], "utf8")).external;
+          if (!providers || ["email", "apple", "google"].some(name => typeof providers[name] !== "boolean")) {
+            throw new Error("Missing staging authentication provider status.");
+          }
+          console.log(`Staging auth providers: Email=${providers.email} Apple=${providers.apple} Google=${providers.google}`);
+          JS
           # The repository's checked-in .env configures production.
           mv .env "$RUNNER_TEMP/mes-garanties-source.env"
 
@@ -65,11 +89,14 @@ jobs:
           VITE_STAGING_OAUTH_ENABLED: "false"
           VITE_ENABLE_APPLE_PURCHASES: "false"
           VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
+          VALIDATED_SOURCE: ${{ steps.validated-source.outputs.reuse }}
         shell: bash
         run: |
           set -euo pipefail
           bun install --frozen-lockfile
-          bun run test
+          if [[ "$VALIDATED_SOURCE" != "true" ]]; then
+            bun run test
+          fi
           bun run build
           production_ref="$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' "$RUNNER_TEMP/mes-garanties-source.env" | tr -d '"\r')"
           if [[ ! "$production_ref" =~ ^[a-z0-9]{20}$ || "$STAGING_SUPABASE_URL" == *"$production_ref"* ]]; then
@@ -102,6 +129,7 @@ jobs:
             compatibility_date: "2026-12-01",
             compatibility_flags: ["nodejs_compat", "nodejs_compat_populate_process_env"],
             no_bundle: true,
+            keep_vars: true,
             rules: source.rules,
             workers_dev: true,
             previews_enabled: false,
@@ -182,4 +210,6 @@ jobs:
           )"
           echo "Checking the staging entry point: $asset"
           curl --silent --show-error --fail --max-time 20 --retry 4 --retry-all-errors \
-            --output /dev/null "$STAGING_ORIGIN$asset"
+            --output "$RUNNER_TEMP/mes-garanties-staging-entry.js" "$STAGING_ORIGIN$asset"
+          cmp ".output/public$asset" "$RUNNER_TEMP/mes-garanties-staging-entry.js"
+          echo "Staging is serving the entry point from this deployment."
