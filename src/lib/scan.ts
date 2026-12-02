@@ -121,6 +121,16 @@ function referenceCandidates(line: string): string[] {
 }
 
 /** Numéro de facture, de commande ou de ticket repéré sur son libellé, ou juste en dessous. */
+/** Extract separately labelled identifiers without confusing customer or delivery numbers. */
+export function findDocumentIdentifiers(text: string): { invoice?: string; order?: string } {
+  const result: { invoice?: string; order?: string } = {};
+  const invoice = text.match(/^\s*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
+  const order = text.match(/^\s*(?:(?:notre|votre)\s+)?(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+)?commande|commande\s*(?:n[°ºo.]|#)?)[ \t]*[:#]?[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
+  if (invoice?.[1] && isReference(invoice[1])) result.invoice = invoice[1];
+  if (order?.[1] && isReference(order[1])) result.order = order[1];
+  return result;
+}
+
 export function findOrderNumber(text: string): string | undefined {
   // Prefer a clearly labelled invoice identifier over a different order identifier.
   const invoice = text.match(/^\s*(?:(?:n[°ºo.]|num[ée]ro)\s*(?:de\s+(?:la\s+)?)?facture|facture(?:\/invoice)?\s*(?:n[°ºo.]|num[ée]ro)?)[ \t]*:[ \t]*([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/im);
