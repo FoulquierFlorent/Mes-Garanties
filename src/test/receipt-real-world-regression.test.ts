@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseReceipt } from "@/lib/scan";
+import { parseReceipt, shortenProductTitle } from "@/lib/scan";
 
 describe("receipt regression from staging feedback", () => {
   it("recognizes Tineco and a written French purchase date", () => {
@@ -10,5 +10,43 @@ describe("receipt regression from staging feedback", () => {
   });
   it("rejects impossible written calendar dates", () => {
     expect(parseReceipt("Date d'achat : 31 février 2026").purchase_date).toBeUndefined();
+  });
+
+  it("préfère le numéro et la date de facture à ceux de la commande", () => {
+    const text = [
+      "Boulanger",
+      "N° de commande : CMD-2026-111",
+      "Date de commande : 10/11/2026",
+      "Facture n° FA-2026-888",
+      "Date de facture : 14/11/2026",
+      "Shark Detect Pro Aspirateur",
+      "Sous-total HT : 249,17 €",
+      "TVA : 49,83 €",
+      "Total TTC : 299,00 €",
+    ].join("\n");
+    const result = parseReceipt(text);
+    expect(result.order_number).toBe("FA-2026-888");
+    expect(result.purchase_date).toBe("2026-11-14");
+    expect(result.brand).toBe("Shark");
+    expect(result.price).toBe("299.00");
+  });
+
+  it("extrait code article et numéro de série et raccourcit les titres trop longs", () => {
+    const longTitle = "Tineco FLOOR ONE i7 HotWash Aspirateur Laveur Sans Fil Eau Chaude 85°C Auto-Nettoyage Intelligent Batterie Longue Durée";
+    const text = [
+      "Amazon",
+      "Date d'achat : 2 décembre 2026",
+      longTitle,
+      "Code article : TIN-I7-HW",
+      "S/N : SN99887766",
+      "TOTAL 229,99 €",
+    ].join("\n");
+    const result = parseReceipt(text);
+    expect(result.product_reference).toBe("TIN-I7-HW");
+    expect(result.serial_number).toBe("SN99887766");
+    expect(result.name).toBeDefined();
+    expect(result.name!.length).toBeLessThanOrEqual(65);
+    expect(result.name).toContain("Tineco FLOOR ONE i7");
+    expect(shortenProductTitle("Dyson V15 Detect")).toBe("Dyson V15 Detect");
   });
 });

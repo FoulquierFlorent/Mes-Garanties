@@ -10,6 +10,7 @@ export function Receipts({ itemId }: { itemId: string }) {
   const qc = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const galleryInput = useRef<HTMLInputElement>(null);
+  const pdfInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -38,6 +39,7 @@ export function Receipts({ itemId }: { itemId: string }) {
     qc.invalidateQueries({ queryKey: key });
     if (input.current) input.current.value = "";
     if (galleryInput.current) galleryInput.current.value = "";
+    if (pdfInput.current) pdfInput.current.value = "";
   }
   async function readPhoto(name: string, photo?: Blob) {
     setReading(name);
@@ -77,14 +79,16 @@ export function Receipts({ itemId }: { itemId: string }) {
 
   return (
     <section className="mt-8 border-t py-6">
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="text-2xl">Factures et tickets</h2>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-2xl">Mes justificatifs</h2>
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={busy || reading !== null} onClick={() => input.current?.click()}><Camera className="h-4 w-4" />{busy ? "Envoi…" : "Photo"}</Button>
           <Button size="sm" variant="outline" disabled={busy || reading !== null} onClick={() => galleryInput.current?.click()}><ImageIcon className="h-4 w-4" />Galerie</Button>
+          <Button size="sm" variant="outline" disabled={busy || reading !== null} onClick={() => pdfInput.current?.click()}><FileText className="h-4 w-4" />PDF</Button>
         </div>
-        <input ref={input} type="file" accept="image/*,application/pdf" capture="environment" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Prendre une photo du ticket" />
-        <input ref={galleryInput} type="file" accept="image/*,application/pdf" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Choisir dans la galerie" />
+        <input ref={input} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Prendre une photo du ticket" />
+        <input ref={galleryInput} type="file" accept="image/*" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Choisir dans la galerie" />
+        <input ref={pdfInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Ajouter une facture PDF" />
       </div>
       {files.length === 0 ? (
         <p className="mt-4 text-sm text-muted-foreground">Prenez en photo votre ticket, ajoutez une facture PDF ou choisissez une capture d'écran dans votre galerie.</p>

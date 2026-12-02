@@ -5,7 +5,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
 import { isStagingOrigin } from "@/lib/staging-oauth-policy";
 import { isIosNative } from "@/lib/platform";
-import "@lovable.dev/cloud-auth-js/styles.css";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,8 +32,6 @@ function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [environment, setEnvironment] = useState<"unknown" | "production" | "staging">("unknown");
   const [nativeIos, setNativeIos] = useState(false);
-  const [appleImageFailed, setAppleImageFailed] = useState(false);
-  const [googleImageFailed, setGoogleImageFailed] = useState(false);
   const showSocial = environment === "production" ||
     (environment === "staging" && nativeIos && import.meta.env.VITE_STAGING_OAUTH_ENABLED === "true");
   const navigate = useNavigate();
@@ -162,17 +159,22 @@ function AuthPage() {
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
         <button type="button" aria-label="Continuer avec Apple" disabled={loading}
-          className="flex h-11 w-full items-center justify-center overflow-hidden rounded-md bg-black text-white disabled:opacity-50"
+          className="flex h-11 w-full items-center justify-center gap-3 rounded-md bg-black px-4 text-sm font-medium text-white disabled:opacity-50"
           onClick={() => oauth("apple")}>
-          {appleImageFailed ? <span>Continuer avec Apple</span> : <img
-            src="https://appleid.cdn-apple.com/appleid/button?height=44&width=300&color=black&border=false&type=continue&border_radius=6&scale=2&locale=fr_FR"
-            referrerPolicy="no-referrer" alt="" aria-hidden="true" className="h-full max-w-full object-contain"
-            onError={() => setAppleImageFailed(true)} />}
+          <svg aria-hidden="true" viewBox="0 0 170 170" className="h-[18px] w-[18px] fill-current">
+            <path d="M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.35.13-9.13-1.9-14.34-6.08-3.69-3.03-7.61-7.82-11.77-14.37-5.93-9.22-10.72-19.93-14.38-32.14-3.66-12.22-5.49-23.86-5.49-34.93 0-12.88 3.24-23.51 9.71-31.88 6.48-8.37 14.53-12.69 24.16-12.95 4.7 0 10.17 1.46 16.43 4.35 6.26 2.9 10.29 4.38 12.08 4.44 1.34 0 5.83-1.72 13.47-5.15 7.64-3.43 14.08-4.86 19.33-4.3 14.28 1.15 25.02 6.79 32.22 16.92-12.78 7.75-19.06 18.61-18.84 32.58.22 10.88 4.08 19.94 11.58 27.18 5.26 5.02 11.4 8.33 18.42 9.93-1.48 4.53-3.1 8.85-4.88 12.97zM119.22 31.01c0 8.49-3.1 16.42-9.28 23.76-7.47 8.71-16.5 13.73-26.29 12.94-.13-1.01-.2-2.08-.2-3.22 0-8.15 3.55-16.87 10.65-24.91 3.39-3.88 7.7-7.11 12.94-9.69 5.24-2.58 10.19-4.01 14.84-4.29.23 1.85.34 3.65.34 5.41z" />
+          </svg>
+          <span>Continuer avec Apple</span>
         </button>
         <button type="button" disabled={loading} onClick={() => oauth("google")}
           className="flex h-11 w-full items-center justify-center gap-3 rounded-md border border-[#747775] bg-white px-4 text-sm font-medium text-[#1f1f1f] disabled:opacity-50"
           style={{ fontFamily: "Roboto, Arial, sans-serif" }}>
-          {!googleImageFailed && <img src="https://developers.google.com/static/identity/images/g-logo.png?hl=fr" referrerPolicy="no-referrer" alt="" aria-hidden="true" className="h-[18px] w-[18px] object-contain" onError={() => setGoogleImageFailed(true)} />}
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[18px] w-[18px]">
+            <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+            <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z" />
+            <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z" />
+            <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+          </svg>
           Continuer avec Google
         </button>
       </div>

@@ -38,6 +38,10 @@ const BRANDS = [
   "Nikon", "NordicTrack", "Garmin", "JBL", "Herman Miller", "Maisons du Monde", "Patagonia",
   "Herschel", "Fossil", "Ray-Ban", "De'Longhi", "Whirlpool", "Panasonic", "Toshiba", "Electrolux",
   "Braun", "Rowenta", "Senya", "Severin", "Sauter", "Cristal", "Columbia", "Eric Bompard", "Sandro",
+  "Moulinex", "Tefal", "Seb", "Krups", "KitchenAid", "Vorwerk", "Shark", "Bissell", "Ninja", "Smeg",
+  "Liebherr", "Beko", "Brandt", "Candy", "Haier", "Hisense", "Xiaomi", "Lenovo", "Asus", "Acer",
+  "Dell", "Microsoft", "Nintendo", "Bose", "Sonos", "Marshall", "Sennheiser", "Logitech", "GoPro",
+  "DJI", "Makita", "DeWalt", "Ryobi", "Einhell", "Kärcher", "Stihl", "Weber", "Stokke", "Cybex", "Bugaboo",
 ];
 
 const CATEGORY_HINTS: Array<[string, string[]]> = [
@@ -58,8 +62,9 @@ function findDate(text: string): string | undefined {
   for (const line of text.split(/\r?\n/)) {
     const normalized = fold(line);
     if (/\b(?:expiration|echeance|fin de garantie|date de livraison|date de naissance|immatriculation|rcs|siret|conditions generales)\b/.test(normalized)) continue;
-    const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 3 :
-      /\b(?:facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
+    const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 4 :
+      /\b(?:date de facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
+      /\b(?:date de commande|commande du|commande le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
     const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
     for (const m of normalized.matchAll(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/g)) {
       const year = Number(m[3]), month = months.indexOf(m[2]) + 1, day = Number(m[1]);
@@ -113,25 +118,47 @@ function referenceCandidates(line: string): string[] {
 /** Numéro de facture, de commande ou de ticket repéré sur son libellé, ou juste en dessous. */
 export function findOrderNumber(text: string): string | undefined {
   const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    if (!ORDER_KEYWORD.test(line)) continue;
-    const found =
-      referenceCandidates(line)[0] ??
-      (i + 1 < lines.length ? referenceCandidates(lines[i + 1] ?? "")[0] : undefined);
-    if (found) return found;
+  const passes = [/facture|invoice/i, ORDER_KEYWORD];
+  for (const pattern of passes) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? "";
+      if (!pattern.test(line)) continue;
+      const found =
+        referenceCandidates(line)[0] ??
+        (i + 1 < lines.length ? referenceCandidates(lines[i + 1] ?? "")[0] : undefined);
+      if (found) return found;
+    }
   }
   return undefined;
 }
 
 /** Montant total du ticket ("TOTAL 349,99 €", "Net à payer : 1 299,00"). */
 export function findTotal(text: string): string | undefined {
+  let best: { value: string; score: number } | undefined;
   for (const line of text.split(/\r?\n/)) {
-    if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(fold(line)) || /sous[- ]?total|tva|ht\b/i.test(fold(line))) continue;
+    const n = fold(line);
+    if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|tva|ht\b|ecopart|eco-participation|frais de port|livraison/i.test(n)) continue;
     const m = line.match(/(\d{1,3}(?:[ \u00a0.]\d{3})*|\d+)[,.](\d{2})(?!\d)/);
-    if (m) return `${m[1]!.replace(/[ \u00a0.]/g, "")}.${m[2]}`;
+    if (!m) continue;
+    const value = `${m[1]!.replace(/[ \u00a0.]/g, "")}.${m[2]}`;
+    const score = /total\s*ttc|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n) ? 3 : /total/i.test(n) ? 2 : 1;
+    if (!best || score > best.score) best = { value, score };
   }
-  return undefined;
+  return best?.value;
+}
+
+/** Keeps detected product titles concise without losing brand or model. */
+export function shortenProductTitle(name: string, maxLength = 65): string {
+  const clean = name.replace(/\s{2,}/g, " ").trim();
+  if (clean.length <= maxLength) return clean;
+  const withoutParens = clean.replace(/\s*\([^)]{4,}\)/g, "").replace(/\s{2,}/g, " ").trim();
+  const base = withoutParens.length >= 12 ? withoutParens : clean;
+  if (base.length <= maxLength) return base;
+  const sep = base.search(/\s[-–—|,]\s|,\s/);
+  if (sep >= 18 && sep <= maxLength) return base.slice(0, sep).trim();
+  const cut = base.slice(0, maxLength);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace >= 18 ? cut.slice(0, lastSpace) : cut).trim();
 }
 
 /** Reject headings, payment lines and contact/marketing copy, not product words alone. */
@@ -154,8 +181,8 @@ function explicitReceiptDetails(lines: string[]): ScanFields {
   const out: ScanFields = {};
   const labels = [
     ["model", /^(?:modele|model)\s*[:=]\s*/],
-    ["product_reference", /^(?:reference (?:produit|article)|ref\.? (?:produit|article)|ean|gtin)\s*[:=]\s*/],
-    ["serial_number", /^(?:numero de serie|n[°o] de serie|n[°o] serie|serial number)\s*[:=]\s*/],
+    ["product_reference", /^(?:reference (?:produit|article)|ref\.? (?:produit|article)|code article|sku|asin|ean|gtin)\s*[:=]\s*/],
+    ["serial_number", /^(?:numero de serie|n[°o] de serie|n[°o] serie|serial number|s\/n|sn)\s*[:=]\s*/],
   ] as const;
   const warrantyLabels = [
     ["store_warranty_years", /^(?:garantie magasin|garantie vendeur)\s*[: ]/],
@@ -212,7 +239,7 @@ export function parseReceipt(text: string): ScanFields {
   }).filter((c): c is NonNullable<typeof c> => c !== null).sort((a, b) => b.score - a.score);
   const best = candidates[0];
   if (best && (!candidates[1] || candidates[1].score < best.score || fold(candidates[1].name) === fold(best.name))) {
-    out.name = best.name;
+    out.name = shortenProductTitle(best.name);
     if (best.hit) out.category = best.hit;
     if (best.brand) out.brand = best.brand;
   }
@@ -252,7 +279,7 @@ export function parseReceiptItems(text: string): ScanFields[] {
     const key = fold(name).replace(/\s+/g, " ");
     if (items.has(key)) { ambiguous.add(key); continue; }
     items.set(key, {
-      name, category, brand: row.brand, price: price.toFixed(2),
+      name: shortenProductTitle(name), category, brand: row.brand, price: price.toFixed(2),
       store: shared.store, purchase_date: shared.purchase_date, order_number: shared.order_number, order_date: shared.order_date,
     });
   }

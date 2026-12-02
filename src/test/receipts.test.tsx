@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -27,5 +27,20 @@ describe("lecture et classement du ticket", () => {
     expect(textPath).toBe(`${photoPath}.ocr.txt`);
     expect(mocks.recognize).toHaveBeenCalledWith(photo);
     await waitFor(() => expect(mocks.terminate).toHaveBeenCalled());
+  });
+
+  it("affiche la rubrique Mes justificatifs avec Photo, Galerie et PDF", async () => {
+    mocks.upload.mockClear();
+    mocks.recognize.mockClear();
+    render(<Receipts itemId="objet-partage" />);
+    expect(screen.getByRole("heading", { name: "Mes justificatifs" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Photo" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Galerie" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "PDF" })).toBeTruthy();
+    const pdf = new File(["%PDF-1.4"], "facture.pdf", { type: "application/pdf" });
+    fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"), { target: { files: [pdf] } });
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
+    expect(mocks.upload.mock.calls[0]?.[0]).toMatch(/^objet-partage\/\d+-facture\.pdf$/);
+    expect(mocks.recognize).not.toHaveBeenCalled();
   });
 });
