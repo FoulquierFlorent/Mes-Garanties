@@ -14,6 +14,11 @@ export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanField
   const price = Number.isFinite(n) && n > 0 && n < 1_000_000 ? n.toFixed(2) : undefined;
   const cat = str(r["category"]);
   const name = str(r["name"]);
+  const years = (v: unknown) => {
+    const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,2}$/.test(v) ? Number(v) : NaN;
+    return Number.isInteger(n) && n >= 1 && n <= 20 ? String(n) : undefined;
+  };
+  const condition = str(r["condition"]);
   const out: Record<keyof ScanFields, string | undefined> = {
     name: name && isReceiptProductName(name) ? name : undefined,
     brand: str(r["brand"], 60),
@@ -23,6 +28,14 @@ export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanField
     order_date: date(r["order_date"]),
     price,
     category: cat && categories.includes(cat) ? cat : undefined,
+    model: str(r["model"], 100),
+    product_reference: str(r["product_reference"], 100),
+    serial_number: str(r["serial_number"], 100),
+    condition: condition && ["neuf", "occasion", "reconditionne"].includes(condition) ? condition : undefined,
+    store_warranty_years: years(r["store_warranty_years"]),
+    brand_warranty_years: years(r["brand_warranty_years"]),
+    constructor_warranty_years: years(r["constructor_warranty_years"]),
+    extension_warranty_years: years(r["extension_warranty_years"]),
   };
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as ScanFields;
 }
