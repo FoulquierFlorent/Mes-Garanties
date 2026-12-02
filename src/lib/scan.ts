@@ -304,7 +304,7 @@ export function parseReceipt(text: string): ScanFields {
 }
 
 /** Conservative local detection of distinct purchased rows, with their own printed prices.
- * This intentionally declines ambiguous layouts, quantities > 1, and unpriced rows.
+ * Explicit structured tables support integer quantities; ambiguous or unpriced rows are declined.
  * Never spread a global warranty/serial/reference or the invoice total across items.
  */
 export function parseReceiptItems(text: string): ScanFields[] {
@@ -316,29 +316,43 @@ export function parseReceiptItems(text: string): ScanFields[] {
   const rate = rates[0];
   if (header >= 0 && rates.length === 1 && rate !== undefined && rate >= 0 && rate <= 30) {
     const structured: ScanFields[] = [];
-    for (const raw of tableLines.slice(header + 1)) {
+    let acceptedRows = 0;
+    const rows = tableLines.slice(header + 1);
+    for (let index = 0; index < rows.length; index++) {
+      const raw = rows[index] ?? "";
       const match = raw.trim().match(/^([A-Z0-9][A-Z0-9-]{4,30})\s+(.+?)\s+(\d+(?:[,.]00)?)\s+(?:pc\.?|pcs|unit[eé]s?)\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})\s+(\d+[,.]\d{2})$/i);
       if (!match) continue;
-      const [, reference, name, qty, , net, total] = match;
-      if (!reference || !name || !qty || !net || !total) continue;
+      const [, reference, printedName, qty, , net, total] = match;
+      if (!reference || !printedName || !qty || !net || !total) continue;
       const number = (v: string) => Number(v.replace(",", "."));
-      if (!isReference(reference) || !isReceiptProductName(name) || number(qty) !== 1 || Math.abs(number(net) - number(total)) > 0.011) continue;
-      const category = inferProductCategory(name);
-      if (!category) continue;
+      const quantity = number(qty);
+      if (!isReference(reference) || !isReceiptProductName(printedName) || !Number.isInteger(quantity) || quantity < 1 || quantity > 20 || Math.abs(number(net) * quantity - number(total)) > 0.011) continue;
+      // Preserve a model continuation that begins with a numeric model designation.
+      const following = (rows[index + 1] ?? "").trim();
+      const name = /^\d{2,5}\s+[A-Z][A-Z0-9-]+(?:\s+[A-Z0-9-]+){0,8}$/i.test(following) ? printedName + " " + following : printedName;
+      const category = inferProductCategory(name) ?? "Autre";
       const row = parseReceipt(name);
-      structured.push({ name: shortenProductTitle(name), category, product_reference: reference,
-        price: (number(total) * (1 + rate / 100)).toFixed(2),
-        ...(row.brand ? { brand: row.brand } : {}),
-        ...(shared.store ? { store: shared.store } : {}),
-        ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
-        ...(shared.order_number ? { order_number: shared.order_number } : {}),
-        ...(shared.invoice_number ? { invoice_number: shared.invoice_number } : {}),
-        ...(shared.purchase_order_number ? { purchase_order_number: shared.purchase_order_number } : {}),
-        ...(shared.order_date ? { order_date: shared.order_date } : {}) });
+      const cents = Math.round(number(total) * (1 + rate / 100) * 100);
+      if (cents <= 0 || cents >= 100_000_000) continue;
+      acceptedRows++;
+      // Keep each physical item separate; distribute rounding cents without duplicating the line total.
+      for (let unit = 0; unit < quantity; unit++) {
+        const unitCents = Math.floor(cents / quantity) + (unit < cents % quantity ? 1 : 0);
+        structured.push({ name: shortenProductTitle(name), category, product_reference: reference,
+          price: (unitCents / 100).toFixed(2),
+          ...(row.brand ? { brand: row.brand } : {}),
+          ...(shared.store ? { store: shared.store } : {}),
+          ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
+          ...(shared.order_number ? { order_number: shared.order_number } : {}),
+          ...(shared.invoice_number ? { invoice_number: shared.invoice_number } : {}),
+          ...(shared.purchase_order_number ? { purchase_order_number: shared.purchase_order_number } : {}),
+          ...(shared.order_date ? { order_date: shared.order_date } : {}) });
+      }
     }
-    // Never return a partial invoice as a complete list.
-    const expected = tableLines.slice(header + 1).filter(line => /^[A-Z0-9][A-Z0-9-]{4,30}\s+.+\s+\d+(?:[,.]00)?\s+(?:pc\.?|pcs|unit[eé]s?)\s+/i.test(line.trim())).length;
-    if (structured.length === expected && expected >= 2 && expected <= 20) return structured;
+    const expected = rows.filter(line => /^[A-Z0-9][A-Z0-9-]{4,30}\s+.+\s+\d+(?:[,.]00)?\s+(?:pc\.?|pcs|unit[eé]s?)\s+/i.test(line.trim())).length;
+    if (acceptedRows === expected && structured.length >= 2 && structured.length <= 20) return structured;
+    // Do not fall back to a partial list from a recognized but ambiguous table.
+    if (expected > 0) return [];
   }
   const items = new Map<string, ScanFields>();
   const ambiguous = new Set<string>();
