@@ -1,0 +1,32 @@
+name: Quality audit - isolated validation
+on:
+  push:
+    branches: [fix/quality-audit-20261202]
+    paths:
+      - ".github/workflows/quality-audit.yml"
+      - "src/**"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "vitest.config.ts"
+permissions:
+  contents: read
+concurrency:
+  group: quality-audit
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/quality-audit-20261202' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Automated tests
+        run: bun run test
+      - name: TypeScript validation
+        if: success() || failure()
+        run: bunx --no-install tsc --noEmit
