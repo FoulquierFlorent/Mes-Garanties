@@ -30,3 +30,5 @@ jobs:
       - name: TypeScript validation
         if: success() || failure()
         run: bunx --no-install tsc --noEmit
+      - name: Application build without deployment
+        run: bun run build
