@@ -44,12 +44,19 @@ function CarnetPage() {
   const t = totals(scoped);
 
   const markDone = async (id: string, freq: number | null) => {
-    const e = entries.find((x) => x.id === id)!;
-    await supabase.from("maintenance_entries").update({ done_date: today, next_date: null }).eq("id", id);
-    if (freq && window.confirm("Programmer le prochain entretien ?")) {
-      await supabase.from("maintenance_entries").insert({ item_id: e.item_id, kind: e.kind, title: e.title, next_date: addMonths(today, freq), frequency_months: freq, provider: e.provider });
-    }
-    qc.invalidateQueries({ queryKey: ["maintenance"] });
+    const e = entries.find((x) => x.id === id);
+    if (!e?.next_date) return;
+    try {
+      const { data, error } = await supabase.from("maintenance_entries").update({ done_date: today, next_date: null }).eq("id", id).not("next_date", "is", null).select("id").maybeSingle();
+      if (error) throw error;
+      if (!data) return;
+      if (freq && window.confirm("Programmer le prochain entretien ?")) {
+        const { error: nextError } = await supabase.from("maintenance_entries").insert({ item_id: e.item_id, kind: e.kind, title: e.title, next_date: addMonths(today, freq), frequency_months: freq, provider: e.provider });
+        if (nextError) { toast.error("Intervention enregistrée, mais prochain entretien non programmé. Ajoutez-le manuellement."); return; }
+      }
+      toast.success("Intervention enregistrée");
+    } catch { toast.error("Impossible de terminer cette intervention."); }
+    finally { await qc.invalidateQueries({ queryKey: ["maintenance"] }); }
   };
   const removeEntry = async (id: string) => {
     if (!window.confirm("Supprimer cette intervention du carnet ?")) return;
@@ -113,6 +120,11 @@ function AddForm({ items, defaultItem, onDone }: { items: { id: string; name: st
   const submit = async (): Promise<void> => {
     if (!f.item_id || !f.title.trim()) { toast.error("Choisissez un objet et indiquez l’intervention."); return; }
     if (f.freq === "custom" && !parseCustomMonths(f.customFreq)) { toast.error("Indiquez un nombre de mois entre 1 et 120."); return; }
+    const amount = num(f.amount), covered = num(f.covered);
+    if ([amount, covered].some((v) => v !== null && (!Number.isFinite(v) || v < 0)) || (amount !== null && covered !== null && covered > amount)) {
+      toast.error("Vérifiez les montants : ils doivent être positifs et la prise en charge ne peut dépasser le coût total.");
+      return;
+    }
     setSaving(true);
     const freq = f.freq === "custom" ? parseCustomMonths(f.customFreq) : f.freq ? Number(f.freq) : null;
     const next = f.next_date || (freq && f.done_date ? addMonths(f.done_date, freq) : null);
