@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseReceipt } from "@/lib/scan";
+import { inferProductCategory, resolveReceiptCategory } from "@/lib/item-categories";
 
 const TICKET_ELECTRO = `MAGASIN BOULANGER
 12 RUE DE LA PAIX 75002 PARIS
@@ -82,7 +83,7 @@ describe("prix lu sur le ticket", () => {
 describe("factures avec publicité et dates manquantes", () => {
   it("choisit la bouilloire et non la rubrique téléphonique", () => {
     const fields = parseReceipt("BOULANGER\nPar Téléphone\nService après vente\nRÉFÉRENCE DE L’ACHAT\nEncaissé au nom et pour le compte de\nBOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA\nTOTAL TTC (Euros) 29,99\nMerci de votre visite");
-    expect(fields).toMatchObject({ name: "BOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA", brand: "Senya", store: "Boulanger", category: "Électroménager", price: "29.99" });
+    expect(fields).toMatchObject({ name: "BOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA", brand: "Senya", store: "Boulanger", category: "Cuisine", price: "29.99" });
     expect(fields.purchase_date).toBeUndefined();
   });
   it("ne transforme pas une rubrique publicitaire en article", () => {
@@ -99,5 +100,30 @@ describe("factures avec publicité et dates manquantes", () => {
   });
   it("conserve un téléphone réellement acheté", () => {
     expect(parseReceipt("Darty\nTéléphone Samsung Galaxy S24\nTOTAL 499,99").name).toMatch(/Galaxy S24/);
+  });
+});
+
+describe("catégorie automatique", () => {
+  it.each([
+    ["Bouilloire Senya", "Cuisine"],
+    ["Télévision Samsung", "Électronique"],
+    ["Lave-linge Bosch", "Électroménager"],
+    ["Vélo électrique", "Mobilité"],
+    ["Vélo d’appartement", "Sport"],
+    ["Console PlayStation", "Jeux"],
+    ["Poussette", "Enfant"],
+    ["Guitare", "Musique"],
+    ["Fauteuil de bureau", "Bureau"],
+    ["Tondeuse", "Maison & jardin"],
+  ])("classe %s dans %s", (name, category) => {
+    expect(inferProductCategory(name)).toBe(category);
+    expect(parseReceipt(name).category).toBe(category);
+  });
+  it("préfère la catégorie du catalogue à une catégorie générique du scanner", () => {
+    expect(resolveReceiptCategory({ name: "Bouilloire Senya", category: "Électroménager" })).toBe("Cuisine");
+  });
+  it("ne classe pas sans nom ou avec une catégorie inconnue", () => {
+    expect(resolveReceiptCategory({ category: "Cuisine" })).toBeUndefined();
+    expect(resolveReceiptCategory({ name: "XYZ123", category: "Inconnue" })).toBeUndefined();
   });
 });
