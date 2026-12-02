@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 
@@ -26,8 +26,12 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/components/Receipts", () => ({ Receipts: () => <p>Factures et tickets</p> }));
 vi.mock("@/components/ReceiptSummary", () => ({ ReceiptSummary: () => <p>Résumé du ticket</p> }));
 vi.mock("@/components/ItemPhotos", () => ({ ItemPhotos: () => null, PhotoPicker: () => null }));
+const { updateIdentity, identityEq } = vi.hoisted(() => {
+  const identityEq = vi.fn(() => ({ select: () => ({ single: async () => ({ data: { id: "shared-item" }, error: null }) }) }));
+  return { updateIdentity: vi.fn(() => ({ eq: identityEq })), identityEq };
+});
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: { from: () => ({ update: () => ({ eq: () => Promise.resolve({ error: null }) }) }) },
+  supabase: { from: () => ({ update: updateIdentity }) },
 }));
 import { Route } from "@/routes/_authenticated/objet.$id";
 
@@ -53,6 +57,17 @@ describe("fiche objet allégée", () => {
     expect(pageText()).not.toContain("Factures et tickets");
     expect(pageText()).not.toContain("Lettre de demande de remplacement");
     expect(pageText()).not.toContain("Suivi du retour");
+  });
+
+  it("modifie la catégorie du même objet sans toucher aux garanties ou justificatifs", async () => {
+    const Page = Route.options.component as ComponentType;
+    render(<Page />);
+    fireEvent.click(screen.getByRole("button", { name: /Modifier le nom et la catégorie/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Électroménager Changer/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Cuisine" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer les modifications" }));
+    await waitFor(() => expect(updateIdentity).toHaveBeenCalledWith({ name: "Lave-linge", category: "Cuisine", brand: "", store: "" }));
+    expect(identityEq).toHaveBeenCalledWith("id", "shared-item");
   });
 
   it("montre les factures et le résumé quand on ouvre la rubrique", () => {
