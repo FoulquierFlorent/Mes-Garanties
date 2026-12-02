@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseReceipt, shortenProductTitle } from "@/lib/scan";
+import { parseReceipt, parseReceiptItems, shortenProductTitle } from "@/lib/scan";
 
 describe("receipt regression from staging feedback", () => {
   it("recognizes Tineco and a written French purchase date", () => {
@@ -69,5 +69,41 @@ describe("Book invoice layout", () => {
   it("uses the item TTC price rather than shipping-inclusive total and keeps ISBN", () => {
     const fields = parseReceipt("FNAC DIRECT\nCOMMANDE : CMD12345\nDu : 26/08/23\nFACTURE/INVOICE : 735000123\nDu : 28/08/23\nTVA EAN Référence Quantité Libellé Prix Unitaire Net HT Prix Unitaire Net TTC Montant Net HT\n1 9780306406157 5064000 1 Livre de physique / Panini Comics 19.90 € 20.99 € 19.90 €\nTotal TTC 21.00 €");
     expect(fields).toMatchObject({name:"Livre de physique",brand:"Panini Comics",store:"Fnac",product_reference:"9780306406157",price:"20.99",purchase_date:"2023-08-26",order_date:"2023-08-28",invoice_number:"735000123",purchase_order_number:"CMD12345"});
+  });
+});
+
+describe("Printed PDF tables with anonymized document identifiers",()=>{
+  it("uses the numeric VAT table rather than requiring a percent sign on the rate",()=>{
+    const fields = parseReceiptItems([
+      "Wurth MODYF France",
+      "N° facture : 00812345",
+      "Erstein, le 17.07.2023 Page 1 de 1",
+      "Réf. Article Désignation Quantité Unité PU HT brut PU HT net Montant HT",
+      "Notre commande : 200000123 du 14.07.2023",
+      "A12345 PANTALON CLASSIC GRIS S 1,00 pc. 20,83 20,83 20,83",
+      "A12346 PANTALON CLASSIC NOIR S 1,00 pc. 20,83 20,83 20,83",
+      "B12345 CHAUSS. BASSES CARBON 1,00 pc. 67,31 67,31 67,31",
+      "290 S1PL SR ESD MARINE 42",
+      "C12345 TEE-SHIRT JOB NOIR M 2,00 pc. 5,31 5,31 10,62",
+      "TVA (%) Montant HT Montant TVA",
+      "20,00 119,59 23,92",
+      "Montant HT Frais Remise totale Total HT Montant TVA TOTAL TTC",
+      "119,59 0,00 0,00 119,59 23,92 143,51 EUR",
+    ].join("\n"));
+    expect(fields).toHaveLength(5);
+    expect(fields.map(f=>f.price)).toEqual(["25.00","25.00","80.77","6.37","6.37"]);
+    expect(fields[2]?.name).toContain("290 S1PL");
+    expect(fields[2]).toMatchObject({store:"MODYF",purchase_date:"2023-07-14",order_date:"2023-07-17",invoice_number:"00812345",purchase_order_number:"200000123",product_reference:"B12345"});
+  });
+  it("reads a retail receipt code and item TTC printed on the preceding row",()=>{
+    const fields = parseReceipt([
+      "BOULANGER",
+      "FACTURE F905 QE12345-26/003 du 01.12.2026 14:38 P 1/1",
+      "REFERENCE DE L'ACHAT CODE Qté P.U.TTC T.TVA TOTAL TTC",
+      "Encaissé au nom et pour le compte de 0000123456 1 29,99 0,00 29,99",
+      "BOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA",
+      "TOTAL TTC (Euros) 29,99",
+    ].join("\n"));
+    expect(fields).toMatchObject({name:"BOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA",brand:"Senya",store:"Boulanger",price:"29.99",product_reference:"0000123456",invoice_number:"F905 QE12345-26/003",purchase_date:"2026-12-01"});
   });
 });
