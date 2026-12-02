@@ -11,6 +11,14 @@ export type ScanFields = {
   order_date?: string;
   category?: string;
   price?: string;
+  model?: string;
+  product_reference?: string;
+  serial_number?: string;
+  condition?: "neuf" | "occasion" | "reconditionne";
+  store_warranty_years?: string;
+  brand_warranty_years?: string;
+  constructor_warranty_years?: string;
+  extension_warranty_years?: string;
 };
 
 /** Compare sans accents ni majuscules : l'OCR en perd souvent. */
@@ -134,6 +142,40 @@ function cleanLine(line: string) {
     .replace(/\s{2,}/g, " ").trim();
 }
 
+/** Only labelled fields; never treat an invoice or payment number as a product reference. */
+function explicitReceiptDetails(lines: string[]): ScanFields {
+  const out: ScanFields = {};
+  const labels = [
+    ["model", /^(?:modele|model)\s*[:=]\s*/],
+    ["product_reference", /^(?:reference (?:produit|article)|ref\.? (?:produit|article)|ean|gtin)\s*[:=]\s*/],
+    ["serial_number", /^(?:numero de serie|n[°o] de serie|n[°o] serie|serial number)\s*[:=]\s*/],
+  ] as const;
+  const warrantyLabels = [
+    ["store_warranty_years", /^(?:garantie magasin|garantie vendeur)\s*[: ]/],
+    ["brand_warranty_years", /^garantie (?:de )?marque\s*[: ]/],
+    ["constructor_warranty_years", /^garantie (?:du )?(?:constructeur|fabricant)\s*[: ]/],
+    ["extension_warranty_years", /^extension de garantie\s*[: ]/],
+  ] as const;
+  for (const [key, pattern] of labels) {
+    const values = [...new Set(lines.filter(line => pattern.test(fold(line))).map(line => line.slice(line.search(/[:=]/) + 1).trim()).filter(v => v.length > 0 && v.length <= 100))];
+    if (values.length === 1) out[key] = values[0];
+  }
+  for (const [key, pattern] of warrantyLabels) {
+    const values = [...new Set(lines.filter(line => pattern.test(fold(line))).map(line => {
+      const n = fold(line);
+      if (/\b(?:offre|jusqu|option|possibilite|non souscrite|a partir|en sus)\b/.test(n)) return undefined;
+      const duration = n.match(/(\d{1,2})\s*(ans?|annees?|mois)\b/);
+      if (!duration) return undefined;
+      const years = Number(duration[1]) / (duration[2] === "mois" ? 12 : 1);
+      return Number.isInteger(years) && years >= 1 && years <= 20 ? String(years) : undefined;
+    }).filter(Boolean))];
+    if (values.length === 1) out[key] = values[0];
+  }
+  const conditions = [...new Set(lines.map(line => fold(line).match(/^(?:etat(?: du produit)?|condition)\s*:\s*(neuf|occasion|reconditionne)\b/)?.[1]).filter(Boolean))];
+  if (conditions.length === 1) out.condition = conditions[0] as ScanFields["condition"];
+  return out;
+}
+
 export function parseReceipt(text: string): ScanFields {
   const out: ScanFields = {};
   if (!text.trim()) return out;
@@ -167,6 +209,7 @@ export function parseReceipt(text: string): ScanFields {
     if (best.hit) out.category = best.hit;
     if (best.brand) out.brand = best.brand;
   }
+  if (out.name) Object.assign(out, explicitReceiptDetails(lines));
   return out;
 }
 
