@@ -41,7 +41,7 @@ describe("formules et prix de la page Tarifs", () => {
   });
 
   it("Famille reprend Solo et l'offre pro exporte les factures", () => {
-    expect(FAMILY_PLAN.items).toContain("Tout la formule Solo");
+    expect(FAMILY_PLAN.items).toContain("Toute la formule Solo");
     expect(FAMILY_PLAN.items).toContain("Attribution des objets par membre");
     expect(TITANE_PLAN.items).toContain("Export comptable zippé des factures");
     expect(SOLO_PLAN.items).toContain("Scan OCR automatique des factures");
