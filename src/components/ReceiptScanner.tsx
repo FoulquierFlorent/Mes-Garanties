@@ -5,6 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { extractReceiptWithAi } from "@/lib/receipt-ai.functions";
 import { parseReceipt, readReceiptText, type ScanFields } from "@/lib/scan";
+import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
 
 type Props = {
   onResult: (fields: ScanFields, file: File, text: string) => void;
@@ -36,7 +37,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
 
   async function tryAi(file: File): Promise<ScanFields | null> {
     try {
-      const dataUrl = file.type === "application/pdf" ? await toDataUrl(file) : await shrinkImage(file);
+      const dataUrl = isReceiptPdf(file) ? await toDataUrl(new Blob([file], { type: "application/pdf" })) : await shrinkImage(file);
       if (dataUrl.length > 8_000_000) return null;
       const r = await extractAi({ data: { dataUrl, filename: file.name } });
       if (r.error) toast.message(r.error);
@@ -59,40 +60,37 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     setFilled(null);
     setDetected(null);
 
-    const ai = scanPhotosLocally && file.type !== "application/pdf" ? null : await tryAi(file);
-    if (ai) {
-      onResult(ai, file, "");
-      setDetected(describe(ai));
-      setFilled("Informations détectées par la lecture intelligente — vérifiez-les ci-dessous :");
-      setBusy(false);
-      clearInputs();
-      return;
-    }
-
-    if (file.type === "application/pdf") {
-      onResult({}, file, "");
-      setFilled("Facture jointe : elle sera rangée dans la fiche de l'objet.");
-      toast.info("Facture PDF jointe : son contenu ne peut pas être lu automatiquement.");
-      setBusy(false);
-      clearInputs();
-      return;
-    }
-
+    const isPdf = isReceiptPdf(file);
     try {
-      const text = await readReceiptText(file, setProgress);
-      if (!text.trim()) {
-        toast.error("Justificatif illisible : essayez une photo plus nette.");
-        setFilled("Aucun texte reconnu : complétez la fiche à la main.");
-      } else {
-        const fields = parseReceipt(text);
-        onResult(fields, file, text);
-        setExtracted(text.slice(0, 1500));
-        const parts = describe(fields);
-        setDetected(parts.length ? parts : null);
-        setFilled(parts.length ? "Informations détectées — vérifiez-les ci-dessous :" : "Aucune information reconnue : complétez la fiche à la main.");
+      let text = "";
+      if (isPdf) {
+        try { text = await readLocalReceiptPdf(file); } catch { /* retain original PDF */ }
       }
+      const localFields = text ? parseReceipt(text) : {};
+      // Free/local mode must not consume AI credits, including for a PDF.
+      const needsAi = !scanPhotosLocally && (!isPdf || !localFields.name || !localFields.purchase_date);
+      const ai = needsAi ? await tryAi(file) : null;
+      if (ai) {
+        const fields = { ...localFields, ...ai };
+        onResult(fields, file, text);
+        setDetected(describe(fields));
+        setFilled("Informations détectées — vérifiez-les avant l’enregistrement.");
+        return;
+      }
+      if (!isPdf) text = await readReceiptText(file, setProgress);
+      const fields = text.trim() ? parseReceipt(text) : {};
+      onResult(fields, file, text);
+      if (text.trim()) setExtracted(text.slice(0, 1500));
+      const parts = describe(fields);
+      setDetected(parts.length ? parts : null);
+      setFilled(parts.length
+        ? "Informations détectées — vérifiez-les avant l’enregistrement."
+        : isPdf
+          ? "PDF sélectionné : lecture automatique indisponible. Complétez la fiche ; le PDF sera joint lors de l’enregistrement."
+          : "Photo sélectionnée : aucun texte reconnu. Complétez la fiche à la main.");
     } catch {
-      toast.error("Lecture impossible. Vous pouvez compléter la fiche à la main.");
+      onResult({}, file, "");
+      toast.error("Lecture impossible. Le justificatif reste sélectionné ; complétez la fiche.");
       setFilled("Lecture impossible : complétez la fiche à la main.");
     } finally {
       setBusy(false);
@@ -105,7 +103,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       <p className="text-sm font-medium">Scanner un justificatif</p>
       <p className="mt-0.5 text-xs text-muted-foreground">
         {scanPhotosLocally
-          ? "Les photos sont lues sur votre appareil. Vous pouvez aussi joindre une facture PDF."
+          ? "Les photos et les PDF texte compatibles sont lus sur votre appareil. Les autres PDF peuvent être joints sans lecture automatique."
           : "La lecture intelligente extrait les informations des photos et des factures PDF. Vérifiez-les avant l’enregistrement."}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -121,7 +119,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       </div>
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
       <input ref={gallery} type="file" accept="image/*" hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
-      <input ref={pdf} type="file" accept="application/pdf" hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
+      <input ref={pdf} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
       {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">Lecture du justificatif…{progress ? ` ${progress} %` : ""}</p>}
       {filled && !busy && <p className="mt-2 text-sm text-success">{filled}</p>}
       {detected && !busy && (
