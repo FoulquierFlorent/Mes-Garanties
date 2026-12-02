@@ -20,7 +20,7 @@ import { itemCoverage, StatusBadge } from "@/components/HouseholdUi";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { OfficialSources, WarrantyInfo } from "@/components/WarrantyInfo";
 import { PhotoPicker, ItemThumbnail } from "@/components/ItemPhotos";
-import { BookCoverSuggestion } from "@/components/BookCoverSuggestion";
+import { ProductPhotoSuggestion } from "@/components/ProductPhotoSuggestion";
 import { uploadItemPhotos } from "@/lib/item-photos";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -340,7 +340,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                   <p className="text-xs text-muted-foreground">Un rappel de fin de première année est toujours affiché. Les alertes sont calculées à partir de la date de fin de chaque garantie.</p>
                 </div>
               </fieldset>
-              {!scanPhotosLocally && !photos.length && f.description.split("\n").filter(line => /^Référence produit : /i.test(line)).map(line => line.replace(/^Référence produit : /i, "").trim()).slice(0, 1).map(reference => <BookCoverSuggestion key={reference} reference={reference} disabled={m.isPending} onSelect={file => setPhotos(previous => [...previous, file])} />)}
+              {!scanPhotosLocally && !photos.length && f.description.split("\n").filter(line => /^Référence produit : /i.test(line)).map(line => line.replace(/^Référence produit : /i, "").trim()).slice(0, 1).map(reference => <ProductPhotoSuggestion key={reference} reference={reference} disabled={m.isPending} onSelect={file => setPhotos(previous => [...previous, file])} />)}
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
           <div className="safe-area-dialog-actions sticky -bottom-6 -mx-6 border-t bg-background px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
