@@ -254,7 +254,12 @@ export function parseReceipt(text: string): ScanFields {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 1);
   const folded = fold(text);
   const date = findDate(text);
-  if (date) { out.purchase_date = date; out.order_date = date; }
+  if (date) out.purchase_date = date;
+  // Preserve the invoice date separately when explicitly printed.
+  const invoiceLines = text.replace(/(facture(?:\/invoice)?\s*:[^\r\n]+)[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ")
+    .split(/\r?\n/).filter(line => /\b(?:date de (?:la )?facture|date facture|facture\s*(?:du|le|:|\/invoice)|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/i.test(fold(line)));
+  const invoiceDate = findDate(invoiceLines.join("\n"));
+  if (invoiceDate ?? date) out.order_date = invoiceDate ?? date;
   const identifiers = findDocumentIdentifiers(text);
   if (identifiers.invoice) out.invoice_number = identifiers.invoice;
   if (identifiers.order) out.purchase_order_number = identifiers.order;
