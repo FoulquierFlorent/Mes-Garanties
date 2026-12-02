@@ -127,3 +127,18 @@ describe("catégorie automatique", () => {
     expect(resolveReceiptCategory({ name: "XYZ123", category: "Inconnue" })).toBeUndefined();
   });
 });
+
+describe("enrichissement automatique du justificatif", () => {
+  it("récupère les références explicites et garanties commerciales", () => {
+    const fields = parseReceipt("DARTY\nCASQUE SONY WH-1000XM5\nDate d'achat 02/12/2026\nModèle : WH-1000XM5\nRéférence produit : ABC123\nN° de série : SN555\nÉtat : neuf\nGarantie constructeur : 3 ans\nExtension de garantie : 2 ans\nTOTAL TTC 349,99");
+    expect(fields).toMatchObject({ model: "WH-1000XM5", product_reference: "ABC123", serial_number: "SN555", condition: "neuf", constructor_warranty_years: "3", extension_warranty_years: "2", price: "349.99" });
+  });
+  it("ignore une offre de garantie non souscrite", () => {
+    const fields = parseReceipt("Bouilloire Senya\nExtension de garantie : offre 5 ans\nGarantie légale : 2 ans");
+    expect(fields.extension_warranty_years).toBeUndefined();
+    expect(fields.store_warranty_years).toBeUndefined();
+  });
+  it("n'attribue pas le total d'une facture multiarticles à un seul objet", () => {
+    expect(parseReceipt("DARTY\nTélévision Samsung\nBouilloire Senya\nTOTAL TTC 550,00").price).toBeUndefined();
+  });
+});
