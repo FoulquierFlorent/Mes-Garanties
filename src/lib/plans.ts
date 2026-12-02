@@ -41,7 +41,7 @@ export const FAMILY_PLAN: PlanSpec = {
   monthly: 4.99,
   yearly: 44.99,
   items: [
-    "Tout la formule Solo",
+    "Toute la formule Solo",
     "Partagé entre les membres du foyer",
     "Comptes reliés",
     "Attribution des objets par membre",
@@ -109,6 +109,6 @@ export const FREE_ITEM_LIMIT = 5;
 
 /** Vrai si l'offre permet d'ajouter un objet de plus. */
 export function canAddItem(plan: string | null | undefined, count: number): boolean {
-  if (plan && plan !== "gratuit") return true;
+  if (plan === "solo" || plan === "famille" || plan === "titane") return true;
   return count < FREE_ITEM_LIMIT;
 }
