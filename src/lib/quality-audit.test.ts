@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addMonths, entryStatus } from "./maintenance";
 import { canAddItem } from "./plans";
-import { shortenProductTitle } from "./scan";
+import { findOrderNumber, shortenProductTitle } from "./scan";
 
 describe("Quality audit regressions", () => {
   it.each([
@@ -29,5 +29,18 @@ describe("Quality audit regressions", () => {
     ["iPhone 16 Pro", "iPhone 16 Pro"],
   ])("normalizes title %s", (input, expected) => {
     expect(shortenProductTitle(input)).toBe(expected);
+  });
+});
+
+describe("Receipt document identifiers — synthetic regression fixtures", () => {
+  it.each([
+    ["N° facture : 00812345", "00812345"],
+    ["FACTURE/INVOICE : 735000123", "735000123"],
+    ["Votre commande #201000123", "201000123"],
+    ["FACTURE F905 QE12345-26/003 du 01.12.2026", "F905 QE12345-26/003"],
+    ["COMMANDE : ABC123456\nFACTURE/INVOICE : 735000123", "735000123"],
+    ["Numéro de la facture\nFR123ABC456", "FR123ABC456"],
+  ])("recognizes %s", (input, expected) => {
+    expect(findOrderNumber(input)).toBe(expected);
   });
 });
