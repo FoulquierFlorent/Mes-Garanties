@@ -1,4 +1,4 @@
-import type { ScanFields } from "@/lib/scan";
+import { isReceiptProductName, type ScanFields } from "@/lib/scan";
 
 /** Nettoie la réponse de l'IA : ne garde que des valeurs plausibles, au bon format. */
 export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanFields {
@@ -13,8 +13,9 @@ export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanField
   const n = typeof r["price"] === "number" ? r["price"] : Number(String(r["price"] ?? "").replace(",", "."));
   const price = Number.isFinite(n) && n > 0 && n < 1_000_000 ? n.toFixed(2) : undefined;
   const cat = str(r["category"]);
+  const name = str(r["name"]);
   const out: Record<keyof ScanFields, string | undefined> = {
-    name: str(r["name"]),
+    name: name && isReceiptProductName(name) ? name : undefined,
     brand: str(r["brand"], 60),
     store: str(r["store"], 80),
     purchase_date: date(r["purchase_date"]),
