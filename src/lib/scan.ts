@@ -216,6 +216,43 @@ export function parseReceipt(text: string): ScanFields {
   return out;
 }
 
+/** Conservative local detection of distinct purchased rows, with their own printed prices.
+ * This intentionally declines ambiguous layouts, quantities > 1, and unpriced rows.
+ * Never spread a global warranty/serial/reference or the invoice total across items.
+ */
+export function parseReceiptItems(text: string): ScanFields[] {
+  const shared = parseReceipt(text);
+  const items = new Map<string, ScanFields>();
+  const ambiguous = new Set<string>();
+  for (const raw of text.split(/\r?\n/).map(line => line.trim())) {
+    if (!isReceiptProductName(raw)) continue;
+    // Do not mistake product codes, multiple monetary columns, or group totals for a unit price.
+    const amounts = [...raw.matchAll(/(?:^|\s)(\d+(?:[ \u00a0]\d{3})*[,.]\d{2})(?=\s|€|$)/g)];
+    if (amounts.length !== 1) continue;
+    const match = raw.match(/^(.+?)\s+(\d+(?:[ \u00a0]\d{3})*[,.]\d{2})\s*(?:€|EUR)?$/i);
+    if (!match) continue;
+    let name = match[1].trim();
+    const quantity = name.match(/^(\d+)\s*[x×]\s*/i);
+    if (quantity && Number(quantity[1]) !== 1) continue;
+    if (quantity) name = name.slice(quantity[0].length).trim();
+    if (/\b\d+\s*[x×]\s*\d|\b(?:qte|quantite|lot de)\b/i.test(fold(name))) continue;
+    if (!isReceiptProductName(name)) continue;
+    const category = inferProductCategory(name);
+    if (!category) continue;
+    const row = parseReceipt(name);
+    const price = Number(match[2].replace(/[ \u00a0]/g, "").replace(",", "."));
+    if (!Number.isFinite(price) || price <= 0 || price >= 1_000_000) continue;
+    const key = fold(name).replace(/\s+/g, " ");
+    if (items.has(key)) { ambiguous.add(key); continue; }
+    items.set(key, {
+      name, category, brand: row.brand, price: price.toFixed(2),
+      store: shared.store, purchase_date: shared.purchase_date, order_number: shared.order_number, order_date: shared.order_date,
+    });
+  }
+  for (const key of ambiguous) items.delete(key);
+  return items.size >= 2 && items.size <= 20 ? [...items.values()] : [];
+}
+
 /** Lit le texte d'une image avec l'OCR français, chargée seulement quand on scanne. */
 export async function readReceiptText(file: File | Blob, onProgress?: (percent: number) => void): Promise<string> {
   const { createWorker } = await import("tesseract.js");
