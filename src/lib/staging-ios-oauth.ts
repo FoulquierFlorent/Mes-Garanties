@@ -41,8 +41,8 @@ export async function signInWithStagingIOSOAuth(provider: OAuthProvider): Promis
       provider, options: { redirectTo: STAGING_CALLBACK, skipBrowserRedirect: true },
     });
     if (startError || !start.url) throw new Error("staging_oauth_start_failed");
-    validateStagingAuthorizeUrl(start.url, provider);
-    const result = await Native.authenticateStaging({ url: start.url });
+    const authorizeUrl = validateStagingAuthorizeUrl(start.url, provider);
+    const result = await Native.authenticateStaging({ url: authorizeUrl });
     if (result.cancelled) return { cancelled: true };
     if (!result.url) throw new Error("staging_oauth_missing_callback");
     const code = readStagingOAuthCode(result.url);

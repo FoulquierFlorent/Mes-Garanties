@@ -6,6 +6,8 @@ on:
     branches: [fix/ios-staging-auth-20261202]
     paths:
       - ".github/workflows/deploy-cloudflare-staging.yml"
+      - "src/lib/staging-ios-oauth.ts"
+      - "src/lib/staging-oauth-policy.ts"
   workflow_dispatch:
 
 permissions:

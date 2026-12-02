@@ -18,6 +18,11 @@ describe("isolated staging OAuth policy", () => {
     expect(() => validateStagingAuthorizeUrl(authorize("apple").href, "apple")).not.toThrow();
     expect(() => validateStagingAuthorizeUrl(authorize("google").href, "google")).not.toThrow();
   });
+  it("uses the provider redirect instead of an SDK JSON response in the native browser", () => {
+    const url = authorize("google");
+    url.searchParams.set("skip_http_redirect", "true");
+    expect(validateStagingAuthorizeUrl(url.href, "google")).toBe(authorize("google").href);
+  });
   const mutations: [string, (url: URL) => void][] = [
     ["foreign host", u => { u.hostname = "example.org"; }],
     ["HTTP", u => { u.protocol = "http:"; }],
@@ -28,6 +33,11 @@ describe("isolated staging OAuth policy", () => {
     ["missing challenge", u => u.searchParams.delete("code_challenge")],
     ["bad challenge", u => u.searchParams.set("code_challenge", "abc")],
     ["unexpected parameter", u => u.searchParams.set("extra", "1")],
+    ["invalid SDK redirect flag", u => u.searchParams.set("skip_http_redirect", "false")],
+    ["duplicate SDK redirect flag", u => {
+      u.searchParams.append("skip_http_redirect", "true");
+      u.searchParams.append("skip_http_redirect", "true");
+    }],
     ["URL user info", u => { u.username = "test"; }],
     ["fragment", u => { u.hash = "test"; }],
   ];

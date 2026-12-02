@@ -8,9 +8,18 @@ export function isStagingOrigin(origin: string): boolean {
   return origin === STAGING_ORIGIN;
 }
 
-export function validateStagingAuthorizeUrl(raw: string, provider: StagingProvider): void {
+export function validateStagingAuthorizeUrl(raw: string, provider: StagingProvider): string {
   const url = new URL(raw);
   const params = url.searchParams;
+  // The SDK keeps the WebView in place and may request a JSON response. The
+  // native browser session needs the normal HTTP redirect from /authorize.
+  const skipRedirect = params.getAll("skip_http_redirect");
+  if (skipRedirect.length > 0) {
+    if (skipRedirect.length !== 1 || skipRedirect[0] !== "true") {
+      throw new Error("invalid_staging_authorize_url");
+    }
+    params.delete("skip_http_redirect");
+  }
   const expected = ["provider", "redirect_to", "code_challenge", "code_challenge_method"];
   if (url.origin !== STAGING_SUPABASE_URL || url.pathname !== "/auth/v1/authorize" ||
       url.username || url.password || url.hash ||
@@ -21,6 +30,7 @@ export function validateStagingAuthorizeUrl(raw: string, provider: StagingProvid
       !/^[A-Za-z0-9_-]{43}$/.test(params.get("code_challenge") ?? "")) {
     throw new Error("invalid_staging_authorize_url");
   }
+  return url.href;
 }
 
 export function readStagingOAuthCode(raw: string): string {
