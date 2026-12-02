@@ -1,0 +1,26 @@
+name: Prepare local PDF reader
+on:
+  push:
+    branches: [fix/quality-audit-20261202]
+    paths: [".github/workflows/prepare-local-pdf-reader.yml"]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Resolve PDF.js only; no source changes pushed
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun add --exact pdfjs-dist@6.5.438 --lockfile-only --ignore-scripts
+          git diff -- package.json bun.lock
+          bun install --frozen-lockfile --ignore-scripts
+          test -f node_modules/pdfjs-dist/legacy/build/pdf.mjs
+          test -f node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs
