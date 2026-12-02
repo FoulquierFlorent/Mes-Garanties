@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addMonths, entryStatus } from "./maintenance";
 import { canAddItem } from "./plans";
-import { findOrderNumber, shortenProductTitle } from "./scan";
+import { findDocumentIdentifiers, findOrderNumber, parseReceiptItems, shortenProductTitle } from "./scan";
 
 describe("Quality audit regressions", () => {
   it.each([
@@ -42,5 +42,21 @@ describe("Receipt document identifiers — synthetic regression fixtures", () =>
     ["Numéro de la facture\nFR123ABC456", "FR123ABC456"],
   ])("recognizes %s", (input, expected) => {
     expect(findOrderNumber(input)).toBe(expected);
+  });
+});
+
+describe("Structured receipt rows and distinct document identifiers", () => {
+  it("preserves invoice and order identifiers independently", () => {
+    expect(findDocumentIdentifiers("FACTURE F905 QE12345-26/003 du 01.12.2026\nVotre commande #201000123")).toEqual({invoice:"F905 QE12345-26/003",order:"201000123"});
+  });
+  it("reads a split invoice label", () => {
+    expect(findDocumentIdentifiers("Numéro de la facture\nFR123ABC456").invoice).toBe("FR123ABC456");
+  });
+  it("allocates tax-inclusive line totals across physical units without duplicating money", () => {
+    const rows = parseReceiptItems("MODYF\nRéf. Article Désignation Quantité Unité PU HT brut PU HT net Montant HT\nA12345 PANTALON CLASSIC GRIS S 1,00 pc. 20,83 20,83 20,83\nB12345 CHAUSS. BASSES CARBON 1,00 pc. 67,31 67,31 67,31\n290 S1PL SR ESD MARINE 42\nC12345 TEE-SHIRT JOB NOIR M 2,00 pc. 5,31 5,31 10,62\nTVA 20 %");
+    expect(rows).toHaveLength(4);
+    expect(rows.map(r => r.price)).toEqual(["25.00","80.77","6.37","6.37"]);
+    expect(rows[1]?.name).toContain("290 S1PL");
+    expect(rows[2]?.product_reference).toBe("C12345");
   });
 });
