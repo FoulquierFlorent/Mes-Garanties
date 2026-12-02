@@ -32,7 +32,11 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       ["Objet", fields.name], ["Marque", fields.brand], ["Magasin", fields.store],
       ["Date d'achat", fr(fields.purchase_date)], ["N° facture / commande", fields.order_number],
       ["Date de facture", fr(fields.order_date)], ["Prix", fields.price && `${fields.price.replace(".", ",")} €`],
-      ["Catégorie", fields.category],
+      ["Catégorie", fields.category], ["Modèle", fields.model], ["Référence produit", fields.product_reference], ["N° de série", fields.serial_number],
+      ["État", fields.condition], ["Garantie magasin", fields.store_warranty_years && `${fields.store_warranty_years} an(s)`],
+      ["Garantie de marque", fields.brand_warranty_years && `${fields.brand_warranty_years} an(s)`],
+      ["Garantie constructeur", fields.constructor_warranty_years && `${fields.constructor_warranty_years} an(s)`],
+      ["Extension de garantie", fields.extension_warranty_years && `${fields.extension_warranty_years} an(s)`],
     ] as [string, string | undefined][]).filter((x): x is [string, string] => !!x[1]);
   }
 
