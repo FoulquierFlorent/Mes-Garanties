@@ -9,6 +9,7 @@ vi.mock("@/lib/receipt-ai.functions", () => ({ extractReceiptWithAi: vi.fn() }))
 vi.mock("@/lib/scan", () => ({
   readReceiptText: scan.ocr,
   parseReceipt: () => ({ price: "15.00" }),
+  parseReceiptItems: () => [],
 }));
 
 describe("lecture de justificatifs pour l’offre gratuite", () => {
@@ -23,6 +24,7 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     const file = new File(["photo"], "ticket.jpg", { type: "image/jpeg" });
     fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"), { target: { files: [file] } });
     await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({ price: "15.00" }, file, "Total 15,00"));
+    expect(scan.ocr).toHaveBeenCalledExactlyOnceWith(file, expect.any(Function));
     expect(scan.ai).not.toHaveBeenCalled();
   });
 
