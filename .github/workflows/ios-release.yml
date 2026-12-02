@@ -31,6 +31,11 @@ on:
         required: false
         type: string
 
+      assign_internal_build_6:
+        description: "Affecter uniquement le build iOS 1.0 (6) existant au groupe interne"
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -195,9 +200,97 @@ jobs:
             --type ios --file "$work/MesGaranties.ipa" \
             --apiKey "$APP_STORE_CONNECT_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
 
+  assign-internal-build-6:
+    name: Affecter le build 6 au groupe TestFlight interne
+    if: >-
+      github.repository == 'FoulquierFlorent/Mes-Garanties' &&
+      github.ref == 'refs/heads/mes-garanties-play-billing' &&
+      github.event_name == 'workflow_dispatch' && !github.event.repository.private &&
+      inputs.assign_internal_build_6 && !inputs.upload_to_testflight
+    runs-on: ubuntu-latest
+    environment: "staging."
+    timeout-minutes: 14
+    steps:
+      - name: Attendre le traitement Apple et vérifier l’affectation interne
+        env:
+          ASC_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { sign } from 'node:crypto';
+          const encode = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+          const now = Math.floor(Date.now() / 1000);
+          const unsigned = [
+            encode({ alg: 'ES256', kid: process.env.ASC_KEY_ID, typ: 'JWT' }),
+            encode({ iss: process.env.ASC_ISSUER, aud: 'appstoreconnect-v1', iat: now, exp: now + 900 }),
+          ].join('.');
+          const source = process.env.ASC_KEY;
+          const key = source.includes('BEGIN PRIVATE KEY') ? source : Buffer.from(source, 'base64').toString('utf8');
+          const signature = sign('sha256', Buffer.from(unsigned), { key, dsaEncoding: 'ieee-p1363' });
+          const token = unsigned + '.' + signature.toString('base64url');
+          async function apple(path, query = {}, payload) {
+            const url = new URL(path, 'https://api.appstoreconnect.apple.com');
+            url.search = new URLSearchParams(query);
+            const response = await fetch(url, {
+              method: payload ? 'POST' : 'GET',
+              headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+              body: payload && JSON.stringify(payload),
+              signal: AbortSignal.timeout(20000),
+            });
+            if (response.status === 204) return {};
+            const result = await response.json();
+            if (!response.ok) {
+              throw Error('Apple ' + response.status + ' ' + path + ' ' + (result.errors ?? []).map(error => error.code).join(', '));
+            }
+            return result;
+          }
+          const appId = '6840115802';
+          const groupList = await apple('/v1/betaGroups', { 'filter[app]': appId, limit: 200 });
+          const groups = groupList.data.filter(({ attributes }) =>
+            attributes.isInternalGroup === true &&
+            attributes.name.replace(/[–—]/g, '-').trim() === 'Mes Garanties - Tests internes');
+          if (groups.length !== 1) throw Error('Groupe interne exact introuvable (' + groups.length + ' correspondance)');
+          let build;
+          for (let attempt = 0; attempt < 20; attempt++) {
+            const result = await apple('/v1/builds', { 'filter[app]': appId, 'filter[version]': '6', include: 'preReleaseVersion' });
+            const releases = new Set((result.included ?? [])
+              .filter(item => item.type === 'preReleaseVersions' && item.attributes.version === '1.0' && item.attributes.platform === 'IOS')
+              .map(item => item.id));
+            const matches = result.data.filter(item =>
+              item.attributes.version === '6' && releases.has(item.relationships?.preReleaseVersion?.data?.id));
+            if (matches.length > 1) throw Error('Plusieurs builds correspondent à iOS 1.0 (6)');
+            const candidate = matches[0];
+            const state = candidate?.attributes.processingState;
+            console.log('Apple iOS 1.0 (6)', state ?? 'en attente');
+            if (['FAILED', 'INVALID'].includes(state)) throw Error('Traitement Apple échoué');
+            if (state === 'VALID') {
+              build = candidate;
+              break;
+            }
+            await new Promise(resolve => setTimeout(resolve, 30000));
+          }
+          if (!build) throw Error('Le traitement Apple du build 6 est toujours en cours');
+          const { data: detail } = await apple('/v1/builds/' + build.id + '/buildBetaDetail');
+          const internalState = detail.attributes.internalBuildState;
+          console.log('TestFlight état interne', internalState);
+          if (!['READY_FOR_BETA_TESTING', 'IN_BETA_TESTING'].includes(internalState)) {
+            throw Error('Une étape Apple reste nécessaire avant de distribuer ce build');
+          }
+          const groupPath = '/v1/betaGroups/' + groups[0].id;
+          const assigned = async () => (await apple(groupPath + '/builds', { limit: 200 })).data.some(item => item.id === build.id);
+          if (!(await assigned())) {
+            await apple(groupPath + '/relationships/builds', {}, { data: [{ type: 'builds', id: build.id }] });
+          }
+          if (!(await assigned())) throw Error('Affectation non confirmée');
+          console.log('Build ' + build.id + ' confirmé dans Mes Garanties - Tests internes');
+          JS
+
   build-and-sign-ios:
     name: Compilation iOS signée (App Store / TestFlight)
-    if: ${{ github.event.repository.private == false && inputs.archived_build_5_envelope == '' && inputs.archived_build_6_envelope == '' }}
+    if: ${{ github.event.repository.private == false && inputs.archived_build_5_envelope == '' && inputs.archived_build_6_envelope == '' && !inputs.assign_internal_build_6 }}
     runs-on: macos-26-intel
     timeout-minutes: 60
 
