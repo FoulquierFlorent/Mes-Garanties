@@ -158,7 +158,7 @@ async function readPdfJs(bytes: Uint8Array): Promise<{text:string;incomplete:boo
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const { default: workerUrl } = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-  const task = pdfjs.getDocument({data:bytes.slice(),isEvalSupported:false,useSystemFonts:true,enableXfa:false});
+  const task = pdfjs.getDocument({data:bytes.slice(),useSystemFonts:true,enableXfa:false});
   try {
     const doc = await task.promise;
     const pages:string[] = [];
