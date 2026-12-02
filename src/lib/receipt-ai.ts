@@ -25,6 +25,8 @@ export function sanitizeAiReceipt(raw: unknown, categories: string[]): ScanField
     store: str(r["store"], 80),
     purchase_date: date(r["purchase_date"]),
     order_number: str(r["order_number"], 60),
+    invoice_number: str(r["invoice_number"], 60),
+    purchase_order_number: str(r["purchase_order_number"], 60),
     order_date: date(r["order_date"]),
     price,
     category: cat && categories.includes(cat) ? cat : undefined,
