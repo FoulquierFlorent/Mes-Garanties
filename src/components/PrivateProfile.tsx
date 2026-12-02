@@ -14,18 +14,31 @@ const EMPTY: P = { email: "", relation: "", phone: "", birth_date: "", address: 
 export function PrivateProfile({ userId }: { userId: string }) {
   const [p, setP] = useState<P>(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [loadedUser, setLoadedUser] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const ready = loadedUser === userId && !loadFailed;
   useEffect(() => {
-    supabase.from("member_profiles").select("*").eq("user_id", userId).maybeSingle().then(({ data }) => {
+    let active = true;
+    setLoadedUser(null);
+    setLoadFailed(false);
+    setP(EMPTY);
+    supabase.from("member_profiles").select("*").eq("user_id", userId).maybeSingle().then(({ data, error }) => {
+      if (!active) return;
+      if (error) { setLoadFailed(true); return; }
       if (data) setP({ email: data.email ?? "", relation: data.relation ?? "", phone: data.phone ?? "", birth_date: data.birth_date ?? "", address: data.address ?? "", notes: data.notes ?? "" });
-    });
+      setLoadedUser(userId);
+    }, () => { if (active) setLoadFailed(true); });
+    return () => { active = false; };
   }, [userId]);
   const set = (k: keyof P) => (e: { target: { value: string } }) => setP({ ...p, [k]: e.target.value });
   const save = async () => {
+    if (!ready || busy) return;
     setBusy(true);
     const { error } = await supabase.from("member_profiles").upsert({ user_id: userId, ...p, birth_date: p.birth_date || null, updated_at: new Date().toISOString() });
     setBusy(false);
     error ? toast.error("Enregistrement impossible") : toast.success("Informations privées enregistrées");
   };
+  if (!ready) return <p role="status">{loadFailed ? "Impossible de charger vos informations privées. Rouvrez cette page pour réessayer." : "Chargement des informations privées…"}</p>;
   return (
     <div>
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Lock className="h-3.5 w-3.5 text-accent" />Privé : visible uniquement par vous, jamais par les autres membres.</p>
