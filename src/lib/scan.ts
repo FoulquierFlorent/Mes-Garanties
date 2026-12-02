@@ -67,9 +67,9 @@ function findDate(text: string): string | undefined {
 
   for (const line of text.split(/\r?\n/)) {
     const normalized = fold(line);
-    if (/\b(?:expiration|echeance|fin de garantie|date de naissance|immatriculation|rcs|siret|conditions generales|livraison estimee)\b/.test(normalized) || (/\bdate de livraison\b/.test(normalized) && !/\bdate de (?:la )?facture\b/.test(normalized))) continue;
-    const score = /\b(?:date d['’ ]achat|achete le|date de vente|date de (?:la )?commande|commande\s*:|commande\s+[a-z0-9]+\s+du|passee le)\b/.test(normalized) || /\bcommande\s*:/.test(normalized) ? 4 :
-      /\b(?:date de (?:la )?facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
+    if (/\b(?:expiration|echeance|fin de garantie|date de naissance|immatriculation|rcs|siret|conditions generales|livraison estimee|livraison prevue|date d['’]expedition|bon de livraison)\b/.test(normalized) || (/\bdate de livraison\b/.test(normalized) && !/\bdate de (?:la )?facture\b/.test(normalized))) continue;
+    const score = /\b(?:date d['’ ]achat|achete le|date de vente|date de (?:la )?commande|commande\s*:|commande\s+[a-z0-9]+\s+du|passee le|passe le)\b/.test(normalized) || /\bcommande\s*:/.test(normalized) ? 4 :
+      /\b(?:date de (?:la )?facture|facture du|facture le|date facture|facture\s+[a-z0-9][a-z0-9 ./-]*\s+du)\b/.test(normalized) ? 3 :
       /\b(?:date de (?:la )?commande|commande du|commande le|passee le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
     const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
     for (const m of normalized.matchAll(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/g)) {
@@ -171,17 +171,24 @@ export function findOrderNumber(text: string): string | undefined {
 
 /** Montant total du ticket ("TOTAL 349,99 €", "Net à payer : 1 299,00"). */
 export function findTotal(text: string): string | undefined {
-  let best: { value: string; score: number } | undefined;
-  for (const line of text.split(/\r?\n/)) {
-    const n = fold(line);
-    if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|tva|ht\b|ecopart|eco-participation|frais de port|livraison/i.test(n)) continue;
-    const m = line.match(/(\d{1,3}(?:[ \u00a0.]\d{3})*|\d+)[,.](\d{2})(?!\d)/);
-    if (!m) continue;
-    const value = `${m[1]!.replace(/[ \u00a0.]/g, "")}.${m[2]}`;
-    const score = /total\s*ttc|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n) ? 3 : /total/i.test(n) ? 2 : 1;
-    if (!best || score > best.score) best = { value, score };
+  const candidates: { value: string; score: number }[] = [];
+  const lines = text.split(/\r?\n/);
+  const amounts = (line: string) => [...line.matchAll(/(\d{1,3}(?:[ \u00a0.]\d{3})*|\d+)[,.](\d{2})(?!\d)/g)].map(m => m[1]!.replace(/[ \u00a0.]/g, "") + "." + m[2]);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "", n = fold(line);
+    if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|ecopart|eco-participation|frais de port|livraison|remise|reduction/i.test(n)) continue;
+    const explicit = /total\s*ttc|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n);
+    const afterLabel = line.match(/(?:total\s*ttc|net\s*[àa]\s*payer|montant\s*ttc|total\s*[àa]\s*payer)\s*[:=]?\s*(.*)$/i)?.[1];
+    let values = amounts(afterLabel ?? line);
+    // A total label followed by an isolated amount on the next line is common in PDFs.
+    if (!values.length && explicit && /^\s*[\d ., ]+(?:€|EUR)?\s*$/i.test(lines[i + 1] ?? "")) values = amounts(lines[i + 1] ?? "");
+    if (values.length !== 1 || (!explicit && /\btva\b|\bht\b/.test(n))) continue;
+    const value = values[0];
+    if (value && Number(value) > 0) candidates.push({value, score: explicit ? 3 : /total/i.test(n) ? 2 : 1});
   }
-  return best?.value;
+  const score = Math.max(0, ...candidates.map(c => c.score));
+  const values = [...new Set(candidates.filter(c => c.score === score).map(c => c.value))];
+  return values.length === 1 ? values[0] : undefined;
 }
 
 /** Keeps detected product titles concise without losing brand or model. */
