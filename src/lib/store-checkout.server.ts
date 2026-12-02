@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { callStoreRpc } from "./store-db";
 
 export async function finishStoreCheckout(
   householdId: string,
@@ -6,7 +7,7 @@ export async function finishStoreCheckout(
   store: "apple" | "google",
   reservationId: string,
 ) {
-  const { error } = await supabaseAdmin.rpc("finish_store_checkout", {
+  const { error } = await callStoreRpc(supabaseAdmin, "finish_store_checkout", {
     _household_id: householdId,
     _purchaser_id: purchaserId,
     _store: store,
@@ -26,7 +27,7 @@ export async function reconcileStoreCheckout(confirmation: {
   reservationId?: string;
 }) {
   if (!Number.isFinite(confirmation.purchasedAt)) return;
-  const { error } = await supabaseAdmin.rpc("resolve_verified_store_checkout", {
+  const { error } = await callStoreRpc(supabaseAdmin, "resolve_verified_store_checkout", {
     _household_id: confirmation.householdId,
     _purchaser_id: confirmation.purchaserId,
     _store: confirmation.store,

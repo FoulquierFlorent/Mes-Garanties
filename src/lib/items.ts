@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { callStoreRpc } from "@/lib/store-db";
 import type { Tables } from "@/integrations/supabase/types";
 
 export type Item = Tables<"items">;
@@ -30,7 +31,7 @@ export const householdQuery = queryOptions({
     if (!m) return null;
     const [{ data: members }, { data: effectivePlan, error: planError }] = await Promise.all([
       supabase.from("household_members").select("user_id, email, display_name, color").eq("household_id", m.household_id),
-      supabase.rpc("get_household_effective_plan", { _household_id: m.household_id }),
+      callStoreRpc(supabase, "get_household_effective_plan", { _household_id: m.household_id }),
     ]);
     if (planError && planError.code !== "PGRST202") throw planError;
     const household = m.households as { id: string; name: string; invite_code: string; plan: string };

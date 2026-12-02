@@ -33,7 +33,7 @@ function AuthPage() {
   const [environment, setEnvironment] = useState<"unknown" | "production" | "staging">("unknown");
   const [nativeIos, setNativeIos] = useState(false);
   const showSocial = environment === "production" ||
-    (environment === "staging" && nativeIos && import.meta.env.VITE_STAGING_OAUTH_ENABLED === "true");
+    (environment === "staging" && nativeIos && import.meta.env["VITE_STAGING_OAUTH_ENABLED"] === "true");
   const navigate = useNavigate();
 
   useEffect(() => {

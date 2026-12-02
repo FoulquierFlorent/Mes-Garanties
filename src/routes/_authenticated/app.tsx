@@ -125,9 +125,11 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   function advanceBatch() {
     if (!batch?.pending.length) return false;
     const [next, ...pending] = batch.pending;
+    if (!next) return false;
     setBatch({ ...batch, pending, index: batch.index + 1 });
     // The same original is attached independently to each confirmed item.
-    applyScan({ ...next, purchase_date: next.purchase_date ?? (f.purchase_date || undefined) }, batch.file, batch.text);
+    const nextPurchaseDate = next.purchase_date ?? (f.purchase_date || undefined);
+    applyScan({ ...next, ...(nextPurchaseDate ? { purchase_date: nextPurchaseDate } : {}) }, batch.file, batch.text);
     setSavedItemId(null);
     setPhotos([]);
     setAlerts(ALERT_PRESETS.standard);

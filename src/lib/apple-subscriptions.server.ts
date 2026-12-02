@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { PlanId } from "./plans";
 import { canRecordStoreReviewPurchase, isStoreReviewDatabase } from "./store-review.server";
+import { callStoreRpc, fromStoreTable } from "./store-db";
 
 const bundleId = "com.mesgaranties.app";
 const environments = {
@@ -159,7 +160,7 @@ export async function recordAppleSubscription(
     throw new Error("apple_sandbox_write_refused");
   }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data: plan, error } = await supabaseAdmin.rpc("record_apple_household_entitlement", {
+  const { data: plan, error } = await callStoreRpc(supabaseAdmin, "record_apple_household_entitlement", {
     _household_id: householdId,
     _purchaser_id: purchaserId,
     _original_transaction_id: subscription.originalTransactionId,
@@ -208,7 +209,7 @@ export async function refreshAppleSubscriptionFromNotification(signedPayload: st
   const originalTransactionId = readNotificationHint(signedPayload);
   if (!originalTransactionId) return;
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data, error } = await supabaseAdmin.from("apple_household_entitlements")
+  const { data, error } = await fromStoreTable(supabaseAdmin, "apple_household_entitlements")
     .select("household_id, purchaser_id").eq("original_transaction_id", originalTransactionId).maybeSingle();
   if (error) throw new Error("apple_notification_lookup_failed");
   if (!data) return;

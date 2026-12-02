@@ -31,7 +31,7 @@ describe("lecture PDF locale dans le navigateur", () => {
 
   it("lit un fichier PDF localement via readLocalReceiptPdf hors iOS natif", async () => {
     const bytes = makePlainPdf(["Darty", "Date d'achat : 02/12/2026", "Dyson V15 Detect", "TOTAL 599,00 EUR"]);
-    const file = new File([bytes], "facture-dyson.pdf", { type: "application/pdf" });
+    const file = new File([new Uint8Array(bytes)], "facture-dyson.pdf", { type: "application/pdf" });
     const result = await readLocalReceiptPdf(file);
     expect(result.incomplete).toBe(false);
     expect(result.text).toContain("Dyson V15 Detect");

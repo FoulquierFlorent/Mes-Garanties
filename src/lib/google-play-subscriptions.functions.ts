@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { callStoreRpc, fromStoreTable } from "./store-db";
 
 const householdId = z.string().uuid();
 const purchaseToken = z.string().regex(/^[a-zA-Z0-9_.~-]{1,2048}$/);
@@ -24,14 +25,14 @@ export const startGooglePlayPurchase = createServerFn({ method: "POST" })
   }))
   .handler(async ({ context, data }) => {
     await requireOwner(context.supabase, data.householdId, context.userId);
-    const { data: allowed, error: eligibilityError } = await context.supabase.rpc("can_start_store_purchase", {
+    const { data: allowed, error: eligibilityError } = await callStoreRpc(context.supabase, "can_start_store_purchase", {
       _household_id: data.householdId,
       _store: "google",
       _replacing: Boolean(data.oldPurchaseToken),
     });
     if (eligibilityError) throw new Error("google_play_subscription_check_failed");
     if (!allowed) return { status: "already_subscribed" as const };
-    const { data: plan, error } = await context.supabase.rpc("get_household_effective_plan", {
+    const { data: plan, error } = await callStoreRpc(context.supabase, "get_household_effective_plan", {
       _household_id: data.householdId,
     });
     if (error || !plan) throw new Error("google_play_subscription_check_failed");
@@ -44,8 +45,8 @@ export const startGooglePlayPurchase = createServerFn({ method: "POST" })
         return { status: "already_subscribed" as const };
       }
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const { data: entitlement, error: entitlementError } = await supabaseAdmin
-        .from("google_play_household_entitlements").select("token_hash")
+      const { data: entitlement, error: entitlementError } = await fromStoreTable(supabaseAdmin, "google_play_household_entitlements")
+        .select("token_hash")
         .eq("token_hash", await googlePlayTokenHash(data.oldPurchaseToken))
         .eq("household_id", data.householdId).eq("purchaser_id", context.userId)
         .eq("active", true).eq("superseded", false).maybeSingle();
@@ -59,7 +60,7 @@ export const startGooglePlayPurchase = createServerFn({ method: "POST" })
       return { status: "already_subscribed" as const };
     }
     const accountReference = await googlePlayAccountReference(context.userId, data.householdId);
-    const { data: reservationId, error: reservationError } = await context.supabase.rpc("reserve_store_checkout", {
+    const { data: reservationId, error: reservationError } = await callStoreRpc(context.supabase, "reserve_store_checkout", {
       _household_id: data.householdId,
       _store: "google",
       _replacing: Boolean(oldProductId),

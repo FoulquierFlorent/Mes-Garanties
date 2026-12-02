@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { callStoreRpc } from "@/lib/store-db";
 import { CATEGORIES } from "@/lib/item-categories";
 import { sanitizeAiReceipt } from "@/lib/receipt-ai";
 
@@ -36,7 +37,7 @@ export const extractReceiptWithAi = createServerFn({ method: "POST" })
     const { data: membership, error: membershipError } = await context.supabase.from("household_members")
       .select("household_id").eq("user_id", context.userId).limit(1).maybeSingle();
     if (membershipError || !membership) return { fields: null, error: "La lecture IA distante est réservée aux offres payantes." };
-    const { data: plan, error: planError } = await context.supabase.rpc("get_household_effective_plan", { _household_id: membership.household_id });
+    const { data: plan, error: planError } = await callStoreRpc(context.supabase, "get_household_effective_plan", { _household_id: membership.household_id });
     if (planError || !plan || !["solo", "famille", "titane"].includes(plan)) {
       return { fields: null, error: "La lecture IA distante est réservée aux offres payantes." };
     }

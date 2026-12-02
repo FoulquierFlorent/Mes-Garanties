@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { callStoreRpc } from "./store-db";
 
 const subscriptionInput = z.object({
   householdId: z.string().uuid(),
@@ -16,7 +17,7 @@ export const startApplePurchase = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { checkAppleStoreConfiguration } = await import("./apple-subscriptions.server");
     await checkAppleStoreConfiguration();
-    const { data: reservationId, error } = await context.supabase.rpc("reserve_store_checkout", {
+    const { data: reservationId, error } = await callStoreRpc(context.supabase, "reserve_store_checkout", {
       _household_id: data.householdId,
       _store: "apple",
       _replacing: false,

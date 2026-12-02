@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { callStoreRpc } from "@/lib/store-db";
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
@@ -79,8 +80,9 @@ export const Route = createFileRoute("/api/exports/$type")({
           if (membershipError) return json("lecture_impossible", 500);
           if (!membership?.households) return json("foyer_requis", 403);
           const householdId = membership.household_id;
-          const { data: plan, error: planError } = await supabase
-            .rpc("get_household_effective_plan", { _household_id: householdId });
+          const { data: plan, error: planError } = await callStoreRpc(supabase, "get_household_effective_plan", {
+            _household_id: householdId,
+          });
           if (planError) return json("lecture_offre_impossible", 500);
           if (plan !== "gratuit") return json("offre_insuffisante", 403);
 
@@ -98,8 +100,9 @@ export const Route = createFileRoute("/api/exports/$type")({
             receipts: [],
             inventoryOnly: true,
           });
-          const { data: claimed, error: claimError } = await supabase
-            .rpc("claim_free_inventory_pdf", { _household_id: householdId });
+          const { data: claimed, error: claimError } = await callStoreRpc(supabase, "claim_free_inventory_pdf", {
+            _household_id: householdId,
+          });
           if (claimError?.code === "42501") return json("offre_insuffisante", 403);
           if (claimError) return json("export_impossible", 500);
           if (!claimed) return json("quota_pdf_mensuel_atteint", 429);
@@ -130,7 +133,7 @@ export const Route = createFileRoute("/api/exports/$type")({
             .maybeSingle();
           if (membershipError || !membership?.households) return json("foyer_requis", 403);
           const household = membership.households as unknown as { id: string; name: string; plan: PlanId };
-          const { data: effectivePlan, error: planError } = await supabase.rpc("get_household_effective_plan", {
+          const { data: effectivePlan, error: planError } = await callStoreRpc(supabase, "get_household_effective_plan", {
             _household_id: household.id,
           });
           if (planError && planError.code !== "PGRST202") return json("lecture_offre_impossible", 500);

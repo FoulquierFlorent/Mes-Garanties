@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { canRecordStoreReviewPurchase } from "./store-review.server";
+import { callStoreRpc, fromStoreTable } from "./store-db";
 
 const packageName = "com.mesgaranties.app";
 const publisherScope = "https://www.googleapis.com/auth/androidpublisher";
@@ -162,7 +163,7 @@ export async function recordGooglePlaySubscription(
   }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const tokenHash = await googlePlayTokenHash(token);
-  const { error } = await supabaseAdmin.rpc("record_google_play_household_entitlement", {
+  const { error } = await callStoreRpc(supabaseAdmin, "record_google_play_household_entitlement", {
     _household_id: householdId,
     _purchaser_id: userId,
     _token_hash: tokenHash,
@@ -187,7 +188,7 @@ export async function recordGooglePlaySubscription(
 
 export async function refreshGooglePlaySubscription(token: string) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { data, error } = await supabaseAdmin.from("google_play_household_entitlements")
+  const { data, error } = await fromStoreTable(supabaseAdmin, "google_play_household_entitlements")
     .select("household_id, purchaser_id").eq("token_hash", await googlePlayTokenHash(token))
     .eq("superseded", false).maybeSingle();
   if (error) throw new Error("google_play_entitlement_lookup_failed");

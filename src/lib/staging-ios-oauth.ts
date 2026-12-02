@@ -13,12 +13,12 @@ const Native = registerPlugin<StagingPlugin>("MesGarantiesOAuth");
 // A dedicated in-memory PKCE storage avoids changing the existing login/signup flow.
 // Only the final verified Supabase session is installed in the existing client.
 export async function signInWithStagingIOSOAuth(provider: OAuthProvider): Promise<OAuthResult> {
-  if (!isStagingOrigin(window.location.origin) || import.meta.env.VITE_STAGING_OAUTH_ENABLED !== "true" ||
+  if (!isStagingOrigin(window.location.origin) || import.meta.env["VITE_STAGING_OAUTH_ENABLED"] !== "true" ||
       (provider !== "apple" && provider !== "google")) {
     return { error: new Error("staging_oauth_disabled") };
   }
-  const url = String(import.meta.env.VITE_SUPABASE_URL ?? "").replace(/\/+$/, "");
-  const key = String(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "");
+  const url = String(import.meta.env["VITE_SUPABASE_URL"] ?? "").replace(/\/+$/, "");
+  const key = String(import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ?? "");
   if (url !== STAGING_SUPABASE_URL || !key.startsWith("sb_publishable_")) {
     return { error: new Error("invalid_staging_backend") };
   }

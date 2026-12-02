@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { callStoreRpcSingle } from "./store-db";
 
 export async function purchaseContext() {
   const { data: { session }, error } = await supabase.auth.getSession();
@@ -18,7 +19,7 @@ export async function purchaseContext() {
 
 export async function readStoreCheckoutState() {
   const { householdId } = await purchaseContext();
-  const { data, error } = await supabase.rpc("get_store_checkout_state", { _household_id: householdId }).maybeSingle();
+  const { data, error } = await callStoreRpcSingle(supabase, "get_store_checkout_state", { _household_id: householdId });
   if (error) throw new Error("Impossible de vérifier l’état des achats.");
   return data;
 }

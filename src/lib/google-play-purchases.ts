@@ -39,7 +39,10 @@ export async function buyGooglePlayProduct(offerId: string) {
   const { purchaseTokens } = await store.getPurchases();
   if (purchaseTokens.length > 1) return "already_subscribed" as const;
   const [oldPurchaseToken] = purchaseTokens;
-  const start = await startGooglePlayPurchase({ data: { householdId, productId, basePlanId, oldPurchaseToken }, headers });
+  const start = await startGooglePlayPurchase({
+    data: { householdId, productId, basePlanId, ...(oldPurchaseToken ? { oldPurchaseToken } : {}) },
+    headers,
+  });
   if (start.status !== "ready") return start.status;
   const { accountReference, oldProductId, reservationId } = start;
   if (Boolean(oldPurchaseToken) !== Boolean(oldProductId)) return "already_subscribed" as const;
@@ -51,7 +54,7 @@ export async function buyGooglePlayProduct(offerId: string) {
   if (result.status !== "purchased") return result.status;
 
   return checkGooglePlayPurchase({
-    data: { householdId, purchaseToken: result.purchaseToken, oldPurchaseToken },
+    data: { householdId, purchaseToken: result.purchaseToken, ...(oldPurchaseToken ? { oldPurchaseToken } : {}) },
     headers,
   });
 }

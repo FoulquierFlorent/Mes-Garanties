@@ -67,7 +67,9 @@ function findDate(text: string): string | undefined {
       /\b(?:date de commande|commande du|commande le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
     const months = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
     for (const m of normalized.matchAll(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/g)) {
-      const year = Number(m[3]), month = months.indexOf(m[2]) + 1, day = Number(m[1]);
+      const monthName = m[2];
+      if (!monthName) continue;
+      const year = Number(m[3]), month = months.indexOf(monthName) + 1, day = Number(m[1]);
       if (year < 1990 || year > 2100 || day < 1 || day > 31) continue;
       const iso = [String(year), String(month).padStart(2, "0"), String(day).padStart(2, "0")].join("-");
       if (new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10) === iso) candidates.push({ value: iso, score });
@@ -192,7 +194,8 @@ function explicitReceiptDetails(lines: string[]): ScanFields {
   ] as const;
   for (const [key, pattern] of labels) {
     const values = [...new Set(lines.filter(line => pattern.test(fold(line))).map(line => line.slice(line.search(/[:=]/) + 1).trim()).filter(v => v.length > 0 && v.length <= 100))];
-    if (values.length === 1) out[key] = values[0];
+    const first = values[0];
+    if (values.length === 1 && first) out[key] = first;
   }
   for (const [key, pattern] of warrantyLabels) {
     const values = [...new Set(lines.filter(line => pattern.test(fold(line))).map(line => {
@@ -203,10 +206,12 @@ function explicitReceiptDetails(lines: string[]): ScanFields {
       const years = Number(duration[1]) / (duration[2] === "mois" ? 12 : 1);
       return Number.isInteger(years) && years >= 1 && years <= 20 ? String(years) : undefined;
     }).filter(Boolean))];
-    if (values.length === 1) out[key] = values[0];
+    const first = values[0];
+    if (values.length === 1 && first) out[key] = first;
   }
   const conditions = [...new Set(lines.map(line => fold(line).match(/^(?:etat(?: du produit)?|condition)\s*:\s*(neuf|occasion|reconditionne)\b/)?.[1]).filter(Boolean))];
-  if (conditions.length === 1) out.condition = conditions[0] as ScanFields["condition"];
+  const firstCondition = conditions[0];
+  if (conditions.length === 1 && firstCondition) out.condition = firstCondition as NonNullable<ScanFields["condition"]>;
   return out;
 }
 
@@ -264,7 +269,7 @@ export function parseReceiptItems(text: string): ScanFields[] {
     const amounts = [...raw.matchAll(/(?:^|\s)(\d+(?:[ \u00a0]\d{3})*[,.]\d{2})(?=\s|€|$)/g)];
     if (amounts.length !== 1) continue;
     const match = raw.match(/^(.+?)\s+(\d+(?:[ \u00a0]\d{3})*[,.]\d{2})\s*(?:€|EUR)?$/i);
-    if (!match) continue;
+    if (!match?.[1] || !match[2]) continue;
     let name = match[1].trim();
     const quantity = name.match(/^(\d+)\s*[x×]\s*/i);
     if (quantity && Number(quantity[1]) !== 1) continue;
@@ -279,8 +284,12 @@ export function parseReceiptItems(text: string): ScanFields[] {
     const key = fold(name).replace(/\s+/g, " ");
     if (items.has(key)) { ambiguous.add(key); continue; }
     items.set(key, {
-      name: shortenProductTitle(name), category, brand: row.brand, price: price.toFixed(2),
-      store: shared.store, purchase_date: shared.purchase_date, order_number: shared.order_number, order_date: shared.order_date,
+      name: shortenProductTitle(name), category, price: price.toFixed(2),
+      ...(row.brand ? { brand: row.brand } : {}),
+      ...(shared.store ? { store: shared.store } : {}),
+      ...(shared.purchase_date ? { purchase_date: shared.purchase_date } : {}),
+      ...(shared.order_number ? { order_number: shared.order_number } : {}),
+      ...(shared.order_date ? { order_date: shared.order_date } : {}),
     });
   }
   for (const key of ambiguous) items.delete(key);

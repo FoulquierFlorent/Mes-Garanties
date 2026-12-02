@@ -94,7 +94,12 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
         const norm = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const localName = norm(localFields.name ?? ""), aiName = norm(ai.name ?? "");
         const sameProduct = localName && aiName && (localName === aiName || (Math.min(localName.length, aiName.length) >= 8 && (localName.includes(aiName) || aiName.includes(localName))));
-        const shared = { store: localFields.store, purchase_date: localFields.purchase_date, order_number: localFields.order_number, order_date: localFields.order_date };
+        const shared: ScanFields = {
+          ...(localFields.store ? { store: localFields.store } : {}),
+          ...(localFields.purchase_date ? { purchase_date: localFields.purchase_date } : {}),
+          ...(localFields.order_number ? { order_number: localFields.order_number } : {}),
+          ...(localFields.order_date ? { order_date: localFields.order_date } : {}),
+        };
         const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields };
         const aiCategory = resolveReceiptCategory(combined);
         const fields: ScanFields = aiCategory ? { ...combined, category: aiCategory } : { ...combined };

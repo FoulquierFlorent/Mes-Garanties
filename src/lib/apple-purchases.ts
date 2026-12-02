@@ -30,7 +30,7 @@ export const listAppleProducts = () => store.getProducts();
 
 async function confirmTransaction(context: Awaited<ReturnType<typeof purchaseContext>>, id: string, reservationId?: string) {
   const result = await checkAppleSubscription({
-    data: { householdId: context.householdId, originalTransactionId: id, ...(reservationId && { reservationId }) },
+    data: { householdId: context.householdId, originalTransactionId: id, ...(reservationId ? { reservationId } : {}) },
     headers: { Authorization: `Bearer ${context.session.access_token}` },
   });
   if (result?.persisted || (result?.active && !result.persisted)) {
