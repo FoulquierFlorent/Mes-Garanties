@@ -119,6 +119,12 @@ function referenceCandidates(line: string): string[] {
 
 /** Numéro de facture, de commande ou de ticket repéré sur son libellé, ou juste en dessous. */
 export function findOrderNumber(text: string): string | undefined {
+  // Explicit document labels also support bare numeric IDs and labels split by OCR.
+  const explicit = /(?:^|\n)\s*(?:(?:n[°ºo.]|numéro|numero|no\.?)\s*(?:de\s+)?(?:facture|commande)|(?:facture|commande|invoice|order)\s*(?:n[°ºo.]|numéro|numero|no\.?|number|#)?)[ \t]*[:#]?[ \t]*(?:\r?\n[ \t]*)?([A-Z0-9][A-Z0-9._/-]{2,39})(?=\s|$)/gi;
+  const matches = [...text.matchAll(explicit)].map(m => m[1]!).filter(v => isReference(v) && !/^\d+[.,]\d{2}$/.test(v));
+  const unique = [...new Set(matches)];
+  if (unique.length === 1) return unique[0];
+
   const lines = text.split(/\r?\n/);
   const passes = [/facture|invoice/i, ORDER_KEYWORD];
   for (const pattern of passes) {
@@ -151,7 +157,7 @@ export function findTotal(text: string): string | undefined {
 
 /** Keeps detected product titles concise without losing brand or model. */
 export function shortenProductTitle(name: string, maxLength = 65): string {
-  const normalized = name.replace(/\s+/g, " ").trim();
+  const normalized = name.replace(/\s+/g, " ").trim().replace(/\s+\d+\s+HT\b.*$/i, "").trim();
   // Remove explicit commercial suffixes, not model numbers or technical specifications.
   const suffix = normalized.search(/\s+(?:[-–—|,]\s*)?(?:livraison (?:gratuite|offerte|incluse)|offre promotionnelle|promotion exceptionnelle|garantie (?:commerciale |constructeur )?(?:de )?\d+\s*(?:ans?|mois)|prix TTC|vendu et expédié par)\b/i);
   const clean = suffix >= 4 ? normalized.slice(0, suffix).replace(/[\s,|–—-]+$/, "") : normalized;
