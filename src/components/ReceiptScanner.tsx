@@ -4,7 +4,7 @@ import { Camera, FileText, Image as ImageIcon } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { extractReceiptWithAi } from "@/lib/receipt-ai.functions";
-import { parseReceipt, parseReceiptItems, readReceiptText, type ScanFields } from "@/lib/scan";
+import { parseReceipt, parseReceiptItems, readReceiptText, shortenProductTitle, type ScanFields } from "@/lib/scan";
 import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
 import { resolveReceiptCategory } from "@/lib/item-categories";
 
@@ -101,6 +101,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           ...(localFields.order_date ? { order_date: localFields.order_date } : {}),
         };
         const combined = ai.name ? { ...(sameProduct ? localFields : shared), ...ai } : { ...localFields };
+        if (combined.name) combined.name = shortenProductTitle(combined.name);
         const aiCategory = resolveReceiptCategory(combined);
         const fields: ScanFields = aiCategory ? { ...combined, category: aiCategory } : { ...combined };
         onResult(fields, file, text);
