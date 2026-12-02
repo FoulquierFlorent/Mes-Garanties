@@ -59,9 +59,12 @@ const CATEGORY_HINTS: Array<[string, string[]]> = [
 /** Reject administrative dates and invalid calendar days. Prefer explicitly labelled purchase dates. */
 function findDate(text: string): string | undefined {
   const candidates: { value: string; score: number }[] = [];
+  // A date on the next line belongs to its explicit document label.
+  text = text.replace(/((?:date de (?:la )?(?:commande|facture)|commande\s*:[^\r\n]+|facture(?:\/invoice)?\s*:[^\r\n]+))[ \t]*\r?\n[ \t]*(?:du\s*:\s*)?(?=\d)/gi, "$1 ");
+
   for (const line of text.split(/\r?\n/)) {
     const normalized = fold(line);
-    if (/\b(?:expiration|echeance|fin de garantie|date de livraison|date de naissance|immatriculation|rcs|siret|conditions generales)\b/.test(normalized)) continue;
+    if (/\b(?:expiration|echeance|fin de garantie|date de naissance|immatriculation|rcs|siret|conditions generales|livraison estimee)\b/.test(normalized) || (/\bdate de livraison\b/.test(normalized) && !/\bdate de (?:la )?facture\b/.test(normalized))) continue;
     const score = /\b(?:date d['’ ]achat|achete le|date de vente)\b/.test(normalized) ? 4 :
       /\b(?:date de (?:la )?facture|facture du|facture le|date facture)\b/.test(normalized) ? 3 :
       /\b(?:date de (?:la )?commande|commande du|commande le|passee le|facture|ticket|date|le)\b/.test(normalized) ? 2 : 1;
