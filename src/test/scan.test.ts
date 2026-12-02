@@ -78,3 +78,26 @@ describe("prix lu sur le ticket", () => {
     expect(parseReceipt("TVA 20% 58,33\nTOTAL 1 299,90 €\n").price).toBe("1299.90");
   });
 });
+
+describe("factures avec publicité et dates manquantes", () => {
+  it("choisit la bouilloire et non la rubrique téléphonique", () => {
+    const fields = parseReceipt("BOULANGER\nPar Téléphone\nService après vente\nRÉFÉRENCE DE L’ACHAT\nEncaissé au nom et pour le compte de\nBOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA\nTOTAL TTC (Euros) 29,99\nMerci de votre visite");
+    expect(fields).toMatchObject({ name: "BOUILLOIRE À TEMPÉRATURE RÉGLABLE SENYA", brand: "Senya", store: "Boulanger", category: "Électroménager", price: "29.99" });
+    expect(fields.purchase_date).toBeUndefined();
+  });
+  it("ne transforme pas une rubrique publicitaire en article", () => {
+    expect(parseReceipt("Boulanger\nPar Téléphone\nService après vente\nSuivi de commande").name).toBeUndefined();
+  });
+  it("préfère la date d'achat à la date d'échéance", () => {
+    expect(parseReceipt("Échéance 14/03/2028\nDate d'achat 14/03/2026\nBouilloire Senya").purchase_date).toBe("2026-03-14");
+  });
+  it("écarte une date impossible", () => {
+    expect(parseReceipt("Date 31/02/2026\nBouilloire Senya").purchase_date).toBeUndefined();
+  });
+  it("demande confirmation quand deux dates ont la même priorité", () => {
+    expect(parseReceipt("Date 03/03/2026\nDate 04/03/2026").purchase_date).toBeUndefined();
+  });
+  it("conserve un téléphone réellement acheté", () => {
+    expect(parseReceipt("Darty\nTéléphone Samsung Galaxy S24\nTOTAL 499,99").name).toMatch(/Galaxy S24/);
+  });
+});
