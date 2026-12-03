@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { getOpenAiReceiptAvailability, analyzeReceiptWithOpenAi } from "@/lib/receipt-openai.functions";
 import { toast } from "sonner";
 import { Camera, FileText, Image as ImageIcon } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
@@ -26,6 +27,17 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const [filled, setFilled] = useState<string | null>(null);
   const [detected, setDetected] = useState<[string, string][] | null>(null);
   const extractAi = useServerFn(extractReceiptWithAi);
+  const getOpenAi = useServerFn(getOpenAiReceiptAvailability);
+  const analyzeOpenAi = useServerFn(analyzeReceiptWithOpenAi);
+  const [openAiAvailable,setOpenAiAvailable]=useState(false);
+  const [openAiConsent,setOpenAiConsent]=useState(false);
+  const statusRef=useRef(getOpenAi);
+  statusRef.current=getOpenAi;
+  useEffect(()=>{
+    let active=true;
+    void statusRef.current().then(result=>{if(active)setOpenAiAvailable(result.enabled);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[]);
 
   function describe(fields: ScanFields): [string, string][] {
     const fr = (d?: string) => d && d.split("-").reverse().join("/");
@@ -68,6 +80,21 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
 
     const isPdf = isReceiptPdf(file);
     try {
+      if(openAiAvailable && openAiConsent){
+        try{
+          const dataUrl=isPdf?await toDataUrl(new Blob([file],{type:"application/pdf"})):await shrinkImage(file);
+          if(dataUrl.length>8_000_000)throw new Error("Document trop lourd pour OpenAI.");
+          const result=await analyzeOpenAi({data:{dataUrl,consent:true}});
+          if(result.items.length && result.items[0]){
+            const [first,...remaining]=result.items;
+            onResult(first,file,"",remaining);
+            setDetected(describe(first));
+            setFilled("Analyse OpenAI — "+result.items.length+" article(s). Vérifiez les informations avant l’enregistrement.");
+            return;
+          }
+          toast.message(result.error ?? "Analyse OpenAI indisponible : lecture locale.");
+        }catch{toast.message("Analyse OpenAI indisponible : lecture locale.");}
+      }
       let text = "";
       let partialPdf = false;
       if (isPdf) {
@@ -88,7 +115,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
+      const needsAi = !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
       const ai = needsAi ? await tryAi(file) : null;
       if (ai) {
         const combined = mergeReceiptFields(localFields, ai);
@@ -130,6 +157,10 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           ? "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."
           : "La lecture intelligente extrait les informations des photos et des factures PDF. Vérifiez-les avant l’enregistrement."}
       </p>
+      {openAiAvailable && <label className="mt-3 flex items-start gap-2 rounded-md border p-3 text-sm">
+        <input type="checkbox" className="mt-1" checked={openAiConsent} disabled={busy||disabled} onChange={e=>setOpenAiConsent(e.target.checked)} />
+        <span><strong>Analyser avec OpenAI (essai)</strong><span className="mt-1 block text-xs text-muted-foreground">Le justificatif sera transmis à OpenAI pour en extraire les informations. Décochez pour conserver la lecture locale. Vérifiez le résultat avant de l’enregistrer.</span></span>
+      </label>}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => camera.current?.click()}>
           <Camera className="h-4 w-4" />Ticket

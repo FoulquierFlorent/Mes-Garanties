@@ -1,0 +1,24 @@
+name: OpenAI receipt pilot validation
+on:
+  push:
+    branches: [fix/openai-receipt-staging]
+    paths: ["src/**",".github/workflows/openai-receipt-validation.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: openai-receipt-validation
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: bunx --no-install tsc --noEmit
+      - run: bun run build
