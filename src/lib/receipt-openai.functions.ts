@@ -20,7 +20,7 @@ async function availability(supabase: {auth:{getUser:(jwt?:string)=>Promise<{dat
 
 export const getOpenAiReceiptAvailability=createServerFn({method:"GET"})
   .middleware([requireSupabaseAuth])
-  .handler(async ({context})=>availability(context.supabase));
+  .handler(async ({context})=>({enabled:(await availability(context.supabase)).enabled}));
 
 export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
   .middleware([requireSupabaseAuth])
@@ -30,12 +30,12 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
     if(!dataUrls)throw new Error("Sélectionnez un PDF ou 1 à 5 images du même justificatif, 8 Mo maximum après encodage.");
     return {dataUrls};
   })
-  .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null;warning?:string;usage?:{input:number;output:number;cached:number}}>=>{
-    if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse OpenAI indisponible pour ce compte."};
+  .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null;warning?:string}>=>{
+    if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse intelligente indisponible."};
     const started=Date.now();
-    const timeout=AbortSignal.timeout(90_000);
     let stage:"request"|"network"|"response"="request";
     try{
+      const timeout=AbortSignal.timeout(90_000);
       const body=JSON.stringify(openAiReceiptRequest(data.dataUrls));
       stage="network";
       const response=await fetch("https://api.openai.com/v1/responses",{
@@ -48,21 +48,23 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
       // Never log headers, document contents, customer details or provider error bodies.
       console.info("OpenAI receipt HTTP",response.status,"elapsed_ms",elapsed);
       if(!response.ok){
-        return {items:[],error:response.status===429?"Quota OpenAI atteint ou crédit insuffisant.":response.status===401?"Clé OpenAI non valide.":response.status===403?"Permission OpenAI refusée : vérifier Responses / Write.":response.status===404?"Modèle OpenAI indisponible pour ce projet.":response.status===400?"Requête OpenAI refusée (format ou modèle).":"Analyse OpenAI indisponible (HTTP "+response.status+")."};
+        return {items:[],error:"Analyse intelligente indisponible."};
       }
       const raw=await response.json();
       const result=inspectOpenAiReceiptResponse(raw);
       const usage=receiptTokenUsage(raw);
       if(usage)console.info("OpenAI receipt token usage",usage.input,usage.output,usage.cached);
       console.info("OpenAI receipt result",result.reason,"item_count",result.items.length);
-      const errors={ok:null,incomplete:"Réponse OpenAI incomplète (limite de génération ou filtrage).",refusal:"OpenAI a refusé cette analyse.",invalid_response:"Format de réponse OpenAI inattendu.",empty:"OpenAI n’a identifié aucun produit sur le document.",invalid_items:"La réponse contient une désignation d’article manquante ou invalide."};
-      return {items:result.items,error:errors[result.reason],...(result.warning?{warning:result.warning}:{}),...(usage?{usage}:{})};
+      return {
+        items:result.items,
+        error:result.items.length ? null : "Aucun article identifiable.",
+        ...(result.warning ? {warning:result.warning} : {}),
+      };
     }catch(error){
       const seconds=Math.round((Date.now()-started)/1000);
       const errorName=error instanceof Error?error.name:"Unknown";
       const safeName=["AbortError","TimeoutError","TypeError","SyntaxError","RangeError"].includes(errorName)?errorName:"Other";
       console.warn("OpenAI receipt failure",stage,safeName,"elapsed_s",seconds);
-      const reason=timeout.aborted||safeName==="TimeoutError"?"Délai de réponse dépassé":stage==="network"?"Connexion Cloudflare vers OpenAI interrompue":stage==="response"?"Réponse OpenAI impossible à lire":"Préparation de la demande impossible";
-      return {items:[],error:reason+" ("+seconds+" s, "+safeName+")."};
+      return {items:[],error:"Analyse intelligente indisponible."};
     }
   });

@@ -33,18 +33,21 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const extractAi = useServerFn(extractReceiptWithAi);
   const getOpenAi = useServerFn(getOpenAiReceiptAvailability);
   const analyzeOpenAi = useServerFn(analyzeReceiptWithOpenAi);
-  const [openAiAvailable,setOpenAiAvailable]=useState(false);
-  const [openAiConsent,setOpenAiConsent]=useState(false);
-  const [openAiStatus,setOpenAiStatus]=useState("checking");
-  const [openAiError,setOpenAiError]=useState<string|null>(null);
-  const [openAiUsage,setOpenAiUsage]=useState<{input:number;output:number;cached:number}|null>(null);
-  const statusRef=useRef(getOpenAi);
-  statusRef.current=getOpenAi;
-  useEffect(()=>{
-    let active=true;
-    void statusRef.current().then(result=>{if(active){setOpenAiAvailable(result.enabled);setOpenAiStatus(result.reason ?? (result.enabled?"ready":"configuration"));}}).catch(()=>{if(active)setOpenAiStatus("connection");});
-    return ()=>{active=false;};
-  },[]);
+  const [openAiAvailable, setOpenAiAvailable] = useState<boolean | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [failedFiles, setFailedFiles] = useState<File[]>([]);
+  const statusRef = useRef(getOpenAi);
+  statusRef.current = getOpenAi;
+  useEffect(() => {
+    let current = true;
+    void statusRef.current().then(result => {
+      if (current) setOpenAiAvailable(result.enabled);
+    }).catch(() => {
+      if (current) setOpenAiAvailable(false);
+    });
+    return () => { current = false; };
+  }, []);
+  const inputDisabled = busy || disabled || openAiAvailable === null;
 
   function describe(fields: ScanFields): [string, string][] {
     const fr = (d?: string) => d && d.split("-").reverse().join("/");
@@ -65,7 +68,6 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       const dataUrl = isReceiptPdf(file) ? await toDataUrl(new Blob([file], { type: "application/pdf" })) : await shrinkImage(file);
       if (dataUrl.length > 8_000_000) return null;
       const r = await extractAi({ data: { dataUrl, filename: file.name } });
-      if (r.error) toast.message(r.error);
       return r.fields && Object.keys(r.fields).length ? r.fields : null;
     } catch {
       return null;
@@ -76,12 +78,13 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     for (const r of [camera, gallery, pdf]) if (r.current) r.current.value = "";
   }
 
-  async function handle(list: FileList | null) {
+  async function handle(list: FileList | readonly File[] | null) {
     const files = Array.from(list ?? []);
     const file = files[0];
-    if (!file || running.current) return;
-    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && (!openAiAvailable || !openAiConsent || files.some(isReceiptPdf)))) {
-      setOpenAiError("Sélectionnez jusqu’à 5 captures du même justificatif avec OpenAI activé, ou un seul fichier en lecture locale.");
+    if (!file || running.current || disabled || openAiAvailable === null) return;
+    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && (!openAiAvailable || files.some(isReceiptPdf)))) {
+      setFailedFiles([]);
+      setScanError(openAiAvailable ? "Sélectionnez un PDF ou jusqu’à 5 images du même justificatif." : "Sélectionnez un fichier à la fois pour la lecture sur cet appareil.");
       clearInputs();
       return;
     }
@@ -91,12 +94,12 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     setExtracted(null);
     setFilled(null);
     setDetected(null);
-    setOpenAiError(null);
-    setOpenAiUsage(null);
+    setScanError(null);
+    setFailedFiles([]);
 
     const isPdf = isReceiptPdf(file);
     try {
-      if(openAiAvailable && openAiConsent){
+      if (openAiAvailable) {
         try{
           const dataUrls: string[] = [];
           for (const source of files) {
@@ -104,23 +107,26 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           }
           if(!active.current)return;
           if(dataUrls.reduce((sum,url)=>sum+url.length,0)>MAX_RECEIPT_DATA_LENGTH){
-            setOpenAiError("Les captures sont trop lourdes. Sélectionnez moins de pages ou des images plus légères.");
+            setFailedFiles(files);
+            setScanError("Les captures sont trop lourdes. Sélectionnez moins de pages ou des images plus légères.");
             return;
           }
           const result=await analyzeOpenAi({data:files.length===1?{dataUrl:dataUrls[0]!,consent:true}:{dataUrls,consent:true}});
           if(!active.current)return;
-          setOpenAiUsage(result.usage ?? null);
           if(result.items.length && result.items[0]){
             const [first,...remaining]=result.items;
             if(files.length===1)onResult(first,file,"",remaining);
             else onResult(first,file,"",remaining,files.slice(1));
             setDetected(describe(first));
-            setFilled("Analyse OpenAI — "+result.items.length+" article(s). Vérifiez les informations avant l’enregistrement."+(result.warning?" "+result.warning:""));
+            setFilled("Vérifiez les informations détectées avant l’enregistrement." + (result.warning ? " " + result.warning : ""));
             return;
           }
-          setOpenAiError(result.error ?? "OpenAI n’a retourné aucun article.");
-          return;
-        }catch{setOpenAiError("La demande OpenAI a échoué. Vérifiez la connexion ou le format du document.");return;}
+        } catch { /* The same recovery options apply to transport failures. */ }
+        if (active.current) {
+          setFailedFiles(files);
+          setScanError("Impossible de lire ce justificatif automatiquement. Vous pouvez réessayer ou compléter la fiche à la main.");
+        }
+        return;
       }
       let text = "";
       let partialPdf = false;
@@ -183,38 +189,44 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     <div className="rounded-lg border border-dashed p-3">
       <p className="text-sm font-medium">Scanner un justificatif</p>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        {scanPhotosLocally
-          ? "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."
-          : "La lecture intelligente extrait les informations des photos et des factures PDF. Vérifiez-les avant l’enregistrement."}
+        {openAiAvailable === null
+          ? "Préparation du scanner…"
+          : openAiAvailable || !scanPhotosLocally
+            ? "En important un justificatif ici, vous le transmettez à notre prestataire d’analyse pour en extraire les informations. Vérifiez le résultat avant de l’enregistrer."
+            : "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."}
       </p>
-      <p className="mt-2 text-xs" role="status">OpenAI : {({
-        checking:"vérification de la connexion…",ready:"disponible — cochez la case pour l’utiliser",
-        configuration:"configuration serveur incomplète",environment:"non activé sur cet environnement",
-        session:"session non reconnue — reconnectez-vous",verification:"adresse e-mail non confirmée",
-        account:"compte non autorisé pour cet essai",connection:"connexion au serveur impossible"
-      } as Record<string,string>)[openAiStatus] ?? "indisponible"}</p>
-      {openAiAvailable && <label className="mt-3 flex items-start gap-2 rounded-md border p-3 text-sm">
-        <input type="checkbox" className="mt-1" checked={openAiConsent} disabled={busy||disabled} onChange={e=>setOpenAiConsent(e.target.checked)} />
-        <span><strong>Analyser avec OpenAI (essai)</strong><span className="mt-1 block text-xs text-muted-foreground">Le justificatif sera transmis à OpenAI pour en extraire les informations. Décochez pour conserver la lecture locale. Vérifiez le résultat avant de l’enregistrer.</span></span>
-      </label>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => camera.current?.click()}>
+        <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => camera.current?.click()}>
           <Camera className="h-4 w-4" />Ticket
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => gallery.current?.click()}>
+        <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => gallery.current?.click()}>
           <ImageIcon className="h-4 w-4" />Galerie
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={() => pdf.current?.click()}>
+        <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => pdf.current?.click()}>
           <FileText className="h-4 w-4" />Facture PDF
         </Button>
       </div>
-      <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
-      <input ref={gallery} type="file" accept="image/*" multiple={openAiAvailable && openAiConsent} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
-      <input ref={pdf} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
-      {openAiAvailable && openAiConsent && <p className="mt-1 text-xs text-muted-foreground">Galerie : sélectionnez de 1 à 5 captures du même justificatif. Elles seront analysées ensemble et jointes à la fiche.</p>}
-      {openAiError && !busy && <p role="alert" className="mt-2 rounded-md border border-destructive p-3 text-sm text-destructive">Échec OpenAI : {openAiError} Aucun résultat local n’a été substitué. Réessayez ou décochez la case pour utiliser le scanner local.</p>}
-      {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{openAiAvailable && openAiConsent ? "Analyse OpenAI en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
-      {openAiUsage && !busy && <p className="mt-2 text-xs text-muted-foreground">Consommation OpenAI : {openAiUsage.input} tokens en entrée, {openAiUsage.output} en sortie{openAiUsage.cached ? " (dont "+openAiUsage.cached+" en cache côté entrée)" : ""}. Consultez OpenAI Platform pour le montant facturé.</p>}
+      <input ref={camera} type="file" accept="image/*" capture="environment" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
+      <input ref={gallery} type="file" accept="image/*" multiple={openAiAvailable === true} disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
+      <input ref={pdf} type="file" accept="application/pdf,.pdf" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
+      {openAiAvailable && <p className="mt-1 text-xs text-muted-foreground">Galerie : sélectionnez jusqu’à 5 captures du même justificatif. Elles seront analysées ensemble et jointes à la fiche.</p>}
+      {scanError && !busy && (
+        <div className="mt-2 space-y-2 rounded-md border p-3 text-sm">
+          <p role="alert">{scanError}</p>
+          {failedFiles.length > 0 && <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={inputDisabled} onClick={() => void handle(failedFiles)}>Réessayer</Button>
+            <Button type="button" variant="ghost" size="sm" disabled={inputDisabled} onClick={() => {
+              const [first, ...others] = failedFiles;
+              if (!first) return;
+              onResult({}, first, "", [], others);
+              setFailedFiles([]);
+              setScanError(null);
+              setFilled("Justificatif joint. Complétez la fiche à la main.");
+            }}>Compléter la fiche</Button>
+          </div>}
+        </div>
+      )}
+      {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{openAiAvailable ? "Analyse intelligente en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
       {filled && !busy && <p className="mt-2 text-sm text-success">{filled}</p>}
       {detected && !busy && (
         <dl aria-label="Informations détectées" className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/60 p-2 text-sm">

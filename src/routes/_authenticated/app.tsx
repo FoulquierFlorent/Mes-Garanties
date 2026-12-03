@@ -100,14 +100,14 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   setScanText(text);
   setF((prev) => ({
     ...prev,
-    name: fields.name || "",
+    name: (fields.name || "").trim().slice(0, 50).trimEnd(),
     brand: fields.brand || "",
     store: fields.store || "",
     purchase_date: fields.purchase_date || "",
     order_number: fields.invoice_number || fields.order_number || fields.purchase_order_number || "",
     order_date: fields.order_date || "",
     price: fields.price || "",
-    description: [fields.invoice_number && "N° de facture : " + fields.invoice_number, fields.purchase_order_number && "N° de commande : " + fields.purchase_order_number, fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
+    description: [fields.name && fields.name.trim().length > 50 && "Intitulé complet : " + fields.name.trim(), fields.invoice_number && "N° de facture : " + fields.invoice_number, fields.purchase_order_number && "N° de commande : " + fields.purchase_order_number, fields.model && "Modèle : " + fields.model, fields.product_reference && "Référence produit : " + fields.product_reference, fields.serial_number && "Numéro de série : " + fields.serial_number].filter(Boolean).join("\n"),
     warranty_months: prev.warranty_months,
   }));
   // A new scan replaces old suggestions, but is still fully editable before saving.
@@ -174,6 +174,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       let itemId = savedItemId;
       if (!itemId) {
         if (!f.name.trim() || !f.purchase_date) throw new Error("receipt_fields_required");
+        if (f.name.trim().length > 50) throw new Error("item_name_too_long");
         const { data, error } = await supabase.from("items").insert({ ...f, order_number: f.order_number.trim() || null, order_date: f.order_date || null, price: f.price.trim() ? Number(f.price.replace(",", ".")) : null, alerts, category, household_id: householdId, store_warranty_years: storeYears, brand_warranty_years: brandYears, constructor_warranty_years: constructorYears, extension_warranty_years: extensionYears, repair_warranty_years: repairYears, warranty_details: buildDetails() }).select("id").single();
         if (error) throw error;
         itemId = data.id;
@@ -224,7 +225,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
     onError: (error) => {
       qc.invalidateQueries({ queryKey: ["items"] });
-      if (error.message === "receipt_upload_failed") { setDetailsOpen(true); toast.error("Objet enregistré, mais justificatif non joint. Réessayez l’envoi ou ajoutez-le depuis la fiche."); } else if (error.message === "receipt_fields_required") { toast.error("Renseignez le nom de l’objet et la date d’achat avant de l’enregistrer."); } else if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
+      if (error.message === "receipt_upload_failed") { setDetailsOpen(true); toast.error("Objet enregistré, mais justificatif non joint. Réessayez l’envoi ou ajoutez-le depuis la fiche."); } else if (error.message === "receipt_fields_required") { toast.error("Renseignez le nom de l’objet et la date d’achat avant de l’enregistrer."); } else if (error.message === "item_name_too_long") { toast.error("Le nom doit contenir au maximum 50 caractères."); } else if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
     },
   });
   return (
@@ -261,9 +262,29 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             </div>
           )}
           <fieldset disabled={m.isPending || savedItemId !== null} className="min-w-0 space-y-4">
-          <div className="space-y-1.5"><Label htmlFor="new-name">Nom</Label><Input id="new-name" className="h-11" required placeholder="Lave-linge" value={f.name} onChange={(e) => { const name = e.target.value; setF({ ...f, name }); if (!categoryManual) setCategory(inferProductCategory(name) ?? "Autre"); }} /></div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-name">Nom</Label>
+            <Input id="new-name" className="h-11" maxLength={50} required placeholder="Lave-linge" value={f.name}
+              onChange={(e) => {
+                const name = e.target.value;
+                setF((previous) => ({ ...previous, name }));
+                if (!categoryManual) setCategory(inferProductCategory(name) ?? "Autre");
+              }}
+              onPaste={(e) => {
+                const input = e.currentTarget;
+                const start = input.selectionStart ?? f.name.length;
+                const end = input.selectionEnd ?? start;
+                const pasted = e.clipboardData.getData("text").replace(/\s+/g, " ");
+                const fullName = (f.name.slice(0, start) + pasted + f.name.slice(end)).trim();
+                if (fullName.length <= 50) return;
+                e.preventDefault();
+                const name = fullName.slice(0, 50).trimEnd();
+                setF((previous) => ({ ...previous, name, description: [previous.description, "Intitulé complet : " + fullName].filter(Boolean).join("\n") }));
+                if (!categoryManual) setCategory(inferProductCategory(fullName) ?? "Autre");
+              }} />
+          </div>
           <div className="space-y-1.5"><Label>Catégorie</Label>
-            <CategoryPicker category={category} onCategory={(c) => { setCategory(c); setCategoryManual(true); }} name={f.name} onType={(t) => { setCategoryManual(true); setF((prev) => ({ ...prev, name: t })); }} />
+            <CategoryPicker category={category} onCategory={(c) => { setCategory(c); setCategoryManual(true); }} name={f.name} onType={(t) => { setCategoryManual(true); setF((prev) => ({ ...prev, name: t.slice(0, 50) })); }} />
             {!categoryManual && category === "Autre" && <p className="text-xs text-muted-foreground">Catégorie non reconnue : vous pouvez la choisir ou conserver « Autre ».</p>}
           </div>
           <div className="space-y-1.5"><Label htmlFor="new-date">Date d'achat</Label><Input id="new-date" className="h-11" type="date" required value={f.purchase_date} onChange={(e) => setF({ ...f, purchase_date: e.target.value })} /></div>

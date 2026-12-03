@@ -74,7 +74,9 @@ export function ProductPhotoSuggestion({reference,brand,model,localOnly,disabled
     if (localOnly) return null;
     if (isbnCoverUrl(reference)) return {isbn:reference};
     const barcode = validProductBarcode(reference);
-    return barcode ? {barcode} : null;
+    if (barcode) return {barcode};
+    const identity = productModelQuery(brand, model);
+    return identity ? {brand:identity.brand, model:identity.model} : null;
   });
   const codeValid = !!isbnCoverUrl(code) || !!validProductBarcode(code);
   const modelValid = !!productModelQuery(searchBrand,searchModel);

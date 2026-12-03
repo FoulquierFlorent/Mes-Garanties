@@ -4,9 +4,9 @@ import { ReceiptSummary } from "@/components/ReceiptSummary";
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import { toast } from "sonner";
-import { ArrowLeft, Copy, Printer, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Copy, Pencil, Printer, TriangleAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { itemsQuery, householdQuery, fmt, todayISO, RETURN_LABELS, formatPrice } from "@/lib/items";
 import { itemWarranties, yearsLabel, WARRANTY_LABELS } from "@/lib/warranty";
@@ -33,6 +33,19 @@ export const Route = createFileRoute("/_authenticated/objet/$id")({
   component: ItemPage,
 });
 
+type InfoKey = "identity" | "description" | "purchase" | "price";
+function InfoCard({title,editing,busy,onEdit,children}: {title:string;editing:boolean;busy:boolean;onEdit:()=>void;children:ReactNode}) {
+  return <section className="min-w-0 rounded-lg border bg-card p-4">
+    <div className="mb-3 flex min-w-0 items-center justify-between gap-2">
+      <h2 className="min-w-0 text-lg font-medium [overflow-wrap:anywhere]">{title}</h2>
+      <Button type="button" variant="ghost" size="icon" className="h-10 w-10 shrink-0" disabled={busy} onClick={onEdit} aria-label={(editing?"Annuler : ":"Modifier : ")+title} title={editing?"Annuler":"Modifier"}>{editing?<span aria-hidden="true" className="text-xl">×</span>:<Pencil className="h-4 w-4" aria-hidden="true"/>}</Button>
+    </div>
+    {children}
+  </section>;
+}
+function InfoValue({label,value}: {label:string;value?:ReactNode}) {
+  return <div className="min-w-0 space-y-1"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="min-w-0 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{value||"Non renseigné"}</dd></div>;
+}
 function ItemPage() {
   const { id } = Route.useParams();
   const { data: items } = useSuspenseQuery(itemsQuery);
@@ -81,6 +94,8 @@ function ItemPage() {
   }, [item?.id, item?.warranty_months, item?.store_warranty_years, item?.brand_warranty_years, item?.constructor_warranty_years, item?.extension_warranty_years, item?.repair_warranty_years]);
   const [identity, setIdentity] = useState({ name: item?.name ?? "", category: item?.category ?? "Autre", brand: item?.brand ?? "", store: item?.store ?? "" });
   const [savingIdentity, setSavingIdentity] = useState(false);
+  const [editingInfo,setEditingInfo]=useState<InfoKey|null>(null);
+  useEffect(()=>setEditingInfo(null),[item?.id]);
   useEffect(() => {
     setIdentity({ name: item?.name ?? "", category: item?.category ?? "Autre", brand: item?.brand ?? "", store: item?.store ?? "" });
   }, [item?.id, item?.name, item?.category, item?.brand, item?.store]);
@@ -203,14 +218,28 @@ function ItemPage() {
     await qc.invalidateQueries({ queryKey: ["items"] });
     toast.success("Objet attribué au membre");
   }
+  const infoBusy=savingIdentity||savingPurchase||savingPrice||savingDescription;
+  function editInfo(section:InfoKey) {
+    if(infoBusy||!item)return;
+    setIdentity({name:item.name,category:item.category??"Autre",brand:item.brand??"",store:item.store??""});
+    setPrice(item.price!=null?String(item.price):"");
+    setDescription(item.description??"");
+    setOrderNumber(item.order_number??"");
+    setPurchaseDate(item.purchase_date??"");
+    setOrderDate(item.order_date??"");
+    setEditingInfo(previous=>previous===section?null:section);
+  }
   async function saveIdentity() {
+    if (!item) return;
     const name = identity.name.trim(), category = identity.category.trim();
     if (!name || !category) { toast.error("Le nom et la catégorie sont obligatoires"); return; }
+    if(name!==item.name&&name.length>50){toast.error("Le nom doit contenir au maximum 50 caractères");return;}
     setSavingIdentity(true);
     try {
       const { data, error } = await supabase.from("items").update({ name, category, brand: identity.brand.trim(), store: identity.store.trim() }).eq("id", id).select("id").single();
       if (error || !data) throw error ?? new Error("not_updated");
       await qc.invalidateQueries({ queryKey: ["items"] });
+      setEditingInfo(null);
       toast.success("Informations de l’objet enregistrées");
     } catch { toast.error("Impossible de modifier l’objet"); }
     finally { setSavingIdentity(false); }
@@ -221,6 +250,7 @@ function ItemPage() {
       const { error } = await supabase.from("items").update({ description: description.trim() || null }).eq("id", id);
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ["items"] });
+      setEditingInfo(null);
       toast.success("Descriptif enregistré");
     } catch { toast.error("Impossible d’enregistrer le descriptif"); }
     finally { setSavingDescription(false); }
@@ -232,6 +262,7 @@ function ItemPage() {
       const { error } = await supabase.from("items").update({ order_number: orderNumber.trim() || null, order_date: orderDate || null, purchase_date: purchaseDate }).eq("id", id);
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ["items"] });
+      setEditingInfo(null);
       toast.success("Informations d’achat enregistrées");
     } catch { toast.error("Impossible d’enregistrer les informations d’achat"); }
     finally { setSavingPurchase(false); }
@@ -248,6 +279,7 @@ function ItemPage() {
       const { error } = await supabase.from("items").update({ price: value }).eq("id", id);
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ["items"] });
+      setEditingInfo(null);
       toast.success(value === null ? "Prix retiré" : "Prix enregistré");
     } catch { toast.error("Impossible d’enregistrer le prix"); }
     finally { setSavingPrice(false); }
@@ -293,27 +325,24 @@ function ItemPage() {
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-5 py-12">
+    <main className="mx-auto w-full min-w-0 max-w-3xl px-4 py-8 sm:px-5 sm:py-12">
       <Link to="/app" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Retour</Link>
       <ItemPhotos itemId={item.id} />
-      <p className="mt-6 text-xs uppercase tracking-wider text-accent">{item.category}</p>
-      <h1 className="text-4xl sm:text-5xl">{item.name}</h1>
-      <p className="mt-2 text-muted-foreground">Acheté le {fmt(item.purchase_date)}{item.store ? ` chez ${item.store}` : ""}{item.price != null ? ` · ${formatPrice(item.price)}` : ""}</p>
-
-      <p className="mt-2 text-sm text-muted-foreground">{item.brand || "Marque non renseignée"}</p>
-      <Rubrique compact title="Modifier le nom et la catégorie" open={openSections.includes("identity")} onOpenChange={(o) => setSection("identity", o)}>
-        <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
-          <fieldset disabled={savingIdentity} className="space-y-3">
-            <div className="space-y-1"><Label htmlFor="edit-item-name">Nom de l’objet</Label><Input id="edit-item-name" required value={identity.name} onChange={(e) => setIdentity((v) => ({ ...v, name: e.target.value }))} /></div>
+      <p className="mt-6 text-xs uppercase tracking-wider text-accent [overflow-wrap:anywhere]">{item.category}</p>
+      <h1 className="min-w-0 text-3xl [overflow-wrap:anywhere] sm:text-5xl">{item.name}</h1>
+      <div className="mt-4"><InfoCard title="Identité de l’objet" editing={editingInfo==="identity"} busy={infoBusy} onEdit={()=>editInfo("identity")}>
+        {editingInfo==="identity"?(<form noValidate={identity.name===item.name&&item.name.length>50} className="min-w-0 space-y-3" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
+          <fieldset disabled={savingIdentity} className="min-w-0 space-y-3">
+            <div className="min-w-0 space-y-1"><Label htmlFor="edit-item-name">Nom de l’objet</Label><Input id="edit-item-name" required maxLength={50} value={identity.name} onChange={(e) => setIdentity((v) => ({ ...v, name: e.target.value }))} /></div>
             <div className="space-y-1"><Label>Catégorie</Label><CategoryPicker category={identity.category} onCategory={(category) => setIdentity((v) => ({ ...v, category }))} name={identity.name} onType={() => { /* Keep the exact existing product name. */ }} /></div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
               <div className="space-y-1"><Label htmlFor="edit-item-brand">Marque</Label><Input id="edit-item-brand" value={identity.brand} onChange={(e) => setIdentity((v) => ({ ...v, brand: e.target.value }))} /></div>
               <div className="space-y-1"><Label htmlFor="edit-item-store">Enseigne</Label><Input id="edit-item-store" value={identity.store} onChange={(e) => setIdentity((v) => ({ ...v, store: e.target.value }))} /></div>
             </div>
-            <Button type="submit" disabled={savingIdentity}>{savingIdentity ? "Enregistrement…" : "Enregistrer les modifications"}</Button>
-          </fieldset>
-        </form>
-      </Rubrique>
+            <div className="flex flex-wrap gap-2"><Button type="submit" disabled={savingIdentity||(identity.name.trim()!==item.name&&identity.name.trim().length>50)}>{savingIdentity ? "Enregistrement…" : "Enregistrer"}</Button><Button type="button" variant="outline" onClick={()=>editInfo("identity")}>Annuler</Button></div>
+              </fieldset>
+        </form>):<dl className="grid min-w-0 grid-cols-2 gap-3"><InfoValue label="Catégorie" value={item.category}/><InfoValue label="Marque" value={item.brand}/><InfoValue label="Enseigne" value={item.store}/></dl>}
+      </InfoCard></div>
       <div className="mt-3">{itemCoverage(item, todayISO()).status ? <StatusBadge value={itemCoverage(item, todayISO()).status ?? "expired"} /> : <span className="text-sm text-muted-foreground">Informations insuffisantes</span>}</div>
 
       <section className="mt-6 border-y py-6">
@@ -335,27 +364,24 @@ function ItemPage() {
         </Rubrique>
       </section>
 
-      <Rubrique title="Informations de l’objet" open={openSections.includes("info")} onOpenChange={(o) => setSection("info", o)}>
-      <section className="border-y py-6">
-        <h2 className="text-2xl">Descriptif de l’objet</h2>
-        <div className="mt-4 space-y-1.5">
-          <Label htmlFor="item-description">Descriptif (facultatif)</Label>
-          <Textarea id="item-description" placeholder="Ex. modèle, couleur, numéro de série, état…" value={description} onChange={(e) => setDescription(e.target.value)} />
-        </div>
-        <Button className="mt-3" disabled={savingDescription} onClick={saveDescription}>{savingDescription ? "Enregistrement…" : "Enregistrer le descriptif"}</Button>
-      </section>
-
-      <section className="mt-6 border-y py-6">
-        <h2 className="text-2xl">Achat</h2>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5"><Label htmlFor="item-order">N° de commande ou de facture</Label><Input id="item-order" placeholder="Ex. FA-2025-0142" value={orderNumber} onChange={(e) => setOrderNumber(e.target.value)} /></div>
-          <div className="space-y-1.5"><Label htmlFor="item-order-date">Date de la facture ou de la commande</Label><Input id="item-order-date" type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} /></div>
-          <div className="space-y-1.5"><Label htmlFor="item-purchase-date">Date d’achat</Label><Input id="item-purchase-date" type="date" required value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} /></div>
-        </div>
-        <p className="mt-2 text-xs text-muted-foreground">Repris automatiquement dans la lettre de renvoi.</p>
-        <Button className="mt-3" disabled={savingPurchase} onClick={savePurchase}>{savingPurchase ? "Enregistrement…" : "Enregistrer"}</Button>
-      </section>
-
+      <div className="mt-4 grid min-w-0 gap-3">
+        <InfoCard title="Achat" editing={editingInfo==="purchase"} busy={infoBusy} onEdit={()=>editInfo("purchase")}>
+          {editingInfo==="purchase"?<form className="min-w-0 space-y-3" onSubmit={e=>{e.preventDefault();void savePurchase();}}>
+            <fieldset disabled={savingPurchase} className="grid min-w-0 gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1"><Label htmlFor="item-purchase-date">Date d’achat</Label><Input id="item-purchase-date" className="min-w-0 w-full" type="date" required value={purchaseDate} onChange={e=>setPurchaseDate(e.target.value)}/></div>
+              <div className="min-w-0 space-y-1"><Label htmlFor="item-order-date">Date de facture ou de commande</Label><Input id="item-order-date" className="min-w-0 w-full" type="date" value={orderDate} onChange={e=>setOrderDate(e.target.value)}/></div>
+              <div className="min-w-0 space-y-1 sm:col-span-2"><Label htmlFor="item-order">N° de commande ou de facture</Label><Input id="item-order" value={orderNumber} onChange={e=>setOrderNumber(e.target.value)}/></div>
+            </fieldset>
+            <div className="flex flex-wrap gap-2"><Button type="submit" disabled={savingPurchase}>{savingPurchase?"Enregistrement…":"Enregistrer"}</Button><Button type="button" variant="outline" disabled={savingPurchase} onClick={()=>editInfo("purchase")}>Annuler</Button></div>
+          </form>:<dl className="grid min-w-0 grid-cols-2 gap-3"><InfoValue label="Date d’achat" value={item.purchase_date?fmt(item.purchase_date):undefined}/><InfoValue label="Date de facture ou de commande" value={item.order_date?fmt(item.order_date):undefined}/><div className="col-span-2 min-w-0"><InfoValue label="N° de commande ou de facture" value={item.order_number}/></div></dl>}
+        </InfoCard>
+        <InfoCard title="Prix d’achat" editing={editingInfo==="price"} busy={infoBusy} onEdit={()=>editInfo("price")}>
+          {editingInfo==="price"?<form className="min-w-0 space-y-3" onSubmit={e=>{e.preventDefault();void savePrice();}}><Label htmlFor="item-price">Prix (€)</Label><Input id="item-price" type="number" min="0" step="0.01" inputMode="decimal" value={price} onChange={e=>setPrice(e.target.value)} disabled={savingPrice}/><p className="text-xs text-muted-foreground">Laissez vide pour retirer le prix.</p><div className="flex flex-wrap gap-2"><Button type="submit" disabled={savingPrice}>{savingPrice?"Enregistrement…":"Enregistrer"}</Button><Button type="button" variant="outline" disabled={savingPrice} onClick={()=>editInfo("price")}>Annuler</Button></div></form>:<p className="text-sm">{item.price!=null?formatPrice(item.price):"Non renseigné"}</p>}
+        </InfoCard>
+        <InfoCard title="Descriptif de l’objet" editing={editingInfo==="description"} busy={infoBusy} onEdit={()=>editInfo("description")}>
+          {editingInfo==="description"?<form className="min-w-0 space-y-3" onSubmit={e=>{e.preventDefault();void saveDescription();}}><Label htmlFor="item-description">Modèle, référence, numéro de série…</Label><Textarea id="item-description" value={description} onChange={e=>setDescription(e.target.value)} disabled={savingDescription}/><div className="flex flex-wrap gap-2"><Button type="submit" disabled={savingDescription}>{savingDescription?"Enregistrement…":"Enregistrer"}</Button><Button type="button" variant="outline" disabled={savingDescription} onClick={()=>editInfo("description")}>Annuler</Button></div></form>:<p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{item.description||"Non renseigné"}</p>}
+        </InfoCard>
+      </div>
       {household?.plan === "famille" && (
         <section className="mt-6 border-y py-6">
           <h2 className="text-2xl">Attribution</h2>
@@ -369,21 +395,6 @@ function ItemPage() {
           </div>
         </section>
       )}
-
-      <section className="mt-6 border-y py-6">
-        <h2 className="text-2xl">Prix</h2>
-        <div className="mt-4 flex flex-wrap items-end gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="item-price">Prix d’achat (€, facultatif)</Label>
-            <Input id="item-price" type="number" min="0" step="0.01" inputMode="decimal" placeholder="ex. 49,90" className="w-40" value={price} onChange={(e) => setPrice(e.target.value)} />
-          </div>
-          <Button disabled={savingPrice} onClick={savePrice}>{savingPrice ? "Enregistrement…" : "Enregistrer le prix"}</Button>
-        </div>
-        <p className="mt-2 text-xs text-muted-foreground">Laissez vide pour retirer le prix de la fiche.</p>
-      </section>
-
-
-      </Rubrique>
 
       <Button className="mt-6" variant="outline" onClick={() => { openSection("steps"); scrollToSection(stepsRef); }}><TriangleAlert />Signaler un problème</Button>
 
