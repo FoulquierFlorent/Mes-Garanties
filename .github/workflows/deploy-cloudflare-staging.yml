@@ -40,13 +40,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          validated="72ab6d5e97696052799ad891226907f32a3c46b2"
+          validated="b7d60606770bc7485fe43c705642db1cf9cc4a3e"
           if git cat-file -e "$validated^{commit}" 2>/dev/null &&
              git diff --quiet "$validated" HEAD -- . \
                ':(exclude).github/workflows/deploy-cloudflare-staging.yml' \
                ':(exclude).github/workflows/quality-staging-check.yml'; then
             echo 'reuse=true' >> "$GITHUB_OUTPUT"
-            echo 'Using the identical application snapshot validated by Actions run 46985534253.'
+            echo 'Using the identical application snapshot validated by Actions run 47011980746.'
           fi
 
       - uses: actions/setup-node@v4
