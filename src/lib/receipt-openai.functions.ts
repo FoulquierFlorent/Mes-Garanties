@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { canUseOpenAiReceipt, openAiReceiptRequest, inspectOpenAiReceiptResponse, receiptTokenUsage } from "./receipt-openai";
+import { canUseOpenAiReceipt, openAiReceiptRequest, inspectOpenAiReceiptResponse, receiptTokenUsage, validateReceiptInputs } from "./receipt-openai";
 import type { ScanFields } from "./scan";
 
 async function availability(supabase: {auth:{getUser:(jwt?:string)=>Promise<{data:{user:{email?:string;email_confirmed_at?:string}|null};error:unknown}>}}) {
@@ -24,10 +24,11 @@ export const getOpenAiReceiptAvailability=createServerFn({method:"GET"})
 
 export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
   .middleware([requireSupabaseAuth])
-  .inputValidator((d:{dataUrl:string;consent:boolean})=>{
-    if(d?.consent!==true || typeof d.dataUrl!=="string" || d.dataUrl.length>8_000_000 ||
-      !/^data:(?:application\/pdf|image\/(?:jpeg|png|webp));base64,[A-Za-z0-9+/]+={0,2}$/.test(d.dataUrl))throw new Error("Document non pris en charge ou consentement manquant");
-    return {dataUrl:d.dataUrl};
+  .inputValidator((d:{dataUrl?:string;dataUrls?:string[];consent:boolean})=>{
+    if(d?.consent!==true)throw new Error("Consentement manquant");
+    const dataUrls=validateReceiptInputs(d.dataUrls ?? d.dataUrl);
+    if(!dataUrls)throw new Error("Sélectionnez un PDF ou 1 à 5 images du même justificatif, 8 Mo maximum après encodage.");
+    return {dataUrls};
   })
   .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null;warning?:string;usage?:{input:number;output:number;cached:number}}>=>{
     if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse OpenAI indisponible pour ce compte."};
@@ -35,7 +36,7 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
     const timeout=AbortSignal.timeout(90_000);
     let stage:"request"|"network"|"response"="request";
     try{
-      const body=JSON.stringify(openAiReceiptRequest(data.dataUrl));
+      const body=JSON.stringify(openAiReceiptRequest(data.dataUrls));
       stage="network";
       const response=await fetch("https://api.openai.com/v1/responses",{
         method:"POST",redirect:"error",signal:timeout,
