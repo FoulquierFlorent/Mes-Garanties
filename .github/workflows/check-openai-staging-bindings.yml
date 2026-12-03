@@ -43,6 +43,18 @@ jobs:
               console.log(name+": "+(b?b.type:"MISSING"));
               if(name==="MG_STAGING_OPENAI_ENABLED"&&b?.type==="plain_text")console.log("Pilot enabled: "+(b.text==="true"));
             }
+            // Read-only release preflight: disclose readiness, never binding values.
+            const secretNames=["SUPABASE_SERVICE_ROLE_KEY","APPLE_STORE_PRIVATE_KEY","APPLE_STORE_NOTIFICATION_TOKEN","APPLE_SIGN_IN_CLIENT_SECRET"];
+            const identifierNames=["APPLE_STORE_ISSUER_ID","APPLE_STORE_KEY_ID","STORE_REVIEW_USER_IDS","APPLE_SIGN_IN_CLIENT_ID"];
+            const isReady=(name,secretRequired)=>{
+              const b=bindings.find(x=>x.name===name);
+              return b?.type==="secret_text"||(!secretRequired&&b?.type==="plain_text"&&typeof b.text==="string"&&!!b.text.trim());
+            };
+            for(const name of secretNames)console.log(name+": "+(isReady(name,true)?"READY":"MISSING_OR_WRONG_TYPE"));
+            for(const name of identifierNames)console.log(name+": "+(isReady(name,false)?"READY":"MISSING_OR_WRONG_TYPE"));
+            const sandboxReady=secretNames.slice(0,3).every(n=>isReady(n,true))&&identifierNames.slice(0,3).every(n=>isReady(n,false));
+            console.log("Apple Sandbox prerequisites: "+(sandboxReady?"PRESENT":"INCOMPLETE"));
+            console.log("Apple revocation bindings: "+(isReady("APPLE_SIGN_IN_CLIENT_SECRET",true)&&isReady("APPLE_SIGN_IN_CLIENT_ID",false)?"PRESENT":"INCOMPLETE"));
             const db=bindings.find(x=>x.name==="SUPABASE_URL");
             console.log("Staging database confirmed: "+(db?.text==="https://suavbysbjsrfjwwolrnt.supabase.co"));
           }catch(e){console.error(e.message);process.exitCode=1;}
