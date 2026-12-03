@@ -95,12 +95,17 @@ it("looks up a Sandbox notification only on the explicitly isolated database", a
     select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
   });
   vi.stubEnv("APPLE_STORE_ENVIRONMENT", "Sandbox");
+  vi.stubEnv("APPLE_STORE_SANDBOX_ENABLED", "true");
   vi.stubEnv("STORE_REVIEW_SUPABASE_URL", STAGING_SUPABASE_URL);
   vi.stubEnv("SUPABASE_URL", "https://production.supabase.co");
   try {
     await refreshAppleSubscriptionFromNotification(notification);
     expect(lookup).not.toHaveBeenCalled();
     vi.stubEnv("SUPABASE_URL", STAGING_SUPABASE_URL);
+    vi.stubEnv("APPLE_STORE_SANDBOX_ENABLED", "false");
+    await refreshAppleSubscriptionFromNotification(notification);
+    expect(lookup).not.toHaveBeenCalled();
+    vi.stubEnv("APPLE_STORE_SANDBOX_ENABLED", "true");
     await refreshAppleSubscriptionFromNotification(notification);
     expect(lookup).toHaveBeenCalledExactlyOnceWith("apple_household_entitlements");
   } finally {

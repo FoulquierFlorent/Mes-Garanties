@@ -125,11 +125,17 @@ export function readAppleSubscription(
   };
 }
 
+function isAppleSandboxEnabled(env = process.env) {
+  return env["APPLE_STORE_SANDBOX_ENABLED"] === "true" &&
+    env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL &&
+    isStoreReviewDatabase(env);
+}
+
 export function assertAppleStoreAccess(userId: string, env = process.env) {
   const configured = env["APPLE_STORE_ENVIRONMENT"] ?? "Production";
   const staging = env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL;
   if (configured !== "Production" && configured !== "Sandbox") throw new Error("apple_store_invalid_environment");
-  if (configured === "Sandbox" ? !staging || !canRecordStoreReviewPurchase(userId, env) : staging) {
+  if (configured === "Sandbox" ? !isAppleSandboxEnabled(env) || !canRecordStoreReviewPurchase(userId, env) : staging) {
     throw new Error("apple_store_sandbox_access_refused");
   }
   return configured;
@@ -162,8 +168,8 @@ export async function recordAppleSubscription(
   checkedAt: Date,
   reservationId?: string,
 ) {
-  if (subscription.environment === "Sandbox" && !canRecordStoreReviewPurchase(purchaserId)) {
-    throw new Error("apple_sandbox_write_refused");
+  if (subscription.environment !== assertAppleStoreAccess(purchaserId)) {
+    throw new Error("apple_store_environment_mismatch");
   }
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: plan, error } = await callStoreRpc(supabaseAdmin, "record_apple_household_entitlement", {
@@ -206,7 +212,7 @@ function readNotificationHint(payload: string) {
   const staging = process.env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL;
   if (!event.data?.signedTransactionInfo ||
       event.data.environment !== (process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production") ||
-      (event.data.environment === "Sandbox" ? !staging || !isStoreReviewDatabase() : staging)) return null;
+      (event.data.environment === "Sandbox" ? !isAppleSandboxEnabled() : staging)) return null;
   const hint = z.object({ originalTransactionId: z.string().regex(/^\d{1,32}$/) })
     .parse(readPayload(event.data.signedTransactionInfo));
   return hint.originalTransactionId;

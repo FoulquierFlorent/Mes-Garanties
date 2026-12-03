@@ -87,6 +87,7 @@ describe("Apple Sandbox checkout", () => {
   const sandbox = {
     ...staging,
     APPLE_STORE_ENVIRONMENT: "Sandbox",
+    APPLE_STORE_SANDBOX_ENABLED: "true",
     STORE_REVIEW_USER_IDS: user.id,
   };
 
@@ -104,5 +105,17 @@ describe("Apple Sandbox checkout", () => {
     expect(() => assertAppleStoreAccess(user.id, staging)).toThrow(
       "apple_store_sandbox_access_refused",
     );
+  });
+
+  it.each([undefined, "false"])("requires explicit server opt-in when the switch is %s", (enabled) => {
+    expect(() => assertAppleStoreAccess(user.id, { ...sandbox, APPLE_STORE_SANDBOX_ENABLED: enabled }))
+      .toThrow("apple_store_sandbox_access_refused");
+  });
+
+  it("keeps production Apple billing available independently of the Sandbox switch", () => {
+    expect(assertAppleStoreAccess(user.id, {
+      SUPABASE_URL: "https://production.supabase.co",
+      APPLE_STORE_ENVIRONMENT: "Production",
+    })).toBe("Production");
   });
 });
