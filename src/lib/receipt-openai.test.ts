@@ -1,5 +1,5 @@
 import { describe,it,expect } from "vitest";
-import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse, inspectOpenAiReceiptResponse, receiptTokenUsage } from "./receipt-openai";
+import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse, inspectOpenAiReceiptResponse, receiptTokenUsage, validateReceiptInputs } from "./receipt-openai";
 
 const env={SUPABASE_URL:"https://suavbysbjsrfjwwolrnt.supabase.co",MG_STAGING_OPENAI_ENABLED:"true",OPENAI_API_KEY:"fake-key-for-unit-test",MG_OPENAI_TEST_EMAIL:"test@example.invalid"};
 const wrap=(value:unknown)=>({status:"completed",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify(value)}]}]});
@@ -78,5 +78,23 @@ describe("Partial receipts and metering",()=>{
     expect(receiptTokenUsage({usage:{input_tokens:"1234",output_tokens:256}})).toBeUndefined();
     expect(receiptTokenUsage({usage:{input_tokens:1234,output_tokens:-1}})).toBeUndefined();
     expect(receiptTokenUsage({usage:{input_tokens:100,output_tokens:50,input_tokens_details:{cached_tokens:200}}})).toEqual({input:100,output:50,cached:100});
+  });
+});
+
+describe("Multi-image receipt input",()=>{
+  const header="data:image/png;base64,AAAA";
+  const article="data:image/jpeg;base64,BBBB";
+  it("sends complementary views in one request, in order",()=>{
+    const r=openAiReceiptRequest([header,article]);
+    expect(r.input[1]?.content).toEqual([{type:"input_text",text:"Analyse ce justificatif."},{type:"input_image",image_url:header,detail:"high"},{type:"input_image",image_url:article,detail:"high"}]);
+    expect(r.input[0]?.content).toContain("ne compte jamais deux fois");
+  });
+  it("rejects mixed PDFs, too many images, invalid MIME and excessive combined size",()=>{
+    expect(validateReceiptInputs([header,"data:application/pdf;base64,AAAA"])).toBeUndefined();
+    expect(validateReceiptInputs(Array(6).fill(header))).toBeUndefined();
+    expect(validateReceiptInputs(["data:image/heic;base64,AAAA"])).toBeUndefined();
+    expect(validateReceiptInputs(Array(2).fill("data:image/png;base64,"+"A".repeat(4_000_000)))).toBeUndefined();
+    expect(validateReceiptInputs([])).toBeUndefined();
+    expect(validateReceiptInputs(header)).toEqual([header]);
   });
 });
