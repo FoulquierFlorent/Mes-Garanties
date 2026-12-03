@@ -198,9 +198,11 @@ jobs:
         run: |
           set -euo pipefail
           auth="$RUNNER_TEMP/mes-garanties-staging-auth.html"
-          echo "Checking the staging sign-in page."
+          echo "Checking the staging sign-in page for the current deployment."
+          nonce="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          source="$STAGING_ORIGIN/auth?staging-check=$nonce"
           curl --silent --show-error --fail --max-time 20 --retry 4 --retry-all-errors \
-            --output "$auth" "$STAGING_ORIGIN/auth"
+            --header "Cache-Control: no-cache" --output "$auth" "$source"
           grep -aiq '<title>Connexion' "$auth"
           asset="$(node --input-type=module - "$auth" <<'JS'
           import { readFileSync } from "node:fs";
@@ -210,6 +212,7 @@ jobs:
           console.log(script);
           JS
           )"
+          test -f ".output/public$asset" || { echo "::error::Staging authentication HTML refers to an asset from another deployment."; exit 1; }
           echo "Checking the staging entry point: $asset"
           curl --silent --show-error --fail --max-time 20 --retry 4 --retry-all-errors \
             --output "$RUNNER_TEMP/mes-garanties-staging-entry.js" "$STAGING_ORIGIN$asset"
