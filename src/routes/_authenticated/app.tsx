@@ -377,7 +377,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 key={JSON.stringify([f.description.split("\n").find(line=>/^Référence produit : /i.test(line)) ?? "",f.brand,f.description.split("\n").find(line=>/^Modèle : /i.test(line)) ?? ""])}
                 reference={f.description.split("\n").find(line=>/^Référence produit : /i.test(line))?.replace(/^Référence produit : /i,"").trim() ?? ""}
                 brand={f.brand} model={f.description.split("\n").find(line=>/^Modèle : /i.test(line))?.replace(/^Modèle : /i,"").trim() ?? ""}
-                localOnly={scanPhotosLocally} disabled={m.isPending}
+                localOnly={scanPhotosLocally} scanDerived={scanFiles.length>0} disabled={m.isPending}
                 onSelect={(file,source)=>{setPhotos(previous=>[...previous,file]);if(source)setF(previous=>({...previous,description:[previous.description,"Source photo : "+source].filter(Boolean).join("\n")}));}} />}
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
