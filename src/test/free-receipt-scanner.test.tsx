@@ -77,3 +77,36 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     expect(screen.queryByRole("checkbox",{name:/Analyser avec OpenAI/})).not.toBeInTheDocument();
   });
 });
+
+describe("Complementary screenshots",()=>{
+  beforeEach(()=>{vi.resetAllMocks();scan.availability.mockResolvedValue({enabled:true,reason:"ready"});});
+  it("combines images in one paid request and preserves all original attachments",async()=>{
+    const result=vi.fn();
+    const item={name:"Chaussures de sécurité",purchase_date:"2026-12-01",purchase_order_number:"CMD123"};
+    scan.openai.mockResolvedValue({items:[item],error:null});
+    render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
+    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    const input=screen.getByLabelText("Choisir une capture dans la galerie");
+    expect(input).toHaveAttribute("multiple");
+    const a=new File(["header"],"header.png",{type:"image/png"});
+    const b=new File(["article"],"article.png",{type:"image/png"});
+    fireEvent.change(input,{target:{files:[a,b]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledExactlyOnceWith(item,a,"",[],[b]));
+    expect(scan.openai).toHaveBeenCalledExactlyOnceWith({data:{dataUrls:[expect.stringMatching(/^data:image\/png;base64,/),expect.stringMatching(/^data:image\/png;base64,/)],consent:true}});
+    expect(scan.ocr).not.toHaveBeenCalled();
+  });
+  it("ignores an analysis finishing after its form was abandoned",async()=>{
+    const result=vi.fn();
+    let finish:(value:unknown)=>void=()=>{};
+    scan.openai.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+    const {unmount}=render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
+    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["photo"],"ticket.png",{type:"image/png"})]}});
+    await waitFor(()=>expect(scan.openai).toHaveBeenCalledTimes(1));
+    unmount();
+    finish({items:[{name:"Ancien objet"}],error:null});
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result).not.toHaveBeenCalled();
+  });
+});
