@@ -1,10 +1,15 @@
-name: Check Apple Sandbox testers
+name: Check Apple Sandbox configuration
 
 on:
   push:
     branches: [fix/apple-release-privacy-20261203]
     paths: [.github/workflows/check-apple-sandbox-testers.yml]
   workflow_dispatch:
+    inputs:
+      check:
+        type: choice
+        options: [notifications, testers]
+        default: notifications
 
 permissions: {}
 
@@ -14,8 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Count Sandbox testers using the read-only App Store Connect API
+      - name: Read only the requested Sandbox information from App Store Connect
         env:
+          SANDBOX_CHECK: ${{ inputs.check || 'notifications' }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
@@ -36,24 +42,35 @@ jobs:
                 : Buffer.from(configuredKey, 'base64').toString('utf8');
               const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
               const now = Math.floor(Date.now() / 1000);
-              const scope = 'GET /v2/sandboxTesters';
+              const checkTesters = process.env.SANDBOX_CHECK === 'testers';
+              const path = checkTesters ? '/v2/sandboxTesters' : '/v1/apps/6840115802';
+              const scope = `GET ${path}`;
               const claims = { iss: issuer, iat: now, exp: now + 120, aud: 'appstoreconnect-v1', scope: [scope] };
               const message = `${b64({ alg: 'ES256', kid, typ: 'JWT' })}.${b64(claims)}`;
               const signature = sign('sha256', Buffer.from(message), { key, dsaEncoding: 'ieee-p1363' });
-              const response = await fetch('https://api.appstoreconnect.apple.com/v2/sandboxTesters', {
+              const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
                 headers: { Authorization: `Bearer ${message}.${signature.toString('base64url')}` },
                 redirect: 'error',
                 signal: AbortSignal.timeout(15000),
               });
-              console.log(`Apple Sandbox list HTTP status: ${response.status}`);
+              console.log(`Apple Sandbox check HTTP status: ${response.status}`);
               if (!response.ok) {
                 process.exitCode = 1;
-              } else {
+              } else if (checkTesters) {
                 const result = await response.json();
                 if (!Array.isArray(result.data)) throw new Error('Invalid Apple Sandbox response');
                 const france = result.data.filter((tester) => tester.attributes?.territory === 'FRA').length;
                 console.log(`Sandbox testers on first page: ${result.data.length}; France: ${france}`);
                 console.log(`More pages: ${Boolean(result.links?.next)}`);
+              } else {
+                const { data } = await response.json();
+                if (data?.attributes?.bundleId !== 'com.mesgaranties.app') throw new Error('Unexpected app');
+                const endpoint = data.attributes.subscriptionStatusUrlForSandbox;
+                const target = endpoint ? new URL(endpoint) : null;
+                const isolated = target?.origin === 'https://mes-garanties-staging.foulquier-f.workers.dev' &&
+                  target.pathname === '/api/apple/notifications';
+                console.log(`Sandbox notification URL: ${!target ? 'unset' : isolated ? 'isolated Worker' : 'different endpoint'}`);
+                console.log(`Sandbox notification protocol: ${data.attributes.subscriptionStatusUrlVersionForSandbox === 'V2' ? 'V2' : 'not V2'}`);
               }
             } catch {
               console.log('Could not complete the read-only Sandbox check.');
