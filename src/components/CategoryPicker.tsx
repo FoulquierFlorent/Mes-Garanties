@@ -26,7 +26,7 @@ export function CategoryPicker({ category, onCategory, name, onType }: Props) {
       {!open ? (
         <button type="button" onClick={() => setOpen(true)} className="flex h-11 w-full items-center gap-2 rounded-md border bg-background px-3 text-left text-sm">
           {img && <img src={img} alt="" width={24} height={24} className="h-6 w-6 rounded object-cover" />}
-          <span className="flex-1 truncate">{category}</span>
+          <span className="min-w-0 flex-1 truncate">{category}</span>
           <span className="text-xs text-muted-foreground">Changer</span>
         </button>
       ) : (
@@ -54,9 +54,9 @@ export function CategoryPicker({ category, onCategory, name, onType }: Props) {
         </div>
       )}
       {!open && types.length > 0 && (
-        <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1" aria-label="Type d’objet">
+        <div className="grid min-w-0 grid-cols-2 gap-1.5 pb-1 min-[360px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5" aria-label="Type d’objet">
           {types.map((t) => (
-            <button key={t} type="button" onClick={() => onType(t)} className={`shrink-0 rounded-full border px-3 py-1 text-xs transition-colors ${name === t ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{t}</button>
+            <button key={t} type="button" onClick={() => onType(t)} className={`min-w-0 whitespace-normal break-words rounded-xl border px-2 py-2 text-xs transition-colors ${name === t ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{t}</button>
           ))}
         </div>
       )}
