@@ -5,7 +5,7 @@ import type { ScanFields } from "./scan";
 
 async function permitted(supabase: {auth:{getUser:()=>Promise<{data:{user:{email?:string;email_confirmed_at?:string}|null};error:unknown}>}}) {
   // A verified, specifically allowlisted staging account only. Never enable on production.
-  if (process.env.MG_STAGING_OPENAI_ENABLED!=="true" || !process.env.OPENAI_API_KEY) return false;
+  if (process.env['MG_STAGING_OPENAI_ENABLED']!=="true" || !process.env['OPENAI_API_KEY']) return false;
   const {data,error}=await supabase.auth.getUser();
   return !error && canUseOpenAiReceipt(process.env,data.user?.email,!!data.user?.email_confirmed_at);
 }
@@ -26,7 +26,7 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
     try{
       const response=await fetch("https://api.openai.com/v1/responses",{
         method:"POST",redirect:"error",signal:AbortSignal.timeout(90_000),
-        headers:{"Content-Type":"application/json",Authorization:"Bearer "+process.env.OPENAI_API_KEY},
+        headers:{"Content-Type":"application/json",Authorization:"Bearer "+process.env['OPENAI_API_KEY']},
         body:JSON.stringify(openAiReceiptRequest(data.dataUrl))
       });
       if(!response.ok){
