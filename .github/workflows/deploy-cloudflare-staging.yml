@@ -146,6 +146,7 @@ jobs:
               SUPABASE_PUBLISHABLE_KEY: process.env.STAGING_SUPABASE_PUBLISHABLE_KEY,
               STORE_REVIEW_SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
               APPLE_STORE_ENVIRONMENT: "Sandbox",
+              APPLE_STORE_SANDBOX_ENABLED: process.env.APPLE_SANDBOX_REQUESTED,
               GOOGLE_PLAY_PURCHASES_ENABLED: "false",
               // Limited paid photo pilot: same verified test account as receipt scanning.
               MG_STAGING_WEB_PHOTO_ENABLED: "true",
@@ -258,6 +259,7 @@ jobs:
              !check("MG_STAGING_OPENAI_ENABLED","plain_text","true")||
              !check("OPENAI_API_KEY","secret_text")||
              !check("MG_OPENAI_TEST_EMAIL","secret_text")||
+             !check("APPLE_STORE_SANDBOX_ENABLED","plain_text",process.env.APPLE_SANDBOX_REQUESTED)||
              !check("SUPABASE_URL","plain_text","https://suavbysbjsrfjwwolrnt.supabase.co"))throw Error("Unexpected pilot binding configuration");
           console.log("Photo pilot enabled; scanner secrets and isolated database preserved.");
           JS

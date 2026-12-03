@@ -64,4 +64,26 @@ describe("account-scoped consent to remote document analysis", () => {
     });
     await expect(saveReceiptAiConsent("one", true)).rejects.toThrow("receipt_ai_consent_not_saved");
   });
+
+  it("round-trips an opt-in and withdrawal without affecting another account", async () => {
+    const accounts = {
+      one: { id: "one", app_metadata: { role: "authenticated" } },
+      two: { id: "two", app_metadata: { role: "authenticated" } },
+    };
+    admin.getUserById.mockImplementation(async (id: keyof typeof accounts) => ({
+      data: { user: accounts[id] },
+    }));
+    admin.updateUserById.mockImplementation(async (id: keyof typeof accounts, { app_metadata }) => {
+      accounts[id].app_metadata = { ...accounts[id].app_metadata, ...app_metadata };
+      return { data: { user: accounts[id] } };
+    });
+
+    await expect(hasReceiptAiConsent("one")).resolves.toBe(false);
+    await expect(saveReceiptAiConsent("one", true)).resolves.toBe(true);
+    await expect(hasReceiptAiConsent("one")).resolves.toBe(true);
+    await expect(hasReceiptAiConsent("two")).resolves.toBe(false);
+    await expect(saveReceiptAiConsent("one", false)).resolves.toBe(false);
+    await expect(hasReceiptAiConsent("one")).resolves.toBe(false);
+    expect(accounts.one.app_metadata.role).toBe("authenticated");
+  });
 });
