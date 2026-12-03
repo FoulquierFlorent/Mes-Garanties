@@ -1,5 +1,5 @@
 import { describe,it,expect } from "vitest";
-import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse } from "./receipt-openai";
+import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse, inspectOpenAiReceiptResponse } from "./receipt-openai";
 
 const env={SUPABASE_URL:"https://suavbysbjsrfjwwolrnt.supabase.co",MG_STAGING_OPENAI_ENABLED:"true",OPENAI_API_KEY:"fake-key-for-unit-test",MG_OPENAI_TEST_EMAIL:"test@example.invalid"};
 const wrap=(value:unknown)=>({status:"completed",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify(value)}]}]});
@@ -35,5 +35,27 @@ describe("OpenAI receipt pilot",()=>{
     expect(readOpenAiReceiptResponse({status:"completed",output:[{type:"message",content:[{type:"refusal"}]}]})).toEqual([]);
     expect(readOpenAiReceiptResponse(wrap({items:[{name:null,price:25}]}))).toEqual([]);
     expect(readOpenAiReceiptResponse(wrap({purchase_date:"2026-02-31",items:[{name:"Aspirateur",price:25}]}))[0]?.purchase_date).toBeUndefined();
+  });
+});
+
+describe("Receipt response diagnostics",()=>{
+  it("distinguishes no products from incomplete, refused and rejected responses",()=>{
+    expect(inspectOpenAiReceiptResponse(wrap({items:[]})).reason).toBe("empty");
+    expect(inspectOpenAiReceiptResponse({status:"incomplete",output:[]} ).reason).toBe("incomplete");
+    expect(inspectOpenAiReceiptResponse({status:"completed",output:[{type:"message",content:[{type:"refusal"}]}]}).reason).toBe("refusal");
+    expect(inspectOpenAiReceiptResponse(wrap({items:[{name:null}]})).reason).toBe("invalid_items");
+    expect(inspectOpenAiReceiptResponse(wrap({unexpected:true})).reason).toBe("invalid_response");
+  });
+  it("retains a recognizable tyre with uncertain quantity and no invented price",()=>{
+    const r=inspectOpenAiReceiptResponse(wrap({store:"Allopneus",purchase_date:"2026-11-17",invoice_number:"00012345",quantity_uncertain:true,items:[{name:"Pneu Solus 4S HA32 XL",model:"Solus 4S HA32 XL",price:null}]}));
+    expect(r.reason).toBe("ok");
+    expect(r.warning).toContain("Quantité");
+    expect(r.items[0]).toMatchObject({name:"Pneu Solus 4S HA32 XL",invoice_number:"00012345",purchase_date:"2026-11-17"});
+    expect(r.items[0]?.price).toBeUndefined();
+  });
+  it("keeps absent header fields empty rather than inventing them",()=>{
+    const r=inspectOpenAiReceiptResponse(wrap({store:"MODYF",purchase_date:null,invoice_number:null,purchase_order_number:null,quantity_uncertain:false,items:[{name:"Chaussures de sécurité Carbon 290",price:80.77}]}));
+    expect(r.items[0]?.purchase_date).toBeUndefined();
+    expect(r.items[0]?.order_number).toBeUndefined();
   });
 });
