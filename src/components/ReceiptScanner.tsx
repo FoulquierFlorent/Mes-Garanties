@@ -31,11 +31,13 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const analyzeOpenAi = useServerFn(analyzeReceiptWithOpenAi);
   const [openAiAvailable,setOpenAiAvailable]=useState(false);
   const [openAiConsent,setOpenAiConsent]=useState(false);
+  const [openAiStatus,setOpenAiStatus]=useState("checking");
+  const [openAiError,setOpenAiError]=useState<string|null>(null);
   const statusRef=useRef(getOpenAi);
   statusRef.current=getOpenAi;
   useEffect(()=>{
     let active=true;
-    void statusRef.current().then(result=>{if(active)setOpenAiAvailable(result.enabled);}).catch(()=>{});
+    void statusRef.current().then(result=>{if(active){setOpenAiAvailable(result.enabled);setOpenAiStatus(result.reason ?? (result.enabled?"ready":"configuration"));}}).catch(()=>{if(active)setOpenAiStatus("connection");});
     return ()=>{active=false;};
   },[]);
 
@@ -77,6 +79,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     setExtracted(null);
     setFilled(null);
     setDetected(null);
+    setOpenAiError(null);
 
     const isPdf = isReceiptPdf(file);
     try {
@@ -92,8 +95,9 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
             setFilled("Analyse OpenAI — "+result.items.length+" article(s). Vérifiez les informations avant l’enregistrement.");
             return;
           }
-          toast.message(result.error ?? "Analyse OpenAI indisponible : lecture locale.");
-        }catch{toast.message("Analyse OpenAI indisponible : lecture locale.");}
+          setOpenAiError(result.error ?? "OpenAI n’a retourné aucun article.");
+          return;
+        }catch{setOpenAiError("La demande OpenAI a échoué. Vérifiez la connexion ou le format du document.");return;}
       }
       let text = "";
       let partialPdf = false;
@@ -157,6 +161,12 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           ? "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."
           : "La lecture intelligente extrait les informations des photos et des factures PDF. Vérifiez-les avant l’enregistrement."}
       </p>
+      <p className="mt-2 text-xs" role="status">OpenAI : {({
+        checking:"vérification de la connexion…",ready:"disponible — cochez la case pour l’utiliser",
+        configuration:"configuration serveur incomplète",environment:"non activé sur cet environnement",
+        session:"session non reconnue — reconnectez-vous",verification:"adresse e-mail non confirmée",
+        account:"compte non autorisé pour cet essai",connection:"connexion au serveur impossible"
+      } as Record<string,string>)[openAiStatus] ?? "indisponible"}</p>
       {openAiAvailable && <label className="mt-3 flex items-start gap-2 rounded-md border p-3 text-sm">
         <input type="checkbox" className="mt-1" checked={openAiConsent} disabled={busy||disabled} onChange={e=>setOpenAiConsent(e.target.checked)} />
         <span><strong>Analyser avec OpenAI (essai)</strong><span className="mt-1 block text-xs text-muted-foreground">Le justificatif sera transmis à OpenAI pour en extraire les informations. Décochez pour conserver la lecture locale. Vérifiez le résultat avant de l’enregistrer.</span></span>
@@ -175,7 +185,8 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
       <input ref={gallery} type="file" accept="image/*" hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
       <input ref={pdf} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
-      {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">Lecture du justificatif…{progress ? ` ${progress} %` : ""}</p>}
+      {openAiError && !busy && <p role="alert" className="mt-2 rounded-md border border-destructive p-3 text-sm text-destructive">Échec OpenAI : {openAiError} Aucun résultat local n’a été substitué. Réessayez ou décochez la case pour utiliser le scanner local.</p>}
+      {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{openAiAvailable && openAiConsent ? "Analyse OpenAI en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
       {filled && !busy && <p className="mt-2 text-sm text-success">{filled}</p>}
       {detected && !busy && (
         <dl aria-label="Informations détectées" className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/60 p-2 text-sm">
