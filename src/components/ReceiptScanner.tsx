@@ -9,15 +9,19 @@ import { parseReceipt, parseReceiptItems, readReceiptText, shortenProductTitle, 
 import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
 import { resolveReceiptCategory } from "@/lib/item-categories";
 import { mergeReceiptFields } from "@/lib/receipt-ai";
+import { MAX_RECEIPT_IMAGES, MAX_RECEIPT_DATA_LENGTH } from "@/lib/receipt-openai";
 
 type Props = {
-  onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[]) => void;
+  onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[], additionalFiles?: File[]) => void;
   disabled?: boolean;
   scanPhotosLocally: boolean;
 };
 
 /** Scanner de justificatif : ticket photographié, capture d'écran ou facture PDF. */
 export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props) {
+  const active = useRef(true);
+  const running = useRef(false);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
   const pdf = useRef<HTMLInputElement>(null);
@@ -73,8 +77,15 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   }
 
   async function handle(list: FileList | null) {
-    const file = list?.[0];
-    if (!file) return;
+    const files = Array.from(list ?? []);
+    const file = files[0];
+    if (!file || running.current) return;
+    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && (!openAiAvailable || !openAiConsent || files.some(isReceiptPdf)))) {
+      setOpenAiError("Sélectionnez jusqu’à 5 captures du même justificatif avec OpenAI activé, ou un seul fichier en lecture locale.");
+      clearInputs();
+      return;
+    }
+    running.current = true;
     setBusy(true);
     setProgress(0);
     setExtracted(null);
@@ -87,13 +98,22 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     try {
       if(openAiAvailable && openAiConsent){
         try{
-          const dataUrl=isPdf?await toDataUrl(new Blob([file],{type:"application/pdf"})):await prepareOpenAiImage(file);
-          if(dataUrl.length>8_000_000)throw new Error("Document trop lourd pour OpenAI.");
-          const result=await analyzeOpenAi({data:{dataUrl,consent:true}});
+          const dataUrls: string[] = [];
+          for (const source of files) {
+            dataUrls.push(isPdf ? await toDataUrl(new Blob([source], {type:"application/pdf"})) : await prepareOpenAiImage(source, Math.floor(MAX_RECEIPT_DATA_LENGTH / files.length)));
+          }
+          if(!active.current)return;
+          if(dataUrls.reduce((sum,url)=>sum+url.length,0)>MAX_RECEIPT_DATA_LENGTH){
+            setOpenAiError("Les captures sont trop lourdes. Sélectionnez moins de pages ou des images plus légères.");
+            return;
+          }
+          const result=await analyzeOpenAi({data:files.length===1?{dataUrl:dataUrls[0]!,consent:true}:{dataUrls,consent:true}});
+          if(!active.current)return;
           setOpenAiUsage(result.usage ?? null);
           if(result.items.length && result.items[0]){
             const [first,...remaining]=result.items;
-            onResult(first,file,"",remaining);
+            if(files.length===1)onResult(first,file,"",remaining);
+            else onResult(first,file,"",remaining,files.slice(1));
             setDetected(describe(first));
             setFilled("Analyse OpenAI — "+result.items.length+" article(s). Vérifiez les informations avant l’enregistrement."+(result.warning?" "+result.warning:""));
             return;
@@ -111,6 +131,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       if (!isPdf) {
         try { text = await readReceiptText(file, setProgress); } catch { /* paid AI may still be available */ }
       }
+      if (!active.current) return;
       const multiple = text ? parseReceiptItems(text) : [];
       if (multiple.length > 1 && multiple[0]) {
         const [first, ...remaining] = multiple;
@@ -124,6 +145,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       // Free/local mode must not consume AI credits, including for a PDF.
       const needsAi = !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
       const ai = needsAi ? await tryAi(file) : null;
+      if (!active.current) return;
       if (ai) {
         const combined = mergeReceiptFields(localFields, ai);
         if (combined.name) combined.name = shortenProductTitle(combined.name);
@@ -147,12 +169,13 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           ? "PDF sélectionné : lecture automatique indisponible. Complétez la fiche ; le PDF sera joint lors de l’enregistrement."
           : "Photo sélectionnée : aucun texte reconnu. Complétez la fiche à la main.");
     } catch {
+      if (!active.current) return;
       onResult({}, file, "");
       toast.error("Lecture impossible. Le justificatif reste sélectionné ; complétez la fiche.");
       setFilled("Lecture impossible : complétez la fiche à la main.");
     } finally {
-      setBusy(false);
-      clearInputs();
+      running.current = false;
+      if(active.current){setBusy(false); clearInputs();}
     }
   }
 
@@ -186,8 +209,9 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
         </Button>
       </div>
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
-      <input ref={gallery} type="file" accept="image/*" hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
+      <input ref={gallery} type="file" accept="image/*" multiple={openAiAvailable && openAiConsent} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
       <input ref={pdf} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
+      {openAiAvailable && openAiConsent && <p className="mt-1 text-xs text-muted-foreground">Galerie : sélectionnez de 1 à 5 captures du même justificatif. Elles seront analysées ensemble et jointes à la fiche.</p>}
       {openAiError && !busy && <p role="alert" className="mt-2 rounded-md border border-destructive p-3 text-sm text-destructive">Échec OpenAI : {openAiError} Aucun résultat local n’a été substitué. Réessayez ou décochez la case pour utiliser le scanner local.</p>}
       {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{openAiAvailable && openAiConsent ? "Analyse OpenAI en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
       {openAiUsage && !busy && <p className="mt-2 text-xs text-muted-foreground">Consommation OpenAI : {openAiUsage.input} tokens en entrée, {openAiUsage.output} en sortie{openAiUsage.cached ? " (dont "+openAiUsage.cached+" en cache côté entrée)" : ""}. Consultez OpenAI Platform pour le montant facturé.</p>}
@@ -235,10 +259,12 @@ async function shrinkImage(file: File, maxDimension = 1600, quality = 0.85): Pro
 }
 
 /** Retain original supported screenshots whenever they fit the existing request limit. */
-async function prepareOpenAiImage(file: File): Promise<string> {
-  if (/^image\/(?:jpeg|png|webp)$/.test(file.type) && file.size <= 5_900_000) {
+async function prepareOpenAiImage(file: File, maxLength = MAX_RECEIPT_DATA_LENGTH): Promise<string> {
+  if (/^image\/(?:jpeg|png|webp)$/.test(file.type) && Math.ceil(file.size / 3) * 4 + 64 <= maxLength) {
     return toDataUrl(file);
   }
-  const high = await shrinkImage(file, 3200, 0.93);
-  return high.length <= 8_000_000 ? high : shrinkImage(file, 2400, 0.9);
+  let result = await shrinkImage(file, 3200, 0.93);
+  if (result.length > maxLength) result = await shrinkImage(file, 2400, 0.9);
+  if (result.length > maxLength) result = await shrinkImage(file, 1800, 0.85);
+  return result;
 }
