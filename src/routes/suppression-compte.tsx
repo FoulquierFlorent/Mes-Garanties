@@ -117,6 +117,14 @@ function SuppressionComptePage() {
         <li><strong>Délais de conservation réels :</strong> les données supprimées sont retirées immédiatement de l’application et du stockage actif. Les copies de sauvegarde techniques de l’infrastructure sont purgées sous 30 jours maximum. Les échanges liés au traitement de votre demande de support sont conservés jusqu’à 12 mois à des fins de suivi et de preuve de traitement.</li>
       </ul>
 
+      <p>La fermeture de votre compte Mes Garanties n’arrête pas le renouvellement de votre abonnement. Gérez-le dans{" "}
+        <a className="underline" href="https://apps.apple.com/account/subscriptions">l’App Store</a> ou{" "}
+        <a className="underline" href="https://play.google.com/store/account/subscriptions">Google Play</a>, selon la boutique d’achat.
+      </p>
+
+      <h2 id="retirer-acces-apple" className="scroll-mt-24">Retirer l’accès « Se connecter avec Apple »</h2>
+      <p>Si Mes Garanties apparaît toujours dans « Se connecter avec Apple » après la suppression du compte, ouvrez Réglages sur votre iPhone, touchez votre nom puis « Se connecter avec Apple ». Sélectionnez Mes Garanties et retirez son accès. Vous pouvez aussi le faire depuis les réglages de votre compte Apple sur le web.</p>
+
       <h2>3. Action directe dans l’application</h2>
       {scope === "partial" ? (
         <p>

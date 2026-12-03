@@ -1,3 +1,4 @@
+import { rememberAppleProviderRefreshToken } from "./apple-provider-session";
 import { createClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { registerPlugin } from "@capacitor/core";
@@ -52,6 +53,9 @@ export async function signInWithStagingIOSOAuth(provider: OAuthProvider): Promis
       access_token: data.session.access_token, refresh_token: data.session.refresh_token,
     });
     if (installed.error || !installed.data.session) throw new Error("staging_oauth_install_failed");
+    if (provider === "apple" && data.session.provider_refresh_token) {
+      rememberAppleProviderRefreshToken(installed.data.session.user.id, data.session.provider_refresh_token);
+    }
     return { redirected: false };
   } catch (error) {
     const nativeCode = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;

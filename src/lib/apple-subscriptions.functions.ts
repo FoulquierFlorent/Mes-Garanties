@@ -16,7 +16,7 @@ export const startApplePurchase = createServerFn({ method: "POST" })
   }))
   .handler(async ({ context, data }) => {
     const { checkAppleStoreConfiguration } = await import("./apple-subscriptions.server");
-    await checkAppleStoreConfiguration();
+    await checkAppleStoreConfiguration(context.userId);
     const { data: reservationId, error } = await callStoreRpc(context.supabase, "reserve_store_checkout", {
       _household_id: data.householdId,
       _store: "apple",
@@ -39,11 +39,6 @@ export const checkAppleSubscription = createServerFn({ method: "POST" })
     const checkedAt = new Date();
     const subscription = await verifyAppleSubscription(data.originalTransactionId, context.userId);
     if (!subscription) return null;
-
-    const { canRecordStoreReviewPurchase } = await import("./store-review.server");
-    if (subscription.environment === "Sandbox" && !canRecordStoreReviewPurchase(context.userId)) {
-      return { persisted: false as const, active: subscription.active };
-    }
 
     const plan = await recordAppleSubscription(subscription, household.id, context.userId, checkedAt, data.reservationId);
     return { persisted: true as const, active: subscription.active, plan };

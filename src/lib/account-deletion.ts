@@ -1,3 +1,5 @@
+import type { User } from "@supabase/supabase-js";
+
 /** Règles de suppression définitive d'un compte. */
 export type DeletionItem = { id: string; user_id: string; household_id: string | null };
 
@@ -13,3 +15,9 @@ export function planAccountDeletion(userId: string, items: DeletionItem[], share
 }
 
 export const DELETE_CONFIRMATION_WORD = "SUPPRIMER";
+
+export function hasAppleIdentity(user: User): boolean {
+  return user.identities?.some((identity) => identity.provider === "apple") === true ||
+    user.app_metadata.provider === "apple" ||
+    (Array.isArray(user.app_metadata.providers) && user.app_metadata.providers.includes("apple"));
+}

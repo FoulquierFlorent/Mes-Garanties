@@ -4,7 +4,11 @@ import { DELETE_CONFIRMATION_WORD, planAccountDeletion } from "@/lib/account-del
 
 export const deleteMyAccount = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { confirmation: string }) => ({ confirmation: String(input?.confirmation ?? "") }))
+  .inputValidator((input: { confirmation: string; appleRefreshToken?: string }) => ({
+    confirmation: String(input?.confirmation ?? ""),
+    appleRefreshToken: typeof input?.appleRefreshToken === "string" &&
+      input.appleRefreshToken.length <= 4096 ? input.appleRefreshToken : undefined,
+  }))
   .handler(async ({ context, data }) => {
     if (data.confirmation.trim().toUpperCase() !== DELETE_CONFIRMATION_WORD) {
       return { deleted: false, error: `Tapez ${DELETE_CONFIRMATION_WORD} pour confirmer.` };
@@ -12,6 +16,11 @@ export const deleteMyAccount = createServerFn({ method: "POST" })
     const userId = context.userId;
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     try {
+      const account = await supabaseAdmin.auth.admin.getUserById(userId);
+      if (account.error || account.data.user?.id !== userId) throw new Error("account_not_verified");
+      const { revokeAppleSignIn } = await import("./apple-sign-in-revocation.server");
+      const revocation = await revokeAppleSignIn(account.data.user, data.appleRefreshToken);
+
       const { data: memberships, error: mErr } = await supabaseAdmin.from("household_members").select("household_id").eq("user_id", userId);
       if (mErr) throw mErr;
       const householdIds = (memberships ?? []).map((m) => m.household_id);
@@ -56,7 +65,7 @@ export const deleteMyAccount = createServerFn({ method: "POST" })
       }
       const { error: authErr } = await supabaseAdmin.auth.admin.deleteUser(userId);
       if (authErr) throw authErr;
-      return { deleted: true, error: null, keptSharedCount: plan.keptSharedCount };
+      return { deleted: true, error: null, keptSharedCount: plan.keptSharedCount, appleManualRevocation: revocation === "manual" };
     } catch (e) {
       console.error("delete account failed", e instanceof Error ? e.name : "cleanup_error");
       return { deleted: false, error: "La suppression n’a pas pu aboutir. Réessayez plus tard." };

@@ -1,3 +1,5 @@
+import { useReceiptAiConsent } from "@/hooks/useReceiptAiConsent";
+import { ReceiptAiPreference } from "@/components/ReceiptAiPreference";
 import { memberFrameColor, FRAME_COLORS } from "@/lib/members";
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -37,6 +39,7 @@ function FoyerPage() {
   const [open, setOpen] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
   const me = useUserId();
+  const receiptAiConsent = useReceiptAiConsent();
   const mine = h?.members.find((m) => m.user_id === me);
   const [myName, setMyName] = useState("");
   useEffect(() => { setMyName(mine?.display_name ?? ""); }, [mine?.display_name, me]);
@@ -219,6 +222,7 @@ function FoyerPage() {
         </div>
         <section className="mt-7 border-t pt-5">
           <h2 className="text-2xl">Mon compte</h2>
+          <ReceiptAiPreference consent={receiptAiConsent} />
           <SignOutButton />
         </section>
       </main>
@@ -243,7 +247,8 @@ function FoyerPage() {
       <DeleteAccount sharedItems={0} />
       <section className="mt-7 border-t pt-5">
         <h2 className="text-2xl">Mon compte</h2>
-        <SignOutButton />
+        <ReceiptAiPreference consent={receiptAiConsent} />
+          <SignOutButton />
       </section>
     </main>
   );

@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { hasReceiptAiConsent } from "./receipt-ai-consent.server";
 import { callStoreRpc } from "@/lib/store-db";
 import { CATEGORIES } from "@/lib/item-categories";
 import { sanitizeAiReceipt } from "@/lib/receipt-ai";
@@ -45,6 +46,7 @@ export const extractReceiptWithAi = createServerFn({ method: "POST" })
     const media = isPdf
       ? { type: "input_file", filename: data.filename, file_data: data.dataUrl }
       : { type: "input_image", image_url: data.dataUrl };
+    if (!await hasReceiptAiConsent(context.userId)) return { fields: null, error: "Autorisation d’analyse nécessaire." };
     const res = await fetch("https://ai.gateway.lovable.dev/v1/responses", {
       method: "POST",
       signal: AbortSignal.timeout(45_000),

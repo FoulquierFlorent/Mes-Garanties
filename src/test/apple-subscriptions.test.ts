@@ -1,3 +1,4 @@
+import { STAGING_SUPABASE_URL } from "@/lib/staging-oauth-policy";
 import { describe, expect, it, vi } from "vitest";
 import { isAppleNotificationToken, readAppleSubscription, refreshAppleSubscriptionFromNotification } from "../lib/apple-subscriptions.server";
 
@@ -94,12 +95,12 @@ it("looks up a Sandbox notification only on the explicitly isolated database", a
     select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
   });
   vi.stubEnv("APPLE_STORE_ENVIRONMENT", "Sandbox");
-  vi.stubEnv("STORE_REVIEW_SUPABASE_URL", "https://review.supabase.co");
+  vi.stubEnv("STORE_REVIEW_SUPABASE_URL", STAGING_SUPABASE_URL);
   vi.stubEnv("SUPABASE_URL", "https://production.supabase.co");
   try {
     await refreshAppleSubscriptionFromNotification(notification);
     expect(lookup).not.toHaveBeenCalled();
-    vi.stubEnv("SUPABASE_URL", "https://review.supabase.co");
+    vi.stubEnv("SUPABASE_URL", STAGING_SUPABASE_URL);
     await refreshAppleSubscriptionFromNotification(notification);
     expect(lookup).toHaveBeenCalledExactlyOnceWith("apple_household_entitlements");
   } finally {

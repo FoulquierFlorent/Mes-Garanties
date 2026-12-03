@@ -3,6 +3,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { canUseOpenAiReceipt, openAiReceiptRequest, inspectOpenAiReceiptResponse, receiptTokenUsage, validateReceiptInputs } from "./receipt-openai";
 import type { ScanFields } from "./scan";
+import { hasReceiptAiConsent } from "./receipt-ai-consent.server";
 
 async function availability(supabase: {auth:{getUser:(jwt?:string)=>Promise<{data:{user:{email?:string;email_confirmed_at?:string}|null};error:unknown}>}}) {
   const env=process.env;
@@ -24,14 +25,14 @@ export const getOpenAiReceiptAvailability=createServerFn({method:"GET"})
 
 export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
   .middleware([requireSupabaseAuth])
-  .inputValidator((d:{dataUrl?:string;dataUrls?:string[];consent:boolean})=>{
-    if(d?.consent!==true)throw new Error("Consentement manquant");
+  .inputValidator((d:{dataUrl?:string;dataUrls?:string[]})=>{
     const dataUrls=validateReceiptInputs(d.dataUrls ?? d.dataUrl);
     if(!dataUrls)throw new Error("Sélectionnez un PDF ou 1 à 5 images du même justificatif, 8 Mo maximum après encodage.");
     return {dataUrls};
   })
   .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null;warning?:string}>=>{
     if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse intelligente indisponible."};
+    if (!await hasReceiptAiConsent(context.userId)) return { items: [], error: "Autorisation d’analyse nécessaire." };
     const started=Date.now();
     let stage:"request"|"network"|"response"="request";
     try{

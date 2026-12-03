@@ -8,6 +8,11 @@ on:
         required: true
         default: false
         type: boolean
+      release_candidate:
+        description: "Préparer une archive de sortie chiffrée, sans envoi et sans déploiement"
+        required: true
+        default: false
+        type: boolean
       build_number:
         description: "Numéro de build iOS optionnel (CFBundleVersion, ex. 2 ; vide = valeur du projet)"
         required: false
@@ -41,7 +46,7 @@ jobs:
       github.ref == 'refs/heads/mes-garanties-play-billing' &&
       github.event_name == 'workflow_dispatch' &&
       !github.event.repository.private &&
-      inputs.upload_to_testflight && inputs.archived_build_5_envelope != ''
+      inputs.upload_to_testflight && !inputs.release_candidate && inputs.archived_build_5_envelope != ''
     runs-on: macos-26-intel
     timeout-minutes: 18
     environment: "staging."
@@ -113,7 +118,7 @@ jobs:
 
   build-and-sign-ios:
     name: Compilation iOS signée (App Store / TestFlight)
-    if: ${{ github.event.repository.private == false && inputs.archived_build_5_envelope == '' }}
+    if: ${{ github.event.repository.private == false && !inputs.upload_to_testflight && inputs.archived_build_5_envelope == '' }}
     runs-on: macos-26-intel
     timeout-minutes: 60
 
@@ -124,6 +129,7 @@ jobs:
           UPLOAD_TF: ${{ inputs.upload_to_testflight }}
           BUILD_NUMBER_INPUT: ${{ inputs.build_number }}
           NATIVE_TEST_ORIGIN: ${{ inputs.test_origin }}
+          RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
           RECIPIENT_CERTIFICATE: ${{ inputs.recipient_certificate }}
         run: |
           set -euo pipefail
@@ -132,7 +138,20 @@ jobs:
             echo "::error::Seule une compilation manuelle sans upload est autorisée."
             exit 1
           fi
+          if [[ "$RELEASE_CANDIDATE" == "true" ]] &&
+             [[ "$GITHUB_REF" != "refs/heads/fix/apple-release-privacy-20261203" ]]; then
+            echo "::error::Le mode sortie est réservé à la branche de préparation Apple."
+            exit 1
+          fi
           case "$GITHUB_REF" in
+            refs/heads/fix/apple-release-privacy-20261203)
+              if [[ "$RELEASE_CANDIDATE" != "true" || -n "$NATIVE_TEST_ORIGIN" ||
+                    ! "$BUILD_NUMBER_INPUT" =~ ^[1-9][0-9]{0,5}$ ||
+                    -z "$RECIPIENT_CERTIFICATE" ]] || (( BUILD_NUMBER_INPUT <= 6 )); then
+                echo "::error::Le candidat de sortie exige un numéro supérieur à 6, une destination chiffrée et la cible HTTPS de sortie."
+                exit 1
+              fi
+              ;;
             refs/heads/mes-garanties-play-billing) ;;
             refs/heads/fix/ios-staging-auth-20261202)
               if [[ "$BUILD_NUMBER_INPUT" != "6" ||
@@ -580,6 +599,9 @@ jobs:
 
       - name: Export du fichier .ipa compatible App Store Connect
         shell: bash
+        env:
+          EXPECTED_BUILD: ${{ inputs.build_number }}
+          RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
         run: |
           set -euo pipefail
           EXPORT_DIR="$RUNNER_TEMP/ios-export"
@@ -627,6 +649,23 @@ jobs:
           ditto -x -k "$IPA_PATH" "$VERIFY_DIR"
           test -f "$VERIFY_DIR/Payload/App.app/embedded.mobileprovision"
           codesign --verify --deep --strict "$VERIFY_DIR/Payload/App.app"
+          if [[ "$RELEASE_CANDIDATE" == "true" ]]; then
+            python3 - "$VERIFY_DIR/Payload/App.app" <<'PY'
+          import json, os, plistlib, sys
+          from pathlib import Path
+          app = Path(sys.argv[1])
+          with (app / "Info.plist").open("rb") as file:
+              info = plistlib.load(file)
+          config = json.loads((app / "capacitor.config.json").read_text())
+          server = config["server"]
+          assert info["CFBundleIdentifier"] == "com.mesgaranties.app"
+          assert str(info["CFBundleVersion"]) == os.environ["EXPECTED_BUILD"]
+          assert server["url"] == "https://mesgaranties.com"
+          assert server["cleartext"] is False
+          assert set(server["allowNavigation"]) <= {"mesgaranties.com", "www.mesgaranties.com"}
+          assert (app / "PrivacyInfo.xcprivacy").is_file()
+          PY
+          fi
           rm -rf "$VERIFY_DIR"
           echo "Signature du fichier IPA exporté vérifiée."
 

@@ -1,3 +1,4 @@
+import { STAGING_SUPABASE_URL } from "./staging-oauth-policy";
 import { z } from "zod";
 import type { PlanId } from "./plans";
 import { canRecordStoreReviewPurchase, isStoreReviewDatabase } from "./store-review.server";
@@ -124,19 +125,24 @@ export function readAppleSubscription(
   };
 }
 
-export async function checkAppleStoreConfiguration() {
-  const configured = process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production";
+export function assertAppleStoreAccess(userId: string, env = process.env) {
+  const configured = env["APPLE_STORE_ENVIRONMENT"] ?? "Production";
+  const staging = env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL;
   if (configured !== "Production" && configured !== "Sandbox") throw new Error("apple_store_invalid_environment");
+  if (configured === "Sandbox" ? !staging || !canRecordStoreReviewPurchase(userId, env) : staging) {
+    throw new Error("apple_store_sandbox_access_refused");
+  }
+  return configured;
+}
+
+export async function checkAppleStoreConfiguration(userId: string) {
+  assertAppleStoreAccess(userId);
   await makeAppleBearerToken();
 }
 
 export async function verifyAppleSubscription(originalTransactionId: string, userId: string) {
   if (!/^\d{1,32}$/.test(originalTransactionId)) throw new Error("apple_store_invalid_transaction_id");
-  const configured = process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production";
-  if (configured !== "Production" && configured !== "Sandbox") {
-    throw new Error("apple_store_invalid_environment");
-  }
-
+  const configured = assertAppleStoreAccess(userId);
   const response = await fetch(
     `${environments[configured]}/inApps/v1/subscriptions/${originalTransactionId}`,
     {
@@ -197,9 +203,10 @@ function readNotificationHint(payload: string) {
       signedTransactionInfo: z.string().optional(),
     }).optional(),
   }).parse(readPayload(payload));
+  const staging = process.env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL;
   if (!event.data?.signedTransactionInfo ||
       event.data.environment !== (process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production") ||
-      (event.data.environment === "Sandbox" && !isStoreReviewDatabase())) return null;
+      (event.data.environment === "Sandbox" ? !staging || !isStoreReviewDatabase() : staging)) return null;
   const hint = z.object({ originalTransactionId: z.string().regex(/^\d{1,32}$/) })
     .parse(readPayload(event.data.signedTransactionInfo));
   return hint.originalTransactionId;

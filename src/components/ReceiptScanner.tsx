@@ -1,3 +1,5 @@
+import { useReceiptAiConsent } from "@/hooks/useReceiptAiConsent";
+import { ReceiptAiPreference } from "@/components/ReceiptAiPreference";
 import { useEffect, useRef, useState } from "react";
 import { getOpenAiReceiptAvailability, analyzeReceiptWithOpenAi } from "@/lib/receipt-openai.functions";
 import { toast } from "sonner";
@@ -47,6 +49,9 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     });
     return () => { current = false; };
   }, []);
+  const canOfferAi = openAiAvailable === true || !scanPhotosLocally;
+  const consent = useReceiptAiConsent(canOfferAi);
+  const usePilot = openAiAvailable === true && consent.granted;
   const inputDisabled = busy || disabled || openAiAvailable === null;
 
   function describe(fields: ScanFields): [string, string][] {
@@ -82,9 +87,9 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     const files = Array.from(list ?? []);
     const file = files[0];
     if (!file || running.current || disabled || openAiAvailable === null) return;
-    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && (!openAiAvailable || files.some(isReceiptPdf)))) {
+    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && (!usePilot || files.some(isReceiptPdf)))) {
       setFailedFiles([]);
-      setScanError(openAiAvailable ? "Sélectionnez un PDF ou jusqu’à 5 images du même justificatif." : "Sélectionnez un fichier à la fois pour la lecture sur cet appareil.");
+      setScanError(usePilot ? "Sélectionnez un PDF ou jusqu’à 5 images du même justificatif." : "Sélectionnez un fichier à la fois pour la lecture sur cet appareil.");
       clearInputs();
       return;
     }
@@ -99,7 +104,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
 
     const isPdf = isReceiptPdf(file);
     try {
-      if (openAiAvailable) {
+      if (usePilot) {
         try{
           const dataUrls: string[] = [];
           for (const source of files) {
@@ -111,7 +116,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
             setScanError("Les captures sont trop lourdes. Sélectionnez moins de pages ou des images plus légères.");
             return;
           }
-          const result=await analyzeOpenAi({data:files.length===1?{dataUrl:dataUrls[0]!,consent:true}:{dataUrls,consent:true}});
+          const result=await analyzeOpenAi({data:files.length===1?{dataUrl:dataUrls[0]!}:{dataUrls}});
           if(!active.current)return;
           if(result.items.length && result.items[0]){
             const [first,...remaining]=result.items;
@@ -149,7 +154,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
+      const needsAi = consent.granted && !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
       const ai = needsAi ? await tryAi(file) : null;
       if (!active.current) return;
       if (ai) {
@@ -191,10 +196,11 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       <p className="mt-0.5 text-xs text-muted-foreground">
         {openAiAvailable === null
           ? "Préparation du scanner…"
-          : openAiAvailable || !scanPhotosLocally
-            ? "En important un justificatif ici, vous le transmettez à notre prestataire d’analyse pour en extraire les informations. Vérifiez le résultat avant de l’enregistrer."
+          : (usePilot || (!scanPhotosLocally && consent.granted))
+            ? "L’analyse à distance est autorisée. Vérifiez les informations détectées avant de les enregistrer."
             : "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."}
       </p>
+      {canOfferAi && !consent.granted && <ReceiptAiPreference consent={consent} />}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => camera.current?.click()}>
           <Camera className="h-4 w-4" />Ticket
@@ -207,9 +213,9 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
         </Button>
       </div>
       <input ref={camera} type="file" accept="image/*" capture="environment" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
-      <input ref={gallery} type="file" accept="image/*" multiple={openAiAvailable === true} disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
+      <input ref={gallery} type="file" accept="image/*" multiple={usePilot} disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
       <input ref={pdf} type="file" accept="application/pdf,.pdf" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
-      {openAiAvailable && <p className="mt-1 text-xs text-muted-foreground">Galerie : sélectionnez jusqu’à 5 captures du même justificatif. Elles seront analysées ensemble et jointes à la fiche.</p>}
+      {usePilot && <p className="mt-1 text-xs text-muted-foreground">Galerie : sélectionnez jusqu’à 5 captures du même justificatif. Elles seront analysées ensemble et jointes à la fiche.</p>}
       {scanError && !busy && (
         <div className="mt-2 space-y-2 rounded-md border p-3 text-sm">
           <p role="alert">{scanError}</p>
@@ -226,7 +232,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           </div>}
         </div>
       )}
-      {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{openAiAvailable ? "Analyse intelligente en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
+      {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{usePilot ? "Analyse intelligente en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
       {filled && !busy && <p className="mt-2 text-sm text-success">{filled}</p>}
       {detected && !busy && (
         <dl aria-label="Informations détectées" className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/60 p-2 text-sm">

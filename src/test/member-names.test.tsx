@@ -30,6 +30,9 @@ vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
 }));
 vi.mock("@/hooks/useUserId", () => ({ useUserId: () => "u1" }));
+vi.mock("@/hooks/useReceiptAiConsent", () => ({
+  useReceiptAiConsent: () => ({ granted: false, ready: true, saving: false, failed: false, change: () => undefined }),
+}));
 vi.mock("@/components/TestEmailButton", () => ({ TestEmailButton: () => null }));
 vi.mock("@/components/ItemPhotos", () => ({ PhotoPicker: () => null, ItemPhotos: () => null, ItemThumbnail: () => null }));
 vi.mock("@/integrations/supabase/client", () => ({

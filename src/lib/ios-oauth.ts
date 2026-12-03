@@ -1,3 +1,4 @@
+import { rememberAppleProviderRefreshToken } from "./apple-provider-session";
 import { registerPlugin, Capacitor } from "@capacitor/core";
 import { supabase } from "@/integrations/supabase/client";
 import type { OAuthProvider, OAuthResult } from "@/lib/mobile-auth";
@@ -24,7 +25,12 @@ export function readIOSOAuthResponse(url: string, state: string) {
   const refresh_token = params.get("refresh_token");
   if (!access_token || !refresh_token || params.getAll("access_token").length !== 1 ||
       params.getAll("refresh_token").length !== 1) throw new Error("missing_tokens");
-  return { access_token, refresh_token };
+  const providerRefreshToken = params.get("provider_refresh_token");
+  return {
+    access_token,
+    refresh_token,
+    ...(params.getAll("provider_refresh_token").length === 1 && providerRefreshToken && { providerRefreshToken }),
+  };
 }
 
 export async function signInWithIOSOAuth(provider: OAuthProvider): Promise<OAuthResult> {
@@ -47,11 +53,13 @@ export async function signInWithIOSOAuth(provider: OAuthProvider): Promise<OAuth
     const result = await IOSOAuth.authenticate({ url: `${origin}/~oauth/initiate?${params}` });
     if (result.cancelled) return { cancelled: true };
     if (!result.url) throw new Error("missing_callback");
-    const tokens = readIOSOAuthResponse(result.url, state);
+    const { providerRefreshToken, ...tokens } = readIOSOAuthResponse(result.url, state);
     const { data, error } = await supabase.auth.setSession(tokens);
     if (error || !data.session) throw new Error("session_failed");
-    // setSession verifies the access token (or refreshes it) and persists through
-    // the existing client. No new token store, provider credentials or account changes.
+    if (provider === "apple" && providerRefreshToken && data.session.user) {
+      rememberAppleProviderRefreshToken(data.session.user.id, providerRefreshToken);
+    }
+    // A provider grant, when present, stays briefly in memory for account deletion.
     return { redirected: false };
   } catch (error) {
     // Never expose provider errors, callback URLs or tokens to logs/toasts.

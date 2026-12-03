@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-xTJUzRDpJYWu+iZ4to/aBXmQGIQbev20m8gX/CEoW0U='; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-QDPCcEClh1bDgnn3vTQ0+QsIamWfoCKE3HlAatf/cho='; base-uri 'none'; form-action 'none'">
   <meta name="robots" content="noindex, nofollow">
   <title>Retour de connexion — Mes Garanties</title>
 </head>
@@ -23,7 +23,7 @@
         return;
       }
       var response = new URLSearchParams();
-      ["state", "access_token", "refresh_token", "error"].forEach(function (key) {
+      ["state", "access_token", "refresh_token", "provider_refresh_token", "error"].forEach(function (key) {
         if (params.getAll(key).length === 1) response.set(key, params.get(key));
       });
       // Fixed target only: never follow a redirect supplied in a URL parameter.

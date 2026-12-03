@@ -1,5 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { hasReceiptAiConsent } from "./receipt-ai-consent.server";
+import { STAGING_SUPABASE_URL } from "./staging-oauth-policy";
 
 /** Résume les tickets et factures lus (texte OCR) d'un objet, puis enregistre le résumé sur la fiche. */
 export const summarizeReceipts = createServerFn({ method: "POST" })
@@ -9,6 +11,10 @@ export const summarizeReceipts = createServerFn({ method: "POST" })
     return d;
   })
   .handler(async ({ data, context }) => {
+    if (process.env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL &&
+        process.env["MG_STAGING_RECEIPT_AI_ENABLED"] !== "true") {
+      return { summary: null, error: "Résumé à distance indisponible en préproduction." };
+    }
     const sb = context.supabase;
     const { data: item } = await sb.from("items").select("id, name, brand, store, purchase_date").eq("id", data.itemId).maybeSingle();
     if (!item) return { summary: null, error: "Objet introuvable" };
@@ -26,6 +32,7 @@ export const summarizeReceipts = createServerFn({ method: "POST" })
     const key = process.env["LOVABLE_API_KEY"];
     if (!key) return { summary: null, error: "Service de résumé non configuré" };
 
+    if (!await hasReceiptAiConsent(context.userId)) return { summary: null, error: "Autorisation d’analyse nécessaire." };
     const res = await fetch("https://ai.gateway.lovable.dev/v1/responses", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`, "X-Lovable-AIG-SDK": "fetch" },
@@ -39,7 +46,7 @@ export const summarizeReceipts = createServerFn({ method: "POST" })
       }),
     });
     if (!res.ok || !res.body) {
-      console.error("AI gateway", res.status, await res.text().catch(() => ""));
+      console.error("Receipt summary service status", res.status);
       if (res.status === 429) return { summary: null, error: "Trop de demandes, réessayez dans un instant." };
       if (res.status === 402) return { summary: null, error: "Crédits IA épuisés." };
       return { summary: null, error: "Résumé indisponible pour le moment." };
