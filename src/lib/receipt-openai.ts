@@ -23,10 +23,10 @@ export const receiptSchema = {
 };
 
 export function canUseOpenAiReceipt(env:Record<string,string|undefined>, email:unknown, verified:unknown):boolean {
-  return env.SUPABASE_URL?.replace(/\/+$/,"")==="https://suavbysbjsrfjwwolrnt.supabase.co" &&
-    env.MG_STAGING_OPENAI_ENABLED==="true" && !!env.OPENAI_API_KEY &&
+  return env['SUPABASE_URL']?.replace(/\/+$/,"")==="https://suavbysbjsrfjwwolrnt.supabase.co" &&
+    env['MG_STAGING_OPENAI_ENABLED']==="true" && !!env['OPENAI_API_KEY'] &&
     typeof email==="string" && verified===true &&
-    !!env.MG_OPENAI_TEST_EMAIL && email.toLowerCase()===env.MG_OPENAI_TEST_EMAIL.trim().toLowerCase();
+    !!env['MG_OPENAI_TEST_EMAIL'] && email.toLowerCase()===env['MG_OPENAI_TEST_EMAIL'].trim().toLowerCase();
 }
 
 export function readOpenAiReceiptResponse(raw:unknown):ScanFields[] {
@@ -43,16 +43,20 @@ export function readOpenAiReceiptResponse(raw:unknown):ScanFields[] {
   }
   try{
     const parsed=JSON.parse(parts.join("")) as Record<string,unknown>;
-    if(!Array.isArray(parsed.items) || parsed.items.length>20)return [];
+    if(!Array.isArray(parsed['items']) || parsed['items'].length>20)return [];
     const shared=sanitizeAiReceipt(parsed,CATEGORIES);
     const items:ScanFields[]=[];
-    for(const item of parsed.items){
+    for(const item of parsed['items']){
       if(!item||typeof item!=="object")return [];
       const fields=sanitizeAiReceipt(item,CATEGORIES);
       if(!fields.name)return [];
-      const combined:ScanFields={...fields,store:shared.store,purchase_date:shared.purchase_date,
-        order_date:shared.order_date,invoice_number:shared.invoice_number,purchase_order_number:shared.purchase_order_number,
-        order_number:shared.invoice_number??shared.purchase_order_number};
+      const combined:ScanFields={...fields};
+      for(const field of ["store","purchase_date","order_date","invoice_number","purchase_order_number"] as const){
+        const value=shared[field];
+        if(value!==undefined)combined[field]=value;
+      }
+      const identifier=shared.invoice_number??shared.purchase_order_number;
+      if(identifier!==undefined)combined.order_number=identifier;
       items.push(combined);
     }
     return items;
