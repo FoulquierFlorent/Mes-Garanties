@@ -85,14 +85,14 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     try {
       if(openAiAvailable && openAiConsent){
         try{
-          const dataUrl=isPdf?await toDataUrl(new Blob([file],{type:"application/pdf"})):await shrinkImage(file);
+          const dataUrl=isPdf?await toDataUrl(new Blob([file],{type:"application/pdf"})):await prepareOpenAiImage(file);
           if(dataUrl.length>8_000_000)throw new Error("Document trop lourd pour OpenAI.");
           const result=await analyzeOpenAi({data:{dataUrl,consent:true}});
           if(result.items.length && result.items[0]){
             const [first,...remaining]=result.items;
             onResult(first,file,"",remaining);
             setDetected(describe(first));
-            setFilled("Analyse OpenAI — "+result.items.length+" article(s). Vérifiez les informations avant l’enregistrement.");
+            setFilled("Analyse OpenAI — "+result.items.length+" article(s). Vérifiez les informations avant l’enregistrement."+(result.warning?" "+result.warning:""));
             return;
           }
           setOpenAiError(result.error ?? "OpenAI n’a retourné aucun article.");
@@ -215,16 +215,26 @@ function toDataUrl(file: Blob): Promise<string> {
 }
 
 /** Réduit la photo (1600 px max) pour l'envoyer rapidement à la lecture intelligente. */
-async function shrinkImage(file: File): Promise<string> {
+async function shrinkImage(file: File, maxDimension = 1600, quality = 0.85): Promise<string> {
   try {
     const bmp = await createImageBitmap(file);
-    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const k = Math.min(1, maxDimension / Math.max(bmp.width, bmp.height));
     const c = document.createElement("canvas");
     c.width = Math.round(bmp.width * k);
     c.height = Math.round(bmp.height * k);
     c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
-    return c.toDataURL("image/jpeg", 0.85);
+    bmp.close();
+    return c.toDataURL("image/jpeg", quality);
   } catch {
     return toDataUrl(file);
   }
+}
+
+/** Retain original supported screenshots whenever they fit the existing request limit. */
+async function prepareOpenAiImage(file: File): Promise<string> {
+  if (/^image\/(?:jpeg|png|webp)$/.test(file.type) && file.size <= 5_900_000) {
+    return toDataUrl(file);
+  }
+  const high = await shrinkImage(file, 3200, 0.93);
+  return high.length <= 8_000_000 ? high : shrinkImage(file, 2400, 0.9);
 }
