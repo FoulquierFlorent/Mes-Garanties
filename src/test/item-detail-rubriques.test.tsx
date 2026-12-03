@@ -51,7 +51,7 @@ describe("fiche objet allégée", () => {
     expect(screen.queryByRole("button", { name: /Modifier le nom et la catégorie/ })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Identité de l’objet" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Achat" })).toBeVisible();
-    expect(screen.getByText("15 janvier 2025")).toBeVisible();
+    expect(screen.getByText("Date d’achat",{exact:true}).parentElement).toHaveTextContent("15 janvier 2025");
     expect(screen.getByRole("heading", { name: "Descriptif de l’objet" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Prix d’achat" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Modifier les durées/ }));
