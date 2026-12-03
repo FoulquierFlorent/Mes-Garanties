@@ -56,4 +56,24 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     expect(scan.ocr).not.toHaveBeenCalled();
     expect(scan.ai).not.toHaveBeenCalled();
   });
+  it("reports an OpenAI failure without silently replacing it with OCR",async()=>{
+    scan.availability.mockResolvedValue({enabled:true,reason:"ready"});
+    scan.openai.mockResolvedValue({items:[],error:"Permission OpenAI refusée"});
+    const result=vi.fn();
+    render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
+    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    const file=new File(["pdf"],"facture.pdf",{type:"application/pdf"});
+    fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"),{target:{files:[file]}});
+    expect(await screen.findByRole("alert")).toHaveTextContent("Permission OpenAI refusée");
+    expect(scan.openai).toHaveBeenCalledTimes(1);
+    expect(scan.ocr).not.toHaveBeenCalled();
+    expect(scan.ai).not.toHaveBeenCalled();
+    expect(result).not.toHaveBeenCalled();
+  });
+  it("explains an account restriction instead of hiding why OpenAI is unavailable",async()=>{
+    scan.availability.mockResolvedValue({enabled:false,reason:"account"});
+    render(<ReceiptScanner scanPhotosLocally onResult={vi.fn()}/>);
+    expect(await screen.findByText("OpenAI : compte non autorisé pour cet essai")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox",{name:/Analyser avec OpenAI/})).not.toBeInTheDocument();
+  });
 });

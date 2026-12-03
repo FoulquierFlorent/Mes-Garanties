@@ -1,18 +1,26 @@
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse } from "./receipt-openai";
 import type { ScanFields } from "./scan";
 
-async function permitted(supabase: {auth:{getUser:()=>Promise<{data:{user:{email?:string;email_confirmed_at?:string}|null};error:unknown}>}}) {
-  // A verified, specifically allowlisted staging account only. Never enable on production.
-  if (process.env['MG_STAGING_OPENAI_ENABLED']!=="true" || !process.env['OPENAI_API_KEY']) return false;
-  const {data,error}=await supabase.auth.getUser();
-  return !error && canUseOpenAiReceipt(process.env,data.user?.email,!!data.user?.email_confirmed_at);
+async function availability(supabase: {auth:{getUser:(jwt?:string)=>Promise<{data:{user:{email?:string;email_confirmed_at?:string}|null};error:unknown}>}}) {
+  const env=process.env;
+  if(env['SUPABASE_URL']?.replace(/\/+$/,"")!=="https://suavbysbjsrfjwwolrnt.supabase.co")return {enabled:false,reason:"environment"};
+  if(env['MG_STAGING_OPENAI_ENABLED']!=="true" || !env['OPENAI_API_KEY'] || !env['MG_OPENAI_TEST_EMAIL'])return {enabled:false,reason:"configuration"};
+  // Explicitly pass the authenticated request JWT: this server client has no persisted session.
+  const jwt=getRequest()?.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+  if(!jwt)return {enabled:false,reason:"session"};
+  const {data,error}=await supabase.auth.getUser(jwt);
+  if(error||!data.user)return {enabled:false,reason:"session"};
+  if(!data.user.email_confirmed_at)return {enabled:false,reason:"verification"};
+  if(!canUseOpenAiReceipt(env,data.user.email,true))return {enabled:false,reason:"account"};
+  return {enabled:true,reason:"ready"};
 }
 
 export const getOpenAiReceiptAvailability=createServerFn({method:"GET"})
   .middleware([requireSupabaseAuth])
-  .handler(async ({context})=>({enabled:await permitted(context.supabase)}));
+  .handler(async ({context})=>availability(context.supabase));
 
 export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
   .middleware([requireSupabaseAuth])
@@ -22,7 +30,7 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
     return {dataUrl:d.dataUrl};
   })
   .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null}>=>{
-    if(!await permitted(context.supabase))return {items:[],error:"Analyse OpenAI indisponible pour ce compte."};
+    if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse OpenAI indisponible pour ce compte."};
     try{
       const response=await fetch("https://api.openai.com/v1/responses",{
         method:"POST",redirect:"error",signal:AbortSignal.timeout(90_000),
@@ -31,7 +39,7 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
       });
       if(!response.ok){
         console.warn("OpenAI receipt status",response.status);
-        return {items:[],error:response.status===429?"Quota OpenAI atteint ou crédit insuffisant.":response.status===401?"Clé OpenAI non valide.":"Analyse OpenAI indisponible. Lecture locale possible."};
+        return {items:[],error:response.status===429?"Quota OpenAI atteint ou crédit insuffisant.":response.status===401?"Clé OpenAI non valide.":response.status===403?"Permission OpenAI refusée : vérifier Responses / Write.":response.status===404?"Modèle OpenAI indisponible pour ce projet.":response.status===400?"Requête OpenAI refusée (format ou modèle).":"Analyse OpenAI indisponible (HTTP "+response.status+")."};
       }
       const raw=await response.json();
       const items=readOpenAiReceiptResponse(raw);
