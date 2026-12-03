@@ -33,6 +33,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const [openAiConsent,setOpenAiConsent]=useState(false);
   const [openAiStatus,setOpenAiStatus]=useState("checking");
   const [openAiError,setOpenAiError]=useState<string|null>(null);
+  const [openAiUsage,setOpenAiUsage]=useState<{input:number;output:number;cached:number}|null>(null);
   const statusRef=useRef(getOpenAi);
   statusRef.current=getOpenAi;
   useEffect(()=>{
@@ -80,6 +81,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     setFilled(null);
     setDetected(null);
     setOpenAiError(null);
+    setOpenAiUsage(null);
 
     const isPdf = isReceiptPdf(file);
     try {
@@ -88,6 +90,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           const dataUrl=isPdf?await toDataUrl(new Blob([file],{type:"application/pdf"})):await prepareOpenAiImage(file);
           if(dataUrl.length>8_000_000)throw new Error("Document trop lourd pour OpenAI.");
           const result=await analyzeOpenAi({data:{dataUrl,consent:true}});
+          setOpenAiUsage(result.usage ?? null);
           if(result.items.length && result.items[0]){
             const [first,...remaining]=result.items;
             onResult(first,file,"",remaining);
@@ -187,6 +190,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       <input ref={pdf} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
       {openAiError && !busy && <p role="alert" className="mt-2 rounded-md border border-destructive p-3 text-sm text-destructive">Échec OpenAI : {openAiError} Aucun résultat local n’a été substitué. Réessayez ou décochez la case pour utiliser le scanner local.</p>}
       {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{openAiAvailable && openAiConsent ? "Analyse OpenAI en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
+      {openAiUsage && !busy && <p className="mt-2 text-xs text-muted-foreground">Consommation OpenAI : {openAiUsage.input} tokens en entrée, {openAiUsage.output} en sortie{openAiUsage.cached ? " (dont "+openAiUsage.cached+" en cache côté entrée)" : ""}. Consultez OpenAI Platform pour le montant facturé.</p>}
       {filled && !busy && <p className="mt-2 text-sm text-success">{filled}</p>}
       {detected && !busy && (
         <dl aria-label="Informations détectées" className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/60 p-2 text-sm">

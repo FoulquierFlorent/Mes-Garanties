@@ -1,5 +1,5 @@
 import { describe,it,expect } from "vitest";
-import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse, inspectOpenAiReceiptResponse } from "./receipt-openai";
+import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse, inspectOpenAiReceiptResponse, receiptTokenUsage } from "./receipt-openai";
 
 const env={SUPABASE_URL:"https://suavbysbjsrfjwwolrnt.supabase.co",MG_STAGING_OPENAI_ENABLED:"true",OPENAI_API_KEY:"fake-key-for-unit-test",MG_OPENAI_TEST_EMAIL:"test@example.invalid"};
 const wrap=(value:unknown)=>({status:"completed",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify(value)}]}]});
@@ -57,5 +57,26 @@ describe("Receipt response diagnostics",()=>{
     const r=inspectOpenAiReceiptResponse(wrap({store:"MODYF",purchase_date:null,invoice_number:null,purchase_order_number:null,quantity_uncertain:false,items:[{name:"Chaussures de sécurité Carbon 290",price:80.77}]}));
     expect(r.items[0]?.purchase_date).toBeUndefined();
     expect(r.items[0]?.order_number).toBeUndefined();
+  });
+});
+
+describe("Partial receipts and metering",()=>{
+  it("keeps recognized items rather than rejecting a whole receipt over one unreadable row",()=>{
+    const r=inspectOpenAiReceiptResponse(wrap({invoice_number:"000123",items:[{name:"Pneu Solus 4S HA32 XL",price:75.58},{name:null,price:12.50}]}));
+    expect(r.reason).toBe("ok");
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]?.invoice_number).toBe("000123");
+    expect(r.warning).toContain("objets peuvent manquer");
+  });
+  it("does not mistake times or ISO dates for transaction identifiers",()=>{
+    const r=inspectOpenAiReceiptResponse(wrap({invoice_number:"22h32",purchase_order_number:"2026-11-17",items:[{name:"Pneu Solus 4S"}]}));
+    expect(r.items[0]?.invoice_number).toBeUndefined();
+    expect(r.items[0]?.order_number).toBeUndefined();
+  });
+  it("reports genuine numeric usage, including cached input",()=>{
+    expect(receiptTokenUsage({usage:{input_tokens:1234,output_tokens:256,input_tokens_details:{cached_tokens:512}}})).toEqual({input:1234,output:256,cached:512});
+    expect(receiptTokenUsage({usage:{input_tokens:"1234",output_tokens:256}})).toBeUndefined();
+    expect(receiptTokenUsage({usage:{input_tokens:1234,output_tokens:-1}})).toBeUndefined();
+    expect(receiptTokenUsage({usage:{input_tokens:100,output_tokens:50,input_tokens_details:{cached_tokens:200}}})).toEqual({input:100,output:50,cached:100});
   });
 });
