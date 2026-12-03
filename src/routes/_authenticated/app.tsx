@@ -262,7 +262,27 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             </div>
           )}
           <fieldset disabled={m.isPending || savedItemId !== null} className="min-w-0 space-y-4">
-          <div className="space-y-1.5"><Label htmlFor="new-name">Nom</Label><Input id="new-name" className="h-11" maxLength={50} required placeholder="Lave-linge" value={f.name} onChange={(e) => { const name = e.target.value; setF({ ...f, name }); if (!categoryManual) setCategory(inferProductCategory(name) ?? "Autre"); }} /></div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-name">Nom</Label>
+            <Input id="new-name" className="h-11" maxLength={50} required placeholder="Lave-linge" value={f.name}
+              onChange={(e) => {
+                const name = e.target.value;
+                setF((previous) => ({ ...previous, name }));
+                if (!categoryManual) setCategory(inferProductCategory(name) ?? "Autre");
+              }}
+              onPaste={(e) => {
+                const input = e.currentTarget;
+                const start = input.selectionStart ?? f.name.length;
+                const end = input.selectionEnd ?? start;
+                const pasted = e.clipboardData.getData("text").replace(/\s+/g, " ");
+                const fullName = (f.name.slice(0, start) + pasted + f.name.slice(end)).trim();
+                if (fullName.length <= 50) return;
+                e.preventDefault();
+                const name = fullName.slice(0, 50).trimEnd();
+                setF((previous) => ({ ...previous, name, description: [previous.description, "Intitulé complet : " + fullName].filter(Boolean).join("\n") }));
+                if (!categoryManual) setCategory(inferProductCategory(fullName) ?? "Autre");
+              }} />
+          </div>
           <div className="space-y-1.5"><Label>Catégorie</Label>
             <CategoryPicker category={category} onCategory={(c) => { setCategory(c); setCategoryManual(true); }} name={f.name} onType={(t) => { setCategoryManual(true); setF((prev) => ({ ...prev, name: t.slice(0, 50) })); }} />
             {!categoryManual && category === "Autre" && <p className="text-xs text-muted-foreground">Catégorie non reconnue : vous pouvez la choisir ou conserver « Autre ».</p>}
