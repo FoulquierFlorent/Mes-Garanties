@@ -59,7 +59,7 @@ function WebPhotoSuggestion({brand,model,disabled,onSelect}:{brand:string;model:
 }
 type Query = { barcode: string } | { brand:string;model:string };
 function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
-  query: Query; disabled: boolean; onSelect: (file: File, source?: string) => void; webFallback?:{brand:string;model:string};
+  query: Query; disabled: boolean; onSelect: (file: File, source?: string) => void; webFallback?:{brand:string;model:string}|undefined;
 }) {
   const lookup = useServerFn(lookupProductPhoto);
   const lookupModel = useServerFn(lookupModelPhoto);
