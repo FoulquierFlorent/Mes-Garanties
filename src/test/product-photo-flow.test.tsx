@@ -60,6 +60,10 @@ it("suggests the right photo, accepts it despite browser CORS, and displays the 
   render(<QueryClientProvider client={client}><ItemPhotos itemId="item-test" /></QueryClientProvider>);
   expect(await screen.findByRole("img",{name:"Photo de l’objet"})).toHaveAttribute("src","https://example.com/private-photo.jpg");
   expect(mocks.sign).toHaveBeenCalledWith(path,3600);
+  fireEvent.error(screen.getByRole("img",{name:"Photo de l’objet"}));
+  expect(screen.getByText("Photo enregistrée, aperçu indisponible.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"Réessayer"}));
+  await waitFor(()=>expect(mocks.sign).toHaveBeenCalledTimes(2));
 });
 
 it("retains usable candidates when one preview fails, and keeps the absence message for no candidates", async () => {
