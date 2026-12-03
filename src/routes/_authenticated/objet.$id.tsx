@@ -230,6 +230,7 @@ function ItemPage() {
     setEditingInfo(previous=>previous===section?null:section);
   }
   async function saveIdentity() {
+    if (!item) return;
     const name = identity.name.trim(), category = identity.category.trim();
     if (!name || !category) { toast.error("Le nom et la catégorie sont obligatoires"); return; }
     if(name!==item.name&&name.length>50){toast.error("Le nom doit contenir au maximum 50 caractères");return;}

@@ -24,6 +24,7 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     scan.ocr.mockResolvedValue("Total 15,00");
     const result = vi.fn();
     render(<ReceiptScanner scanPhotosLocally onResult={result} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Galerie" })).toBeEnabled());
     const file = new File(["photo"], "ticket.jpg", { type: "image/jpeg" });
     fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"), { target: { files: [file] } });
     await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({ price: "15.00" }, file, "Total 15,00"));
@@ -36,19 +37,21 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     scan.ai.mockRejectedValue(new Error("Service indisponible"));
     const result = vi.fn();
     render(<ReceiptScanner scanPhotosLocally onResult={result} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Galerie" })).toBeEnabled());
     const file = new File(["pdf"], "facture.pdf", { type: "application/pdf" });
     fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"), { target: { files: [file] } });
     await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({}, file, ""));
     expect(scan.ocr).not.toHaveBeenCalled();
   });
-  it("uses the OpenAI pilot only after explicit consent, preserving multiple items", async ()=>{
+  it("analyzes upon import after advance disclosure, preserving multiple items", async ()=>{
     scan.availability.mockResolvedValue({enabled:true});
     const result=vi.fn();
     const first={name:"Aspirateur",invoice_number:"00123",purchase_date:"2026-12-01",price:"99.00"};
     const second={name:"Bouilloire",invoice_number:"00123",purchase_date:"2026-12-01",price:"29.00"};
     scan.openai.mockResolvedValue({items:[first,second],error:null});
     render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
-    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    expect(await screen.findByText(/vous le transmettez à notre prestataire/)).toBeVisible();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     const file=new File(["pdf"],"facture.pdf",{type:"application/pdf"});
     fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"),{target:{files:[file]}});
     await waitFor(()=>expect(result).toHaveBeenCalledExactlyOnceWith(first,file,"",[second]));
@@ -61,19 +64,23 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     scan.openai.mockResolvedValue({items:[],error:"Permission OpenAI refusée"});
     const result=vi.fn();
     render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
-    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    expect(await screen.findByText(/vous le transmettez à notre prestataire/)).toBeVisible();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     const file=new File(["pdf"],"facture.pdf",{type:"application/pdf"});
     fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"),{target:{files:[file]}});
-    expect(await screen.findByRole("alert")).toHaveTextContent("Permission OpenAI refusée");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Impossible de lire ce justificatif automatiquement");
+    expect(screen.queryByText(/Permission OpenAI/)).not.toBeInTheDocument();
     expect(scan.openai).toHaveBeenCalledTimes(1);
     expect(scan.ocr).not.toHaveBeenCalled();
     expect(scan.ai).not.toHaveBeenCalled();
     expect(result).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Compléter la fiche" }));
+    expect(result).toHaveBeenCalledExactlyOnceWith({}, file, "", [], []);
   });
-  it("explains an account restriction instead of hiding why OpenAI is unavailable",async()=>{
+  it("keeps local scanning available and hides the technical access decision",async()=>{
     scan.availability.mockResolvedValue({enabled:false,reason:"account"});
     render(<ReceiptScanner scanPhotosLocally onResult={vi.fn()}/>);
-    expect(await screen.findByText("OpenAI : compte non autorisé pour cet essai")).toBeInTheDocument();
+    expect(await screen.findByText(/lus sur votre appareil/)).toBeInTheDocument();
     expect(screen.queryByRole("checkbox",{name:/Analyser avec OpenAI/})).not.toBeInTheDocument();
   });
 });
@@ -85,7 +92,8 @@ describe("Complementary screenshots",()=>{
     const item={name:"Chaussures de sécurité",purchase_date:"2026-12-01",purchase_order_number:"CMD123"};
     scan.openai.mockResolvedValue({items:[item],error:null});
     render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
-    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    expect(await screen.findByText(/vous le transmettez à notre prestataire/)).toBeVisible();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     const input=screen.getByLabelText("Choisir une capture dans la galerie");
     expect(input).toHaveAttribute("multiple");
     const a=new File(["header"],"header.png",{type:"image/png"});
@@ -100,7 +108,8 @@ describe("Complementary screenshots",()=>{
     let finish:(value:unknown)=>void=()=>{};
     scan.openai.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
     const {unmount}=render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
-    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    expect(await screen.findByText(/vous le transmettez à notre prestataire/)).toBeVisible();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["photo"],"ticket.png",{type:"image/png"})]}});
     await waitFor(()=>expect(scan.openai).toHaveBeenCalledTimes(1));
     unmount();
