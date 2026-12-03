@@ -86,6 +86,22 @@ jobs:
             return bindings;
           }
 
+          async function cloudflareAccount(token, configured) {
+            if (!token) throw Error('Scoped Cloudflare configuration unavailable');
+            let account = configured;
+            if (!account) {
+              const response = await request('https://api.cloudflare.com/client/v4/accounts?per_page=2', 'GET', token);
+              if (!response.ok) throw Error(`Cloudflare account lookup HTTP ${response.status}`);
+              const { success, result, result_info } = await response.json();
+              if (!success || result?.length !== 1 || result_info?.total_count !== 1) {
+                throw Error('Scoped Cloudflare account is ambiguous');
+              }
+              account = result[0].id;
+            }
+            if (!/^[a-f0-9]{32}$/.test(account ?? '')) throw Error('Scoped Cloudflare configuration unavailable');
+            return account;
+          }
+
           async function verifyEndpoint(url) {
             for (let attempt = 0; attempt < 6; attempt++) {
               const accepted = await request(url, 'POST', undefined, {});
@@ -100,8 +116,8 @@ jobs:
           let phase = 'checking existing settings';
           try {
             const { CF_TOKEN, CF_ACCOUNT } = process.env;
-            if (!CF_TOKEN || !/^[a-f0-9]{32}$/.test(CF_ACCOUNT ?? '')) throw Error('Scoped Cloudflare configuration unavailable');
-            const workerApi = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/workers/scripts/mes-garanties-staging`;
+            const account = await cloudflareAccount(CF_TOKEN, CF_ACCOUNT);
+            const workerApi = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/mes-garanties-staging`;
             const [before, bindings] = await Promise.all([readApp(), readBindings(workerApi, CF_TOKEN)]);
             if (before.subscriptionStatusUrlForSandbox) {
               const existing = new URL(before.subscriptionStatusUrlForSandbox);
@@ -146,7 +162,7 @@ jobs:
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : '';
-            const controlled = /^(App Store credentials unavailable|Apple app read HTTP \d{3}|Unexpected Apple app|Cloudflare settings HTTP \d{3}|Cloudflare Worker bindings unavailable|The isolated Worker must have Sandbox purchases disabled|The Worker did not recognize the notification secret|The Worker did not reject a missing notification secret|Scoped Cloudflare configuration unavailable|Sandbox already has a different configuration|An existing notification secret requires manual verification|Cloudflare secret HTTP \d{3}|The Sandbox URL changed during setup|Apple Sandbox update HTTP \d{3}|Apple notification configuration did not match expectations)$/;
+            const controlled = /^(App Store credentials unavailable|Apple app read HTTP \d{3}|Unexpected Apple app|Cloudflare settings HTTP \d{3}|Cloudflare Worker bindings unavailable|The isolated Worker must have Sandbox purchases disabled|The Worker did not recognize the notification secret|The Worker did not reject a missing notification secret|Scoped Cloudflare configuration unavailable|Scoped Cloudflare account is ambiguous|Cloudflare account lookup HTTP \d{3}|Sandbox already has a different configuration|An existing notification secret requires manual verification|Cloudflare secret HTTP \d{3}|The Sandbox URL changed during setup|Apple Sandbox update HTTP \d{3}|Apple notification configuration did not match expectations)$/;
             console.error(`Setup stopped while ${phase}: ${controlled.test(message) ? message : 'request or credential error'}.`);
             process.exitCode = 1;
           }
