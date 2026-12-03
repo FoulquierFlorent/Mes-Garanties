@@ -1,12 +1,48 @@
 import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
-import { lookupProductPhoto, lookupModelPhoto, getWebPhotoAvailability, lookupWebProductPhoto } from "@/lib/product-photo.functions";
+import { lookupProductPhoto, lookupModelPhoto, getWebPhotoAvailability, lookupWebProductPhoto, downloadVerifiedProductPhoto } from "@/lib/product-photo.functions";
 import { validProductBarcode, productModelQuery, type ProductPhotoMatch } from "@/lib/product-photo";
 import { BookCoverSuggestion } from "@/components/BookCoverSuggestion";
 import { isbnCoverUrl } from "@/lib/product-photo";
 import { Input } from "@/components/ui/input";
-import type { WebPhotoCandidate } from "@/lib/web-product-photo";
+import { trustedPhotoDownloadUrl, type WebPhotoCandidate } from "@/lib/web-product-photo";
+
+function photoFile(blob: Blob, name: string) {
+  if (!/^image\/(?:jpeg|png|webp)$/.test(blob.type) || blob.size < 100 || blob.size > 5_000_000) return;
+  const extension = blob.type === "image/png" ? "png" : blob.type === "image/webp" ? "webp" : "jpg";
+  return new File([blob], name + "." + extension, {type:blob.type});
+}
+
+async function importProductPhoto(urls: string[], filename:string, relay: (options:{data:{url:string}})=>Promise<{type:string;base64:string}|null>, signal:AbortSignal):Promise<File|undefined> {
+  for (const url of new Set(urls)) {
+    if (signal.aborted) return;
+    try {
+      const response = await fetch(url,{credentials:"omit",referrerPolicy:"no-referrer",signal,redirect:"error"});
+      const file = response.ok ? photoFile(await response.blob(), filename) : undefined;
+      if (file) return file;
+    } catch { /* Continue with a permitted relay or the next candidate URL. */ }
+    if (signal.aborted || !trustedPhotoDownloadUrl(url)) continue;
+    try {
+      const downloaded = await relay({data:{url}});
+      if (downloaded && !signal.aborted) {
+        const bytes = Uint8Array.from(atob(downloaded.base64), char => char.charCodeAt(0));
+        const file = photoFile(new Blob([bytes],{type:downloaded.type}), filename);
+        if (file) return file;
+      }
+    } catch { /* The source can still be opened manually. */ }
+  }
+  return undefined;
+}
+
+function CandidatePreview({candidate}:{candidate:WebPhotoCandidate}) {
+  const [unusable,setUnusable] = useState<string[]>([]);
+  const url = [candidate.thumbnailUrl,candidate.imageUrl].find(value=>!unusable.includes(value));
+  return url ? <img src={url} alt={candidate.caption} referrerPolicy="no-referrer"
+    className="mx-auto max-h-40 max-w-full object-contain rounded"
+    onError={()=>setUnusable(previous=>[...previous,url])}/> :
+    <p className="text-xs text-muted-foreground">Aperçu indisponible. Vous pouvez encore essayer d’importer cette photo ou consulter la source.</p>;
+}
 
 function WebPhotoSuggestion({brand,model,disabled,onSelect}:{brand:string;model:string;disabled:boolean;onSelect:(file:File,source?:string)=>void}) {
   const lookup=useServerFn(lookupWebProductPhoto);
@@ -15,7 +51,7 @@ function WebPhotoSuggestion({brand,model,disabled,onSelect}:{brand:string;model:
   const [results,setResults]=useState<WebPhotoCandidate[]|null>(null);
   const [message,setMessage]=useState("");
   const [busy,setBusy]=useState(false);
-  const [failedImages,setFailedImages]=useState<string[]>([]);
+  const relay=useServerFn(downloadVerifiedProductPhoto);
   const request=useRef<AbortController|null>(null);
   useEffect(()=>{
     let active=true;
@@ -33,14 +69,9 @@ function WebPhotoSuggestion({brand,model,disabled,onSelect}:{brand:string;model:
     setBusy(true);setMessage("");
     const timeout=setTimeout(()=>controller.abort(),15000);
     try{
-      const response=await fetch(candidate.imageUrl,{credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal,redirect:"error"});
-      if(!response.ok)throw new Error("image");
-      const blob=await response.blob();
-      if(!/^image\/(?:jpeg|png|webp)$/.test(blob.type)||blob.size<100||blob.size>5_000_000)throw new Error("image");
-      if(!controller.signal.aborted){
-        const ext=blob.type==="image/png"?"png":blob.type==="image/webp"?"webp":"jpg";
-        onSelect(new File([blob],"photo-produit."+ext,{type:blob.type}),candidate.sourceUrl);
-      }
+      const file = await importProductPhoto([candidate.imageUrl,candidate.thumbnailUrl],"photo-produit",relay,controller.signal);
+      if (!file) throw new Error("image");
+      if (!controller.signal.aborted) onSelect(file,candidate.sourceUrl);
     }catch{if(!controller.signal.aborted)setMessage("Cette image ne peut pas être importée. Consultez la source ou ajoutez votre photo.");}
     finally{clearTimeout(timeout);setBusy(false);}
   }
@@ -48,7 +79,7 @@ function WebPhotoSuggestion({brand,model,disabled,onSelect}:{brand:string;model:
   return <section className="min-w-0 space-y-3">
     {results.length? <p className="text-sm font-medium">Photos trouvées sur Internet</p>:<p className="text-xs text-muted-foreground">Aucune photo suffisamment précise trouvée. Vous pouvez ajouter votre propre photo.</p>}
     {results.map(candidate=><div key={candidate.imageUrl} className="min-w-0 space-y-2 rounded-md border p-3">
-      {!failedImages.includes(candidate.imageUrl)&&<img src={candidate.thumbnailUrl} alt={candidate.caption} referrerPolicy="no-referrer" className="mx-auto max-h-40 max-w-full object-contain rounded" onError={()=>setFailedImages(v=>[...v,candidate.imageUrl])}/>}
+      <CandidatePreview candidate={candidate} />
       <p className="text-xs break-words">{candidate.caption}</p>
       <a href={candidate.sourceUrl} target="_blank" rel="noopener noreferrer" className="text-xs underline">Voir la source</a>
       <p className="text-xs text-muted-foreground">Vérifiez le modèle et assurez-vous d’avoir les droits d’utilisation avant d’importer cette photo.</p>
@@ -63,6 +94,7 @@ function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
 }) {
   const lookup = useServerFn(lookupProductPhoto);
   const lookupModel = useServerFn(lookupModelPhoto);
+  const relay = useServerFn(downloadVerifiedProductPhoto);
   const [match, setMatch] = useState<ProductPhotoMatch | null>(null);
   const [status, setStatus] = useState<"searching" | "ready" | "missing" | "error">("searching");
   const [busy, setBusy] = useState(false);
@@ -93,21 +125,16 @@ function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
     setMessage("");
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetch(match.imageUrl, {credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal});
-      if (!response.ok) throw new Error("image");
-      const blob = await response.blob();
-      if (!/^image\/(?:jpeg|png|webp)$/.test(blob.type) || blob.size < 100 || blob.size > 5_000_000) throw new Error("image");
-      if (!controller.signal.aborted) {
-        const ext = blob.type === "image/png" ? "png" : blob.type === "image/webp" ? "webp" : "jpg";
-        onSelect(new File([blob], "photo-catalogue." + ext,{type:blob.type}), "Open Products Facts — " + match.sourceUrl);
-      }
+      const file = await importProductPhoto([match.imageUrl],"photo-catalogue",relay,controller.signal);
+      if (!file) throw new Error("image");
+      if (!controller.signal.aborted) onSelect(file, "Open Products Facts — " + match.sourceUrl);
     } catch { setMessage("Image indisponible : ajoutez une photo manuellement."); }
     finally { clearTimeout(timeout); setBusy(false); }
   }
   if (status === "searching") return <p role="status" className="text-xs text-muted-foreground">Recherche d’une photo dans le catalogue…</p>;
   if (!match || status !== "ready") return webFallback ? <WebPhotoSuggestion brand={webFallback.brand} model={webFallback.model} disabled={disabled} onSelect={onSelect}/> : <p className="text-xs text-muted-foreground">Aucune photo de catalogue vérifiée. Vous pouvez ajouter votre propre photo.</p>;
   return <section className="space-y-2 rounded-md border p-3">
-    <img src={match.imageUrl} alt={match.name} referrerPolicy="no-referrer" className="max-h-40 w-auto rounded" onError={() => setStatus("missing")} />
+    <CandidatePreview key={match.imageUrl} candidate={{imageUrl:match.imageUrl,thumbnailUrl:match.imageUrl,sourceUrl:match.sourceUrl,caption:match.name}} />
     <p className="text-sm">{match.name}{match.brand ? " — " + match.brand : ""}</p>
     <p className="text-xs text-muted-foreground">Source : <a className="underline" href={match.sourceUrl} target="_blank" rel="noopener noreferrer">Open Products Facts</a>. Vérifiez qu’il s’agit du bon produit avant d’ajouter la photo.</p>
     <Button type="button" variant="outline" disabled={busy || disabled} onClick={() => void attach()}>{busy ? "Ajout…" : "Utiliser cette photo"}</Button>
@@ -133,14 +160,13 @@ export function ProductPhotoSuggestion({reference,brand,model,localOnly,disabled
   const availabilityRef=useRef(availability);
   availabilityRef.current=availability;
   useEffect(()=>{
-    if(!scanDerived)return;
     let active=true;
     const identity=productModelQuery(brand,model);
     if(!identity)return;
     void availabilityRef.current().then(value=>{
       if(!active||!value.enabled)return;
       setWebEnabled(true);
-      setSearch(previous=>previous??(isbnCoverUrl(reference)?{isbn:reference}:validProductBarcode(reference)?{barcode:validProductBarcode(reference)!}:{brand:identity.brand,model:identity.model}));
+      if (scanDerived) setSearch(previous=>previous??(isbnCoverUrl(reference)?{isbn:reference}:validProductBarcode(reference)?{barcode:validProductBarcode(reference)!}:{brand:identity.brand,model:identity.model}));
     }).catch(()=>{});
     return()=>{active=false;};
   },[scanDerived,brand,model,reference]);
@@ -160,6 +186,6 @@ export function ProductPhotoSuggestion({reference,brand,model,localOnly,disabled
       <Input aria-label="Modèle pour la recherche de photo" placeholder="Modèle exact" value={searchModel} disabled={disabled} onChange={e=>{setSearchModel(e.target.value);setSearch(null);}} />
     </div>
     <Button type="button" variant="outline" disabled={!modelValid || disabled} onClick={()=>setSearch({brand:searchBrand.trim(),model:searchModel.trim()})}>Rechercher par marque et modèle</Button>
-    {search && ("isbn" in search ? <BookCoverSuggestion key={search.isbn} reference={search.isbn} disabled={disabled} onSelect={file=>onSelect(file,"Open Library — " + (isbnCoverUrl(search.isbn) ?? ""))}/> : <CatalogSuggestion key={JSON.stringify(search)} query={search} disabled={disabled} onSelect={onSelect} webFallback={webEnabled?productModelQuery(searchBrand,searchModel):undefined}/>)}
+    {search && ("isbn" in search ? <BookCoverSuggestion key={search.isbn} reference={search.isbn} disabled={disabled} onSelect={file=>onSelect(file,"Open Library — " + (isbnCoverUrl(search.isbn) ?? ""))}/> : <CatalogSuggestion key={JSON.stringify(search)} query={search} disabled={disabled} onSelect={onSelect} webFallback={webEnabled ? ("brand" in search ? search : productModelQuery(brand,model)) : undefined}/>)}
   </section>;
 }

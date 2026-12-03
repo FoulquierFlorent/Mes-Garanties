@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { canUseOpenAiReceipt, receiptTokenUsage } from "./receipt-openai";
-import { webPhotoRequest, readWebPhotoCandidates, type WebPhotoCandidate } from "./web-product-photo";
+import { webPhotoRequest, readWebPhotoCandidates, manufacturerPhoto, trustedPhotoDownloadUrl, type WebPhotoCandidate } from "./web-product-photo";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { validProductBarcode, readProductPhotoMatch, productModelQuery, readModelPhotoMatch } from "@/lib/product-photo";
 
@@ -67,6 +67,11 @@ export const lookupWebProductPhoto=createServerFn({method:"POST"})
   })
   .handler(async({context,data}):Promise<{enabled:boolean;candidates:WebPhotoCandidate[];limited?:boolean}>=>{
     if(!(await webPhotoAvailable(context.supabase)))return {enabled:false,candidates:[]};
+    const manufacturer = manufacturerPhoto(data.brand, data.model);
+    if (manufacturer) {
+      console.info("Web product photo manufacturer match", {received:1, returned:1, source:manufacturer.sourceUrl});
+      return {enabled:true,candidates:[manufacturer]};
+    }
     const now=Date.now();
     const key=data.query.toLowerCase();
     for(const [k,v] of recent)if(v.expires<=now)recent.delete(k);
@@ -87,11 +92,60 @@ export const lookupWebProductPhoto=createServerFn({method:"POST"})
         const raw=await response.json();
         const usage=receiptTokenUsage(raw);
         if(usage)console.info("Web product photo tokens",usage.input,usage.output,usage.cached);
-        const candidates=readWebPhotoCandidates(raw,data.brand,data.model);
-        console.info("Web product photo candidates",candidates.length);
+        const diagnostics = {received:0, invalidUrls:0, mismatchedIdentity:0, duplicates:0};
+        const candidates=readWebPhotoCandidates(raw,data.brand,data.model,diagnostics);
+        console.info("Web product photo candidates", {...diagnostics, returned:candidates.length,
+          sources:candidates.map(candidate=>new URL(candidate.sourceUrl).hostname)});
         return candidates;
       }catch{console.warn("Web product photo unavailable");return [];}
     })();
     recent.set(key,{expires:now+3600000,result});
     return {enabled:true,candidates:await result};
+  });
+
+
+// The staging relay prevents a manufacturer's CORS policy from blocking attachment.
+// Arbitrary search URLs are never fetched on the server.
+export const downloadVerifiedProductPhoto = createServerFn({method:"POST"})
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data:{url:string})=>trustedPhotoDownloadUrl(data?.url) ?? null)
+  .handler(async ({context,data:url})=>{
+    if (!url || !(await webPhotoAvailable(context.supabase))) return null;
+    const maxBytes = 5_000_000;
+    try {
+      const response = await fetch(url,{signal:AbortSignal.timeout(8000),redirect:"error",credentials:"omit"});
+      const type = response.headers.get("content-type")?.split(";",1)[0]?.toLowerCase();
+      if (!response.ok || !response.body || !type || !/^image\/(jpeg|png|webp)$/.test(type) ||
+          Number(response.headers.get("content-length")) > maxBytes) {
+        await response.body?.cancel();
+        console.info("Product photo relay rejected", {host:new URL(url).hostname,status:response.status});
+        return null;
+      }
+      const reader=response.body.getReader();
+      const parts:Uint8Array[]=[];
+      let size=0;
+      for (;;) {
+        const {value,done}=await reader.read();
+        if (done) break;
+        size+=value.byteLength;
+        if(size>maxBytes){await reader.cancel();return null;}
+        parts.push(value);
+      }
+      if(size<100)return null;
+      console.info("Product photo relay delivered", {host:new URL(url).hostname,bytes:size});
+      return {type,base64:Buffer.concat(parts,size).toString("base64")};
+    } catch {
+      console.info("Product photo relay unavailable", {host:new URL(url).hostname});
+      return null;
+    }
+  });
+
+export const confirmCatalogPhotoPersistence = createServerFn({method:"POST"})
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data:{itemId:string})=>/^[a-f0-9-]{36}$/i.test(data?.itemId ?? "") ? data.itemId : null)
+  .handler(async ({context,data:itemId})=>{
+    if (!itemId || !(await webPhotoAvailable(context.supabase))) return;
+    const {data,error}=await context.supabase.storage.from("item-photos").list(itemId,{search:"photo-",limit:30});
+    console.info("Product photo persistence", {confirmed:!error && !!data?.some(file=>!!file.id &&
+      /-photo-(?:produit|catalogue)\.(?:jpe?g|png|webp)$/.test(file.name))});
   });

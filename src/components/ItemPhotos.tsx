@@ -62,6 +62,17 @@ export function ItemThumbnail({ itemId, category }: { itemId: string; category: 
   </span>;
 }
 
+function SavedPhotoPreview({url, onRetry}:{url:string;onRetry:()=>void}) {
+  const [failed, setFailed] = useState(false);
+  return failed
+    ? <div className="flex h-full flex-col items-center justify-center gap-2 p-2 text-center text-xs">
+        <p>Photo enregistrée, aperçu indisponible.</p>
+        <Button type="button" size="sm" variant="outline" onClick={()=>{setFailed(false);onRetry();}}>Réessayer</Button>
+      </div>
+    : <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="Photo de l’objet"
+        className="h-full w-full object-cover" onError={()=>setFailed(true)}/></a>;
+}
+
 export function ItemPhotos({ itemId }: { itemId: string }) {
   const qc = useQueryClient();
   const [pending, setPending] = useState<File[]>([]);
@@ -73,11 +84,14 @@ export function ItemPhotos({ itemId }: { itemId: string }) {
       const storage = supabase.storage.from("item-photos");
       const { data, error } = await storage.list(itemId);
       if (error) throw error;
-      return Promise.all(data.filter((f) => f.id).map(async (f) => {
+      const files = data.filter((file) => file.id);
+      const signedFiles = await Promise.all(files.map(async (f) => {
         const { data: signed, error: signingError } = await storage.createSignedUrl(`${itemId}/${f.name}`, 3600);
-        if (signingError) throw signingError;
-        return { name: f.name, url: signed.signedUrl };
+        return signingError ? null : { name: f.name, url: signed.signedUrl };
       }));
+      const available = signedFiles.filter((file) => file !== null);
+      if (files.length && !available.length) throw new Error("photo_urls_unavailable");
+      return available;
     },
     staleTime: 300000,
   });
@@ -103,7 +117,7 @@ export function ItemPhotos({ itemId }: { itemId: string }) {
   return <section className="mt-8 border-t py-6">
     <h2 className="mb-4 text-2xl">Photos de l’objet</h2>
     {isError && <p role="alert" className="mb-3 text-sm text-destructive">Impossible de charger les photos.</p>}
-    {photos.length > 0 && <ul className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">{photos.map((p) => <li key={p.name} className="relative aspect-square overflow-hidden rounded-md border"><a href={p.url} target="_blank" rel="noreferrer"><img src={p.url} alt="Photo de l’objet" className="h-full w-full object-cover" /></a><AlertDialog><AlertDialogTrigger asChild><Button variant="secondary" size="icon" className="absolute right-1 top-1" aria-label="Supprimer la photo"><Trash2 className="h-4 w-4" /></Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Supprimer cette photo ?</AlertDialogTitle><AlertDialogDescription>La photo sera définitivement supprimée du stockage. La fiche de l’objet et ses garanties seront conservées.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => remove(p.name)}>Supprimer</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></li>)}</ul>}
+    {photos.length > 0 && <ul className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">{photos.map((p) => <li key={p.name} className="relative aspect-square overflow-hidden rounded-md border"><SavedPhotoPreview key={p.url} url={p.url} onRetry={()=>void qc.invalidateQueries({queryKey:key})} /><AlertDialog><AlertDialogTrigger asChild><Button variant="secondary" size="icon" className="absolute right-1 top-1" aria-label="Supprimer la photo"><Trash2 className="h-4 w-4" /></Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Supprimer cette photo ?</AlertDialogTitle><AlertDialogDescription>La photo sera définitivement supprimée du stockage. La fiche de l’objet et ses garanties seront conservées.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => remove(p.name)}>Supprimer</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></li>)}</ul>}
     <PhotoPicker files={pending} onChange={setPending} disabled={busy} />
     {pending.length > 0 && <Button className="mt-3" disabled={busy} onClick={save}>{busy ? "Envoi…" : "Enregistrer les photos"}</Button>}
   </section>;

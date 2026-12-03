@@ -40,14 +40,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          validated="bae0f5fe320be279e4a46284e98a273cb43d27cf"
+          validated="58be190f3bf24888efd28ab35ad9d6173ba24b82"
           if git cat-file -e "$validated^{commit}" 2>/dev/null &&
              git diff --quiet "$validated" HEAD -- . \
                ':(exclude).github/workflows/deploy-cloudflare-staging.yml' \
                ':(exclude).github/workflows/quality-staging-check.yml' \
                ':(exclude).github/workflows/check-openai-staging-bindings.yml'; then
             echo 'reuse=true' >> "$GITHUB_OUTPUT"
-            echo 'Using the identical application snapshot validated by Actions run 47085957382.'
+            echo 'Using the identical application snapshot validated by Actions run 47092599579.'
           fi
 
       - uses: actions/setup-node@v4
@@ -245,3 +245,24 @@ jobs:
             --output "$RUNNER_TEMP/mes-garanties-staging-entry.js" "$STAGING_ORIGIN$asset"
           cmp ".output/public$asset" "$RUNNER_TEMP/mes-garanties-staging-entry.js"
           echo "Staging is serving the entry point from this deployment."
+
+      - name: Verify the exact manufacturer photograph used for the reported receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          photo="$RUNNER_TEMP/mes-garanties-ha32.jpg"
+          headers="$RUNNER_TEMP/mes-garanties-ha32-headers.txt"
+          curl --silent --show-error --fail --max-time 15 --max-filesize 5000000 \
+            --header "Origin: $STAGING_ORIGIN" --dump-header "$headers" --output "$photo" \
+            "https://kumhotireusa.com/images/contents/1730163429020_3212040992477000345.jpg"
+          node --input-type=module - "$photo" "$headers" <<'JS'
+          import { readFileSync } from "node:fs";
+          const file=readFileSync(process.argv[2]);
+          const headers=readFileSync(process.argv[3],"utf8");
+          if (file.length < 100 || file[0] !== 255 || file[1] !== 216 || file[2] !== 255 ||
+              !/^content-type:\s*image\/jpeg/im.test(headers)) {
+            throw new Error("Manufacturer endpoint did not return a usable JPEG.");
+          }
+          const cors=/^access-control-allow-origin:\s*([^\r\n]+)/im.exec(headers)?.[1]?.trim();
+          console.log("Verified manufacturer HA32 JPEG:",file.length,"bytes;",cors === "*" || cors === process.env.STAGING_ORIGIN ? "browser download allowed" : "no matching CORS header");
+          JS
