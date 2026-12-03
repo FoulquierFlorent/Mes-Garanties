@@ -1,0 +1,81 @@
+name: Verify encrypted iOS build 7 recovery
+
+on:
+  push:
+    branches: [fix/apple-release-privacy-20261203]
+    paths: [.github/workflows/verify-ios-build7-recovery.yml]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/apple-release-privacy-20261203' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47119777659
+          name: mes-garanties-ios-signed-encrypted
+          path: ${{ runner.temp }}/mes-garanties-build7-ciphertext
+
+      - name: Verify decryption of the archived build without exporting private material
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/mes-garanties-build7-recovery.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          archive="$RUNNER_TEMP/mes-garanties-build7-ciphertext/MesGaranties.ipa.cms"
+          printf '%s  %s\n' 73e4ff6b00999f4bf1feecd24207a4583ae1a7e38ef87055dbff41b569f2c2a4 "$archive" | sha256sum -c --status
+
+          gh run view 46763073506 --repo "$GITHUB_REPOSITORY" --job 143056473715 --log | python3 -c '
+          import base64, hashlib, re, sys
+          seen = set(re.findall(r"DECRYPTION_ENVELOPE:\s*([A-Za-z0-9+/=]{200,6000})(?=\s)", sys.stdin.read()))
+          for value in seen:
+              wrapped = base64.b64decode(value, validate=True)
+              if hashlib.sha256(wrapped).hexdigest() == "af28fcf27f8247a7ec1d40689c1f9fe24d5078688f3975af62dbd8ec2afd58ef":
+                  sys.stdout.buffer.write(wrapped)
+                  break
+          else:
+              sys.exit("The authenticated recovery envelope was not found")
+          ' > recipient-key.cms
+
+          printf '%s' "$IOS_CERTIFICATE_BASE64" | base64 --decode > signing.p12
+          openssl pkcs12 -legacy -in signing.p12 -nocerts -noenc \
+            -passin env:IOS_CERTIFICATE_PASSWORD -out signing.key
+          openssl cms -decrypt -binary -inform DER -in recipient-key.cms \
+            -inkey signing.key -out recipient.key
+          openssl cms -decrypt -binary -inform DER -in "$archive" \
+            -inkey recipient.key -out MesGaranties.ipa
+
+          python3 - <<'PY'
+          import hashlib, json, plistlib, zipfile
+          from pathlib import Path
+
+          ipa = Path("MesGaranties.ipa")
+          app = "Payload/App.app/"
+          with zipfile.ZipFile(ipa) as bundle:
+              if bundle.testzip() is not None:
+                  raise SystemExit("The recovered IPA failed its integrity check")
+              info = plistlib.loads(bundle.read(app + "Info.plist"))
+              if (info["CFBundleIdentifier"], info["CFBundleShortVersionString"], str(info["CFBundleVersion"])) != ("com.mesgaranties.app", "1.0", "7"):
+                  raise SystemExit("Unexpected bundle identity in the recovered IPA")
+              server = json.loads(bundle.read(app + "capacitor.config.json"))["server"]
+              if server["url"] != "https://mesgaranties.com" or server.get("cleartext") is not False:
+                  raise SystemExit("Unexpected server target in the recovered IPA")
+              for file in ("_CodeSignature/CodeResources", "embedded.mobileprovision", "PrivacyInfo.xcprivacy"):
+                  bundle.getinfo(app + file)
+          with ipa.open("rb") as source:
+              print("Recovered IPA SHA-256:", hashlib.file_digest(source, "sha256").hexdigest())
+          print("Decryption, IPA integrity, bundle identity and HTTPS target verified.")
+          PY
