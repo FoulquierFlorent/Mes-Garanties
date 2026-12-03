@@ -31,18 +31,33 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
   })
   .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null}>=>{
     if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse OpenAI indisponible pour ce compte."};
+    const started=Date.now();
+    const timeout=AbortSignal.timeout(90_000);
+    let stage:"request"|"network"|"response"="request";
     try{
+      const body=JSON.stringify(openAiReceiptRequest(data.dataUrl));
+      stage="network";
       const response=await fetch("https://api.openai.com/v1/responses",{
-        method:"POST",redirect:"error",signal:AbortSignal.timeout(90_000),
+        method:"POST",redirect:"error",signal:timeout,
         headers:{"Content-Type":"application/json",Authorization:"Bearer "+process.env['OPENAI_API_KEY']},
-        body:JSON.stringify(openAiReceiptRequest(data.dataUrl))
+        body
       });
+      stage="response";
+      const elapsed=Date.now()-started;
+      // Never log headers, document contents, customer details or provider error bodies.
+      console.info("OpenAI receipt HTTP",response.status,"elapsed_ms",elapsed);
       if(!response.ok){
-        console.warn("OpenAI receipt status",response.status);
         return {items:[],error:response.status===429?"Quota OpenAI atteint ou crédit insuffisant.":response.status===401?"Clé OpenAI non valide.":response.status===403?"Permission OpenAI refusée : vérifier Responses / Write.":response.status===404?"Modèle OpenAI indisponible pour ce projet.":response.status===400?"Requête OpenAI refusée (format ou modèle).":"Analyse OpenAI indisponible (HTTP "+response.status+")."};
       }
       const raw=await response.json();
       const items=readOpenAiReceiptResponse(raw);
-      return {items,error:items.length?null:"Aucun article identifiable avec certitude."};
-    }catch{return {items:[],error:"Analyse OpenAI interrompue. Lecture locale possible."};}
+      return {items,error:items.length?null:"OpenAI a répondu, mais aucun article identifiable avec certitude."};
+    }catch(error){
+      const seconds=Math.round((Date.now()-started)/1000);
+      const errorName=error instanceof Error?error.name:"Unknown";
+      const safeName=["AbortError","TimeoutError","TypeError","SyntaxError","RangeError"].includes(errorName)?errorName:"Other";
+      console.warn("OpenAI receipt failure",stage,safeName,"elapsed_s",seconds);
+      const reason=timeout.aborted||safeName==="TimeoutError"?"Délai de réponse dépassé":stage==="network"?"Connexion Cloudflare vers OpenAI interrompue":stage==="response"?"Réponse OpenAI impossible à lire":"Préparation de la demande impossible";
+      return {items:[],error:reason+" ("+seconds+" s, "+safeName+")."};
+    }
   });
