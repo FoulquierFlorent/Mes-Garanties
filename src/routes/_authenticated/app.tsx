@@ -71,9 +71,9 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [repairYears, setRepairYears] = useState<number | null>(null);
   const [photos, setPhotos] = useState<File[]>([]);
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
-  const [scanFile, setScanFile] = useState<File | null>(null);
+  const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [scanText, setScanText] = useState("");
-  const [batch, setBatch] = useState<{ file: File; text: string; pending: ScanFields[]; total: number; index: number } | null>(null);
+  const [batch, setBatch] = useState<{ files: File[]; text: string; pending: ScanFields[]; total: number; index: number } | null>(null);
   const [review, setReview] = useState<string[] | null>(null);
   const [mode, setMode] = useState<"scan" | "manuel">("scan");
   const [legal, setLegal] = useState<LegalContext>(DEFAULT_LEGAL_CONTEXT);
@@ -90,8 +90,13 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     if (legal.seller === "particulier" && defectDiscovery) out["vices_caches"] = { discovery_date: defectDiscovery };
     return out;
   };
-  function applyScan(fields: ScanFields, file: File, text: string) {
-  setScanFile(file);
+  function applyScan(fields: ScanFields, files: File[], text: string) {
+  setScanFiles(files);
+  setPhotos([]);
+  setAlerts(ALERT_PRESETS.standard);
+  setAlertMode("standard");
+  setDefectDiscovery("");
+  setDefectFile(null);
   setScanText(text);
   setF((prev) => ({
     ...prev,
@@ -119,7 +124,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const detectedCategory = resolveReceiptCategory(fields);
   setCategory(detectedCategory ?? "Autre");
   setCategoryManual(false);
-  if (fields.brand || fields.store || fields.price || fields.order_number) setDetailsOpen(true);
+  setDetailsOpen(!!(fields.brand || fields.store || fields.price || fields.order_number));
   const missing = [!fields.name && "nom de l’objet", !detectedCategory && "catégorie", !fields.purchase_date && "date d’achat", !fields.order_number && "n° de facture ou de commande", !fields.price && "prix"].filter(Boolean) as string[];
   setReview(missing);
   }
@@ -130,7 +135,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     setBatch({ ...batch, pending, index: batch.index + 1 });
     // The same original is attached independently to each confirmed item.
     const nextPurchaseDate = next.purchase_date;
-    applyScan({ ...next, ...(nextPurchaseDate ? { purchase_date: nextPurchaseDate } : {}) }, batch.file, batch.text);
+    applyScan({ ...next, ...(nextPurchaseDate ? { purchase_date: nextPurchaseDate } : {}) }, batch.files, batch.text);
     setSavedItemId(null);
     setPhotos([]);
     setAlerts(ALERT_PRESETS.standard);
@@ -138,6 +143,30 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     setDefectDiscovery("");
     setDefectFile(null);
     return true;
+  }
+  function resetDraft() {
+      setBatch(null);
+      setAlerts(ALERT_PRESETS.standard);
+      setAlertMode("standard");
+      setDetailsOpen(false);
+      setStoreYears(null);
+      setBrandYears(null);
+      setConstructorYears(null);
+      setExtensionYears(null);
+      setRepairYears(null);
+      setDetails({});
+      setContracts({});
+      setPhotos([]);
+      setSavedItemId(null);
+      setScanFiles([]);
+      setScanText("");
+      setReview(null);
+      setCategory("Autre");
+      setCategoryManual(false);
+      setMode("scan");
+      setLegal(DEFAULT_LEGAL_CONTEXT);
+      setLegalStart(""); setDefectDiscovery(""); setDefectFile(null);
+      setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" });
   }
   const m = useMutation({
     mutationFn: async () => {
@@ -169,10 +198,12 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
         }
       }
       // Preserve the saved object and allow retrying its attachment without duplicating it.
-      if (scanFile) {
+      // Only retry attachments which have not yet been uploaded.
+      for (let i=0;i<scanFiles.length;i++) {
+        const file=scanFiles[i]!;
         try {
-          await uploadReceipt(itemId, scanFile, scanText);
-          setScanFile(null);
+          await uploadReceipt(itemId, file, i===0 ? scanText : "");
+          setScanFiles(scanFiles.slice(i+1));
           setScanText("");
         } catch {
           throw new Error("receipt_upload_failed");
@@ -187,29 +218,8 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       qc.invalidateQueries({ queryKey: ["items"] });
       qc.invalidateQueries({ queryKey: ["item-thumbnail"] });
       if (advanceBatch()) { if (!attachmentWarning) toast.success("Objet ajouté. Vérifiez le suivant."); return; }
-      setBatch(null);
-      setAlerts(ALERT_PRESETS.standard);
-      setAlertMode("standard");
+      resetDraft();
       setOpen(false);
-      setDetailsOpen(false);
-      setStoreYears(null);
-      setBrandYears(null);
-      setConstructorYears(null);
-      setExtensionYears(null);
-      setRepairYears(null);
-      setDetails({});
-      setContracts({});
-      setPhotos([]);
-      setSavedItemId(null);
-      setScanFile(null);
-      setScanText("");
-      setReview(null);
-      setCategory("Autre");
-      setCategoryManual(false);
-      setMode("scan");
-      setLegal(DEFAULT_LEGAL_CONTEXT);
-      setLegalStart(""); setDefectDiscovery(""); setDefectFile(null);
-      setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" });
       if (!attachmentWarning) toast.success("Objet ajouté");
     },
     onError: (error) => {
@@ -218,7 +228,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     },
   });
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; setOpen(next); if (!next && savedItemId) { setBatch(null); setSavedItemId(null); setPhotos([]); setScanFile(null); setScanText(""); setReview(null); setCategory("Autre"); setCategoryManual(false); setF({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" }); setStoreYears(null); setBrandYears(null); setConstructorYears(null); setExtensionYears(null); setRepairYears(null); setDetails({}); setContracts({}); setDetailsOpen(false); setLegalStart(""); setDefectDiscovery(""); setDefectFile(null); setLegal(DEFAULT_LEGAL_CONTEXT); } }}>
+    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; if (!next) resetDraft(); setOpen(next); }}>
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
@@ -231,9 +241,10 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
           {mode === "scan" && !batch && <ReceiptScanner
             disabled={m.isPending || savedItemId !== null}
             scanPhotosLocally={scanPhotosLocally}
-            onResult={(fields, file, text, remaining = []) => {
-              setBatch(remaining.length ? { file, text, pending: remaining, total: remaining.length + 1, index: 1 } : null);
-              applyScan(fields, file, text);
+            onResult={(fields, file, text, remaining = [], additionalFiles = []) => {
+              const files = [file, ...additionalFiles];
+              setBatch(remaining.length ? { files, text, pending: remaining, total: remaining.length + 1, index: 1 } : null);
+              applyScan(fields, files, text);
             }}
           />}
           {batch && <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
@@ -242,6 +253,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
             {batch.pending.length > 0 && <p className="text-xs">À suivre : {batch.pending.map((p) => p.name).join(", ")}</p>}
             {batch.pending.length > 0 && !savedItemId && <Button type="button" variant="outline" size="sm" disabled={m.isPending} onClick={() => advanceBatch()}>Ignorer cet article</Button>}
           </div>}
+          {scanFiles.length > 1 && <p className="text-xs text-muted-foreground">{scanFiles.length} captures seront jointes à cet objet.</p>}
           {review && !savedItemId && (
             <div role="note" className="rounded-lg border border-accent/40 bg-accent/10 p-3 text-sm">
               <p className="font-medium">Vérifiez la fiche avant de l’enregistrer</p>
