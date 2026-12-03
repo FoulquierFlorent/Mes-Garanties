@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { canUseOpenAiReceipt, openAiReceiptRequest, readOpenAiReceiptResponse } from "./receipt-openai";
+import { canUseOpenAiReceipt, openAiReceiptRequest, inspectOpenAiReceiptResponse } from "./receipt-openai";
 import type { ScanFields } from "./scan";
 
 async function availability(supabase: {auth:{getUser:(jwt?:string)=>Promise<{data:{user:{email?:string;email_confirmed_at?:string}|null};error:unknown}>}}) {
@@ -29,7 +29,7 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
       !/^data:(?:application\/pdf|image\/(?:jpeg|png|webp));base64,[A-Za-z0-9+/]+={0,2}$/.test(d.dataUrl))throw new Error("Document non pris en charge ou consentement manquant");
     return {dataUrl:d.dataUrl};
   })
-  .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null}>=>{
+  .handler(async ({context,data}):Promise<{items:ScanFields[];error:string|null;warning?:string}>=>{
     if(!(await availability(context.supabase)).enabled)return {items:[],error:"Analyse OpenAI indisponible pour ce compte."};
     const started=Date.now();
     const timeout=AbortSignal.timeout(90_000);
@@ -50,8 +50,10 @@ export const analyzeReceiptWithOpenAi=createServerFn({method:"POST"})
         return {items:[],error:response.status===429?"Quota OpenAI atteint ou crédit insuffisant.":response.status===401?"Clé OpenAI non valide.":response.status===403?"Permission OpenAI refusée : vérifier Responses / Write.":response.status===404?"Modèle OpenAI indisponible pour ce projet.":response.status===400?"Requête OpenAI refusée (format ou modèle).":"Analyse OpenAI indisponible (HTTP "+response.status+")."};
       }
       const raw=await response.json();
-      const items=readOpenAiReceiptResponse(raw);
-      return {items,error:items.length?null:"OpenAI a répondu, mais aucun article identifiable avec certitude."};
+      const result=inspectOpenAiReceiptResponse(raw);
+      console.info("OpenAI receipt result",result.reason,"item_count",result.items.length);
+      const errors={ok:null,incomplete:"Réponse OpenAI incomplète (limite de génération ou filtrage).",refusal:"OpenAI a refusé cette analyse.",invalid_response:"Format de réponse OpenAI inattendu.",empty:"OpenAI n’a identifié aucun produit sur le document.",invalid_items:"La réponse contient une désignation d’article manquante ou invalide."};
+      return {items:result.items,error:errors[result.reason],...(result.warning?{warning:result.warning}:{})};
     }catch(error){
       const seconds=Math.round((Date.now()-started)/1000);
       const errorName=error instanceof Error?error.name:"Unknown";
