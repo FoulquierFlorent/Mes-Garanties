@@ -48,11 +48,17 @@ export function inspectOpenAiReceiptResponse(raw:unknown):ReceiptResponse {
     if(!Array.isArray(parsed['items']) || parsed['items'].length>20)return {items:[],reason:"invalid_response"};
     if(!parsed['items'].length)return {items:[],reason:"empty"};
     const shared=sanitizeAiReceipt(parsed,CATEGORIES);
+    // A time is never a document identifier, even when the reader puts it in that field.
+    for(const key of ["invoice_number","purchase_order_number"] as const){
+      const value=shared[key];
+      if(value && (/^\d{1,2}\s*(?:h|:)\s*\d{2}(?::\d{2})?$/i.test(value)||/^\d{4}-\d{2}-\d{2}$/.test(value)))delete shared[key];
+    }
     const items:ScanFields[]=[];
+    let rejected=0;
     for(const item of parsed['items']){
-      if(!item||typeof item!=="object")return {items:[],reason:"invalid_items"};
+      if(!item||typeof item!=="object"){rejected++;continue;}
       const fields=sanitizeAiReceipt(item,CATEGORIES);
-      if(!fields.name)return {items:[],reason:"invalid_items"};
+      if(!fields.name){rejected++;continue;}
       const combined:ScanFields={...fields};
       for(const field of ["store","purchase_date","order_date","invoice_number","purchase_order_number"] as const){
         const value=shared[field];
@@ -62,13 +68,29 @@ export function inspectOpenAiReceiptResponse(raw:unknown):ReceiptResponse {
       if(identifier!==undefined)combined.order_number=identifier;
       items.push(combined);
     }
+    if(!items.length)return {items:[],reason:"invalid_items"};
     const result:ReceiptResponse={items,reason:"ok"};
-    if(parsed['quantity_uncertain']===true)result.warning="Quantité ou répartition du prix incertaine : vérifiez chaque objet et ajoutez les unités manquantes avant d’enregistrer.";
+    const warnings:string[]=[];
+    if(rejected)warnings.push(rejected+" ligne(s) non reconnue(s) : des objets peuvent manquer. Comparez avec le justificatif avant d’enregistrer.");
+    if(parsed['quantity_uncertain']===true)warnings.push("Quantité ou répartition du prix incertaine : vérifiez chaque objet et ajoutez les unités manquantes avant d’enregistrer.");
+    if(warnings.length)result.warning=warnings.join(" ");
     return result;
   }catch{return {items:[],reason:"invalid_response"};}
 }
 export function readOpenAiReceiptResponse(raw:unknown):ScanFields[] {
   return inspectOpenAiReceiptResponse(raw).items;
+}
+
+/** Only expose numeric usage counters; never include response text or document identifiers. */
+export function receiptTokenUsage(raw:unknown):{input:number;output:number;cached:number}|undefined {
+  if(!raw||typeof raw!=="object")return undefined;
+  const usage=(raw as {usage?:unknown}).usage;
+  if(!usage||typeof usage!=="object")return undefined;
+  const u=usage as {input_tokens?:unknown;output_tokens?:unknown;input_tokens_details?:{cached_tokens?:unknown}};
+  const valid=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
+  if(!valid(u.input_tokens)||!valid(u.output_tokens))return undefined;
+  const cached=u.input_tokens_details?.cached_tokens;
+  return {input:u.input_tokens,output:u.output_tokens,cached:valid(cached)?Math.min(cached,u.input_tokens):0};
 }
 
 export function openAiReceiptRequest(dataUrl:string){
