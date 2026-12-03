@@ -2,10 +2,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ReceiptScanner } from "@/components/ReceiptScanner";
 
-const scan = vi.hoisted(() => ({ ai: vi.fn(), ocr: vi.fn() }));
+const scan = vi.hoisted(() => ({ ai: vi.fn(), ocr: vi.fn(), availability: vi.fn(), openai: vi.fn() }));
 
-vi.mock("@tanstack/react-start", () => ({ useServerFn: () => scan.ai }));
-vi.mock("@/lib/receipt-ai.functions", () => ({ extractReceiptWithAi: vi.fn() }));
+vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
+vi.mock("@/lib/receipt-ai.functions", () => ({ extractReceiptWithAi: scan.ai })
+);
+vi.mock("@/lib/receipt-openai.functions", () => ({getOpenAiReceiptAvailability:scan.availability,analyzeReceiptWithOpenAi:scan.openai}));
 vi.mock("@/lib/scan", () => ({
   readReceiptText: scan.ocr,
   parseReceipt: () => ({ price: "15.00" }),
@@ -15,6 +17,7 @@ vi.mock("@/lib/scan", () => ({
 describe("lecture de justificatifs pour l’offre gratuite", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    scan.availability.mockResolvedValue({enabled:false});
   });
 
   it("lit une photo localement sans envoyer la photo au service IA", async () => {
@@ -26,6 +29,7 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({ price: "15.00" }, file, "Total 15,00"));
     expect(scan.ocr).toHaveBeenCalledExactlyOnceWith(file, expect.any(Function));
     expect(scan.ai).not.toHaveBeenCalled();
+    expect(scan.openai).not.toHaveBeenCalled();
   });
 
   it("joint une facture PDF même quand la lecture intelligente est indisponible", async () => {
@@ -36,5 +40,20 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"), { target: { files: [file] } });
     await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({}, file, ""));
     expect(scan.ocr).not.toHaveBeenCalled();
+  });
+  it("uses the OpenAI pilot only after explicit consent, preserving multiple items", async ()=>{
+    scan.availability.mockResolvedValue({enabled:true});
+    const result=vi.fn();
+    const first={name:"Aspirateur",invoice_number:"00123",purchase_date:"2026-12-01",price:"99.00"};
+    const second={name:"Bouilloire",invoice_number:"00123",purchase_date:"2026-12-01",price:"29.00"};
+    scan.openai.mockResolvedValue({items:[first,second],error:null});
+    render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
+    fireEvent.click(await screen.findByRole("checkbox",{name:/Analyser avec OpenAI/}));
+    const file=new File(["pdf"],"facture.pdf",{type:"application/pdf"});
+    fireEvent.change(screen.getByLabelText("Ajouter une facture PDF"),{target:{files:[file]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledExactlyOnceWith(first,file,"",[second]));
+    expect(scan.openai).toHaveBeenCalledExactlyOnceWith({data:{dataUrl:expect.stringMatching(/^data:application\/pdf;base64,/),consent:true}});
+    expect(scan.ocr).not.toHaveBeenCalled();
+    expect(scan.ai).not.toHaveBeenCalled();
   });
 });
