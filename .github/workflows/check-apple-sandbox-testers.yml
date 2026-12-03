@@ -1,0 +1,63 @@
+name: Check Apple Sandbox testers
+
+on:
+  push:
+    branches: [fix/apple-release-privacy-20261203]
+    paths: [.github/workflows/check-apple-sandbox-testers.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/apple-release-privacy-20261203' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Count Sandbox testers using the read-only App Store Connect API
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import { sign } from 'node:crypto';
+
+          const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID?.trim();
+          const kid = process.env.APP_STORE_CONNECT_KEY_ID?.trim();
+          const configuredKey = process.env.APP_STORE_CONNECT_PRIVATE_KEY?.trim();
+          if (!issuer || !kid || !configuredKey) {
+            console.log('The App Store Connect API credentials are unavailable on this branch.');
+            process.exitCode = 1;
+          } else {
+            try {
+              const key = configuredKey.includes('BEGIN PRIVATE KEY')
+                ? configuredKey
+                : Buffer.from(configuredKey, 'base64').toString('utf8');
+              const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+              const now = Math.floor(Date.now() / 1000);
+              const scope = 'GET /v2/sandboxTesters';
+              const claims = { iss: issuer, iat: now, exp: now + 120, aud: 'appstoreconnect-v1', scope: [scope] };
+              const message = `${b64({ alg: 'ES256', kid, typ: 'JWT' })}.${b64(claims)}`;
+              const signature = sign('sha256', Buffer.from(message), { key, dsaEncoding: 'ieee-p1363' });
+              const response = await fetch('https://api.appstoreconnect.apple.com/v2/sandboxTesters', {
+                headers: { Authorization: `Bearer ${message}.${signature.toString('base64url')}` },
+                redirect: 'error',
+                signal: AbortSignal.timeout(15000),
+              });
+              console.log(`Apple Sandbox list HTTP status: ${response.status}`);
+              if (!response.ok) {
+                process.exitCode = 1;
+              } else {
+                const result = await response.json();
+                if (!Array.isArray(result.data)) throw new Error('Invalid Apple Sandbox response');
+                const france = result.data.filter((tester) => tester.attributes?.territory === 'FRA').length;
+                console.log(`Sandbox testers on first page: ${result.data.length}; France: ${france}`);
+                console.log(`More pages: ${Boolean(result.links?.next)}`);
+              }
+            } catch {
+              console.log('Could not complete the read-only Sandbox check.');
+              process.exitCode = 1;
+            }
+          }
+          JS
