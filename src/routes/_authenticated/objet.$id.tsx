@@ -232,7 +232,7 @@ function ItemPage() {
   async function saveIdentity() {
     const name = identity.name.trim(), category = identity.category.trim();
     if (!name || !category) { toast.error("Le nom et la catégorie sont obligatoires"); return; }
-    if(name.length>50){toast.error("Le nom doit contenir au maximum 50 caractères");return;}
+    if(name!==item.name&&name.length>50){toast.error("Le nom doit contenir au maximum 50 caractères");return;}
     setSavingIdentity(true);
     try {
       const { data, error } = await supabase.from("items").update({ name, category, brand: identity.brand.trim(), store: identity.store.trim() }).eq("id", id).select("id").single();
@@ -330,7 +330,7 @@ function ItemPage() {
       <p className="mt-6 text-xs uppercase tracking-wider text-accent [overflow-wrap:anywhere]">{item.category}</p>
       <h1 className="min-w-0 text-3xl [overflow-wrap:anywhere] sm:text-5xl">{item.name}</h1>
       <div className="mt-4"><InfoCard title="Identité de l’objet" editing={editingInfo==="identity"} busy={infoBusy} onEdit={()=>editInfo("identity")}>
-        {editingInfo==="identity"?(<form className="min-w-0 space-y-3" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
+        {editingInfo==="identity"?(<form noValidate={identity.name===item.name&&item.name.length>50} className="min-w-0 space-y-3" onSubmit={(e) => { e.preventDefault(); void saveIdentity(); }}>
           <fieldset disabled={savingIdentity} className="min-w-0 space-y-3">
             <div className="min-w-0 space-y-1"><Label htmlFor="edit-item-name">Nom de l’objet</Label><Input id="edit-item-name" required maxLength={50} value={identity.name} onChange={(e) => setIdentity((v) => ({ ...v, name: e.target.value }))} /></div>
             <div className="space-y-1"><Label>Catégorie</Label><CategoryPicker category={identity.category} onCategory={(category) => setIdentity((v) => ({ ...v, category }))} name={identity.name} onType={() => { /* Keep the exact existing product name. */ }} /></div>
@@ -338,8 +338,7 @@ function ItemPage() {
               <div className="space-y-1"><Label htmlFor="edit-item-brand">Marque</Label><Input id="edit-item-brand" value={identity.brand} onChange={(e) => setIdentity((v) => ({ ...v, brand: e.target.value }))} /></div>
               <div className="space-y-1"><Label htmlFor="edit-item-store">Enseigne</Label><Input id="edit-item-store" value={identity.store} onChange={(e) => setIdentity((v) => ({ ...v, store: e.target.value }))} /></div>
             </div>
-            <Button type="submit" disabled={savingIdentity||identity.name.trim().length>50}>{savingIdentity ? "Enregistrement…" : "Enregistrer les modifications"}</Button>
-          <Button type="button" variant="outline" className="ml-2" onClick={()=>editInfo("identity")}>Annuler</Button>
+            <div className="flex flex-wrap gap-2"><Button type="submit" disabled={savingIdentity||(identity.name.trim()!==item.name&&identity.name.trim().length>50)}>{savingIdentity ? "Enregistrement…" : "Enregistrer"}</Button><Button type="button" variant="outline" onClick={()=>editInfo("identity")}>Annuler</Button></div>
               </fieldset>
         </form>):<dl className="grid min-w-0 grid-cols-2 gap-3"><InfoValue label="Catégorie" value={item.category}/><InfoValue label="Marque" value={item.brand}/><InfoValue label="Enseigne" value={item.store}/></dl>}
       </InfoCard></div>
