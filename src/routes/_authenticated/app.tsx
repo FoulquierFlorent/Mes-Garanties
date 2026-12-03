@@ -1,3 +1,4 @@
+import { useServerFn } from "@tanstack/react-start";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -22,6 +23,7 @@ import { OfficialSources, WarrantyInfo } from "@/components/WarrantyInfo";
 import { PhotoPicker, ItemThumbnail } from "@/components/ItemPhotos";
 import { ProductPhotoSuggestion } from "@/components/ProductPhotoSuggestion";
 import { uploadItemPhotos } from "@/lib/item-photos";
+import { confirmCatalogPhotoPersistence } from "@/lib/product-photo.functions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -70,6 +72,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [extensionYears, setExtensionYears] = useState<number | null>(null);
   const [repairYears, setRepairYears] = useState<number | null>(null);
   const [photos, setPhotos] = useState<File[]>([]);
+  const confirmPhoto = useServerFn(confirmCatalogPhotoPersistence);
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
   const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [scanText, setScanText] = useState("");
@@ -212,12 +215,16 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       }
       const failed = await uploadItemPhotos(itemId, photos);
       setPhotos(failed);
+      if (photos.some(file => /^photo-(?:produit|catalogue)\./.test(file.name) && !failed.includes(file))) {
+        void confirmPhoto({data:{itemId}}).catch(() => {});
+      }
       if (failed.length) throw new Error("photos");
       return { attachmentWarning };
     },
     onSuccess: ({ attachmentWarning }) => {
       qc.invalidateQueries({ queryKey: ["items"] });
       qc.invalidateQueries({ queryKey: ["item-thumbnail"] });
+      qc.invalidateQueries({ queryKey: ["item-photos"] });
       if (advanceBatch()) { if (!attachmentWarning) toast.success("Objet ajouté. Vérifiez le suivant."); return; }
       resetDraft();
       setOpen(false);
