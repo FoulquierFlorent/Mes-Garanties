@@ -1,8 +1,6 @@
 name: Transfer verified build 8 to internal TestFlight
 on:
-  push:
-    branches: [mes-garanties-play-billing]
-    paths: [.github/workflows/transfer-testflight-build8.yml]
+  workflow_dispatch:
 permissions:
   actions: read
 concurrency:
@@ -10,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   transfer:
-    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && !github.event.repository.private && github.run_attempt == 1
+    if: github.ref == 'refs/heads/mes-garanties-play-billing' && github.repository == 'FoulquierFlorent/Mes-Garanties' && !github.event.repository.private && github.run_attempt == 1
     runs-on: macos-26-intel
     environment: "staging."
     timeout-minutes: 18
