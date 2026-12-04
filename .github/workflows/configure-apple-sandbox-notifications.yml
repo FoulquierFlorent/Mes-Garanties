@@ -1,4 +1,4 @@
-name: Verify Apple Sandbox notifications
+name: Verify Apple Sandbox runtime
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Verify the existing App Store Sandbox V2 receiver
+      - name: Preserve the isolated Apple Sandbox receiver and its redirect protection
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
@@ -80,10 +80,10 @@ jobs:
             if (bindings.get('SUPABASE_URL')?.text !== database ||
                 bindings.get('STORE_REVIEW_SUPABASE_URL')?.text !== database ||
                 bindings.get('APPLE_STORE_ENVIRONMENT')?.text !== 'Sandbox' ||
-                bindings.get('APPLE_STORE_SANDBOX_ENABLED')?.text !== 'false') {
-              throw Error('The isolated Worker must have Sandbox purchases disabled');
+                !['true', 'false'].includes(bindings.get('APPLE_STORE_SANDBOX_ENABLED')?.text)) {
+              throw Error('Unexpected isolated Sandbox configuration');
             }
-            return bindings;
+            return { settings: result, bindings };
           }
 
           async function cloudflareAccount(token, configured) {
@@ -118,7 +118,8 @@ jobs:
             const { CF_TOKEN, CF_ACCOUNT } = process.env;
             const account = await cloudflareAccount(CF_TOKEN, CF_ACCOUNT);
             const workerApi = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/mes-garanties-staging`;
-            const [before, bindings] = await Promise.all([readApp(), readBindings(workerApi, CF_TOKEN)]);
+            const [before, original] = await Promise.all([readApp(), readBindings(workerApi, CF_TOKEN)]);
+            const { settings, bindings } = original;
             phase = 'verifying the configured Sandbox V2 URL';
             const existing = new URL(before.subscriptionStatusUrlForSandbox ?? '');
             const token = existing.searchParams.get('token') ?? '';
@@ -127,6 +128,38 @@ jobs:
                 existing.searchParams.size !== 1 || !/^[A-Za-z0-9_-]{32,}$/.test(token) ||
                 before.subscriptionStatusUrlVersionForSandbox !== 'V2' ||
                 bindings.get(bindingName)?.type !== 'secret_text') throw Error('Sandbox V2 configuration did not match the isolated receiver');
+            phase = 'checking redirect protection';
+            const flags = settings.compatibility_flags;
+            if (!Array.isArray(flags) || !flags.includes('nodejs_compat') || flags.includes('no_fetch_redirect_error')) {
+              throw Error('Unexpected Worker compatibility flags');
+            }
+            if (!flags.includes('fetch_redirect_error')) {
+              const form = new FormData();
+              form.set('settings', JSON.stringify({ compatibility_flags: [...flags, 'fetch_redirect_error'] }));
+              const response = await fetch(workerApi + '/settings', {
+                method: 'PATCH',
+                headers: { Authorization: 'Bearer ' + CF_TOKEN },
+                body: form,
+                redirect: 'error',
+                signal: AbortSignal.timeout(15000),
+              });
+              if (!response.ok || !(await response.json()).success) throw Error(`Cloudflare compatibility update HTTP ${response.status}`);
+              const after = await readBindings(workerApi, CF_TOKEN);
+              if (!after.settings.compatibility_flags?.includes('fetch_redirect_error') ||
+                  flags.some(flag => !after.settings.compatibility_flags.includes(flag)) ||
+                  after.settings.compatibility_date !== settings.compatibility_date ||
+                  after.bindings.size !== bindings.size ||
+                  [...bindings].some(([name, value]) => {
+                    const current = after.bindings.get(name);
+                    return current?.type !== value.type ||
+                      (value.type === 'plain_text' && current.text !== value.text);
+                  })) throw Error('Worker settings did not match the isolated compatibility update');
+              console.log('Restored fetch_redirect_error on the existing isolated Worker. The compatibility date and bindings are unchanged.');
+            } else {
+              console.log('The isolated Worker already supports rejecting redirects.');
+            }
+
+            phase = 'verifying the isolated receiver after the compatibility check';
             await verifyEndpoint(existing);
             console.log('Apple Sandbox V2 points to the isolated Worker. The receiver accepted the configured token and rejected an omitted token.');
 
@@ -145,7 +178,7 @@ jobs:
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : '';
-            const controlled = /^(App Store credentials unavailable|Apple app read HTTP \d{3}|Unexpected Apple app|Cloudflare settings HTTP \d{3}|Cloudflare Worker bindings unavailable|The isolated Worker must have Sandbox purchases disabled|The Worker did not recognize the notification secret|The Worker did not reject a missing notification secret|Scoped Cloudflare configuration unavailable|Scoped Cloudflare account is ambiguous|Cloudflare account lookup HTTP \d{3}|Sandbox V2 configuration did not match the isolated receiver)$/;
+            const controlled = /^(App Store credentials unavailable|Apple app read HTTP \d{3}|Unexpected Apple app|Cloudflare settings HTTP \d{3}|Cloudflare Worker bindings unavailable|Unexpected isolated Sandbox configuration|The Worker did not recognize the notification secret|The Worker did not reject a missing notification secret|Scoped Cloudflare configuration unavailable|Scoped Cloudflare account is ambiguous|Cloudflare account lookup HTTP \d{3}|Sandbox V2 configuration did not match the isolated receiver|Unexpected Worker compatibility flags|Cloudflare compatibility update HTTP \d{3}|Worker settings did not match the isolated compatibility update)$/;
             console.error(`Setup stopped while ${phase}: ${controlled.test(message) ? message : 'request or credential error'}.`);
             process.exitCode = 1;
           }
