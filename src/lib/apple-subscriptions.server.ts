@@ -42,6 +42,7 @@ const transaction = z.object({
   expiresDate: z.number().int(),
   purchaseDate: z.number().int().positive().optional(),
   originalPurchaseDate: z.number().int().positive().optional(),
+  transactionReason: z.string().optional(),
   signedDate: z.number().int(),
   revocationDate: z.number().int().optional(),
   isUpgraded: z.boolean().optional(),
@@ -82,6 +83,28 @@ async function makeAppleBearerToken(): Promise<string> {
   return `${unsigned}.${base64url(new Uint8Array(signature))}`;
 }
 
+function readAppleTransaction(signedTransactionInfo: string) {
+  const [header, payload, signature, extra] = signedTransactionInfo.split(".");
+  if (!header || !payload || !signature || extra !== undefined) throw new Error("apple_store_invalid_transaction");
+  return transaction.parse(JSON.parse(new TextDecoder().decode(decodeBase64(payload))));
+}
+
+export function readOriginalApplePurchase(
+  response: unknown,
+  expected: { environment: Environment; originalTransactionId: string; productId: string },
+  userId: string,
+) {
+  const { signedTransactionInfo } = z.object({ signedTransactionInfo: z.string() }).parse(response);
+  const payload = readAppleTransaction(signedTransactionInfo);
+  if (payload.environment !== expected.environment ||
+      payload.originalTransactionId !== expected.originalTransactionId ||
+      payload.transactionId !== expected.originalTransactionId ||
+      payload.productId !== expected.productId ||
+      payload.appAccountToken?.toLowerCase() !== userId.toLowerCase() ||
+      (payload.transactionReason !== undefined && payload.transactionReason !== "PURCHASE")) return;
+  return payload.purchaseDate ?? payload.originalPurchaseDate;
+}
+
 // Only call this with a response fetched directly from Apple's fixed HTTPS API.
 // A JWS supplied by an app or notification is not a trusted response.
 export function readAppleSubscription(
@@ -100,10 +123,7 @@ export function readAppleSubscription(
 
   const [entry] = entries;
   if (!entry) return null;
-  const [header, payloadSegment, signature, extra] = entry.signedTransactionInfo.split(".");
-  if (!header || !payloadSegment || !signature || extra !== undefined) throw new Error("apple_store_invalid_transaction");
-
-  const payload = transaction.parse(JSON.parse(new TextDecoder().decode(decodeBase64(payloadSegment))));
+  const payload = readAppleTransaction(entry.signedTransactionInfo);
   const plan = products.get(payload.productId);
   if (!plan || payload.environment !== environment ||
       payload.originalTransactionId !== originalTransactionId ||
@@ -120,6 +140,11 @@ export function readAppleSubscription(
     signedAt: payload.signedDate,
     purchasedAt: payload.originalPurchaseDate,
     currentPurchaseAt: payload.purchaseDate,
+    checkoutPurchaseAt: payload.transactionReason === "PURCHASE"
+      ? payload.purchaseDate
+      : payload.transactionReason === undefined && payload.transactionId === originalTransactionId
+        ? payload.purchaseDate ?? payload.originalPurchaseDate
+        : undefined,
     active: entry.status === 1 && payload.expiresDate > now &&
       payload.revocationDate === undefined && payload.isUpgraded !== true,
   };
@@ -184,12 +209,44 @@ export async function recordAppleSubscription(
   });
   if (error) throw new Error("apple_household_entitlement_not_saved");
   const terminal = subscription.status === 2 || subscription.status === 5;
-  const purchasedAt = reservationId ? subscription.currentPurchaseAt : subscription.purchasedAt;
-  if ((subscription.active || terminal) && purchasedAt !== undefined) {
+  if (!subscription.active && !terminal) return plan;
+
+  const product = subscription.productId.slice(bundleId.length + 1);
+  let purchasedAt = subscription.checkoutPurchaseAt;
+  if (purchasedAt === undefined) {
+    // A renewal is not evidence that a checkout occurred on the renewal date.
+    // Look up the initial purchase only when a matching reservation is still open.
+    const { data: reservation, error: reservationError } = await fromStoreTable(supabaseAdmin, "store_checkout_reservations")
+      .select("household_id, purchaser_id")
+      .eq("household_id", householdId).eq("purchaser_id", purchaserId)
+      .eq("store", "apple").eq("product", product).is("resolved_at", null).maybeSingle();
+    if (reservationError) {
+      console.warn("Could not check the Apple checkout reservation", reservationError.code);
+    } else if (reservation) {
+      try {
+        const response = await fetch(
+          `${environments[subscription.environment]}/inApps/v1/transactions/${subscription.originalTransactionId}`,
+          {
+            headers: { Authorization: `Bearer ${await makeAppleBearerToken()}`, Accept: "application/json" },
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+        if (response.ok) {
+          purchasedAt = readOriginalApplePurchase(await response.json(), subscription, purchaserId);
+        } else {
+          console.warn("Apple original purchase lookup failed", response.status);
+        }
+      } catch {
+        console.warn("Apple original purchase could not be verified");
+      }
+    }
+  }
+  if (purchasedAt !== undefined) {
     const { reconcileStoreCheckout } = await import("./store-checkout.server");
     await reconcileStoreCheckout({
       householdId, purchaserId, store: "apple",
-      product: subscription.productId.slice(bundleId.length + 1),
+      product,
       transactionKey: subscription.originalTransactionId,
       purchasedAt, terminal, ...(reservationId && { reservationId }),
     });
