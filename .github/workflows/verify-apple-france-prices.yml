@@ -1,0 +1,90 @@
+name: Verify six French App Store prices
+
+on:
+  push:
+    branches: [fix/ios-staging-auth-20261202]
+    paths: [.github/workflows/verify-apple-france-prices.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  catalog:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/ios-staging-auth-20261202' && !github.event.repository.private
+    environment: "staging."
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read current subscription prices from App Store Connect
+        env:
+          ASC_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import { sign } from 'node:crypto';
+
+          function appleToken(path) {
+            const { ASC_ISSUER, ASC_KEY_ID, ASC_PRIVATE_KEY } = process.env;
+            if (!ASC_ISSUER || !ASC_KEY_ID || !ASC_PRIVATE_KEY) throw Error('App Store credentials unavailable');
+            const key = ASC_PRIVATE_KEY.includes('BEGIN PRIVATE KEY')
+              ? ASC_PRIVATE_KEY : Buffer.from(ASC_PRIVATE_KEY, 'base64').toString('utf8');
+            const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+            const now = Math.floor(Date.now() / 1000);
+            const claims = { iss: ASC_ISSUER, iat: now, exp: now + 120, aud: 'appstoreconnect-v1', scope: [`GET ${path}`] };
+            const input = `${b64({ alg: 'ES256', kid: ASC_KEY_ID, typ: 'JWT' })}.${b64(claims)}`;
+            return `${input}.${sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+          }
+          async function read(path, query = {}) {
+            const url = new URL(path, 'https://api.appstoreconnect.apple.com');
+            for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+            const response = await fetch(url, {
+              headers: { Authorization: 'Bearer ' + appleToken(url.pathname), Accept: 'application/json' },
+              redirect: 'error', signal: AbortSignal.timeout(15000),
+            });
+            if (!response.ok) throw Error('Apple API HTTP ' + response.status);
+            const body = await response.json();
+            if (body.links?.next || !Array.isArray(body.data)) throw Error('Incomplete Apple catalog');
+            return body;
+          }
+
+          try {
+            const expected = new Map([
+              ['solo.monthly', [299, 'ONE_MONTH']], ['solo.yearly', [2499, 'ONE_YEAR']],
+              ['famille.monthly', [499, 'ONE_MONTH']], ['famille.yearly', [4499, 'ONE_YEAR']],
+              ['titane.monthly', [999, 'ONE_MONTH']], ['titane.yearly', [9999, 'ONE_YEAR']],
+            ]);
+            const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+            const groups = await read('/v1/apps/6840115802/subscriptionGroups', { limit: '100' });
+            const catalog = (await Promise.all(groups.data.map(({ id }) =>
+              read('/v1/subscriptionGroups/' + encodeURIComponent(id) + '/subscriptions', { limit: '100' }))))
+              .flatMap((response) => response.data);
+            for (const [sku, [cents, period]] of expected) {
+              const records = catalog.filter((row) => row.attributes?.productId === 'com.mesgaranties.app.' + sku);
+              if (records.length !== 1) throw Error('Missing or duplicated product ' + sku);
+              const row = records[0];
+              const result = await read('/v1/subscriptions/' + encodeURIComponent(row.id) + '/prices', {
+                'filter[territory]': 'FRA', include: 'subscriptionPricePoint,territory', limit: '100',
+              });
+              const price = result.data.filter((entry) =>
+                entry.relationships?.territory?.data?.id === 'FRA' && !entry.attributes?.preserved &&
+                (!entry.attributes?.planType || entry.attributes.planType === 'UPFRONT') &&
+                (!entry.attributes?.startDate || entry.attributes.startDate <= today)
+              ).sort((a, b) => (b.attributes?.startDate ?? '').localeCompare(a.attributes?.startDate ?? ''))[0];
+              const point = result.included?.find((item) => item.type === 'subscriptionPricePoints' &&
+                item.id === price?.relationships?.subscriptionPricePoint?.data?.id);
+              const currency = result.included?.find((item) => item.type === 'territories' && item.id === 'FRA')?.attributes?.currency;
+              const amount = Number(point?.attributes?.customerPrice ?? NaN);
+              const ok = currency === 'EUR' && Number.isFinite(amount) && Math.round(amount * 100) === cents &&
+                row.attributes?.subscriptionPeriod === period;
+              console.log(sku + ': ' + (Number.isFinite(amount) ? amount.toFixed(2) : 'unavailable') + ' ' +
+                (currency === 'EUR' ? 'EUR' : 'currency unverified') + (ok ? ' matches' : ' mismatch'));
+              if (!ok) process.exitCode = 1;
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            const controlled = /^(App Store credentials unavailable|Apple API HTTP \d{3}|Incomplete Apple catalog|Missing or duplicated product (solo|famille|titane)\.(monthly|yearly))$/;
+            console.error(controlled.test(message) ? message : 'Apple catalog could not be verified');
+            process.exitCode = 1;
+          }
+          JS
