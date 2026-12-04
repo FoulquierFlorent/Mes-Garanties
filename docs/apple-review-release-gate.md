@@ -184,3 +184,24 @@ Les 24 tests ciblés et le contrôle TypeScript passent. La réservation existan
 - Validation locale du candidat : TypeScript, parsing YAML et quatre cas de configuration ont réussi (lancement public, revue isolée, préproduction ordinaire, refus d’un mélange des paramètres). Le workflow reste manuel sans téléversement par défaut. La compilation Swift sur runner standard et le parcours de revue sur appareil restent à exécuter.
 - Google demande encore la validation du virement bancaire inférieur à 0,25 €, attendu vers le 1er décembre. Le titulaire doit consulter BoursoBank et renseigner le montant exact. Le profil marchand non validé est un blocage de commercialisation ; la cause du refus générique de sauvegarde des forfaits n’est pas encore démontrée.
 - La sélection de la liste de testeurs de licence est préparée mais non enregistrée. Google signale que le réglage affecte toutes les applications du compte. Le contrôle automatique a bloqué une navigation pendant la confirmation de cette modification. Conserver la liste et la piste Alpha actuelles.
+
+## Préparation de la bascule des abonnements en production
+
+Le relevé du 4 décembre 2026 dans le projet Lovable publié situe la production à 0024. Les 25 empreintes SHA-256 et horodatages du journal Drizzle correspondent aux fichiers 0000 à 0024. Les signatures et corps de quatre fonctions de gestion du foyer et les quatre politiques modifiées par 0025 ont été comparés sur une reconstitution locale de ce point de départ.
+
+| Ordre | Migration | Effet attendu |
+|---|---|---|
+| 1 | 0025_apple_household_entitlements | Validation des droits Apple et calcul de la formule effective |
+| 2 | 0026_google_play_household_entitlements | Droits Google et calcul commun aux deux boutiques |
+| 3 | 0027_free_inventory_pdf | Quota mensuel de l’export PDF gratuit |
+| 4 | 0028_store_purchase_eligibility | Vérification de l’éligibilité d’un foyer à un achat |
+| 5 | 0029_store_checkout_reservations | Réservation des achats et rapprochement des confirmations |
+| 6 | 0030_store_checkout_late_confirmation | Traitement des confirmations tardives et des réservations expirées |
+
+La recette a utilisé PostgreSQL 17.11, le lecteur de migrations et le dialecte PostgreSQL Drizzle 0.45.4 du projet, via un adaptateur local sans connexion réseau. Les rôles et fonctions de base Auth/Storage étaient simulés. Le passage de 25 à 31 migrations a conservé le foyer fictif, son membre et son objet. Les quatre nouvelles tables ont la sécurité par ligne activée. La seconde exécution a appliqué zéro migration.
+
+**Avant toute autorisation de production.** Relever à nouveau le dernier identifiant, l’horodatage et les empreintes des migrations sur le projet publié. En cas d’écart, recalculer la liste à appliquer. Identifier une sauvegarde restaurable et la version web actuellement déployée. Vérifier la disponibilité des clés serveur des deux boutiques dans le coffre de production. Les valeurs des clés restent dans le coffre. Vérifier séparément la réception des notifications et les transactions de test sur la préproduction.
+
+**Ordre de bascule proposé.** Après autorisation, appliquer les six migrations avec le mécanisme de migration du projet. Contrôler le journal et les droits des rôles. Déployer ensuite la version web validée avec le projet Supabase de production. Apple utilise APPLE_STORE_ENVIRONMENT=Production et les clés serveur APPLE_STORE_ISSUER_ID, APPLE_STORE_KEY_ID et APPLE_STORE_PRIVATE_KEY. Pour Google, vérifier GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL, GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY, GOOGLE_PLAY_ACCOUNT_REFERENCE_KEY et les paramètres Pub/Sub de la route /api/google-play/notifications. La route /api/apple/notifications nécessite également sa configuration propre. Le Sandbox et les comptes de revue restent sur la préproduction. Activer les paiements clients et serveur après contrôle de la correspondance des six produits ou forfaits, des prix, des droits et des notifications.
+
+**Si la bascule échoue.** Suspendre les nouveaux achats. En cas d’échec avant la validation de la transaction Drizzle, vérifier que le journal est toujours à 0024 avant une nouvelle tentative. Après validation SQL, conserver les tables de droits et réservations, remettre la version web précédente et maintenir le traitement contrôlé des notifications en attente. Toute restauration de base nécessite de préserver et rapprocher les transactions postérieures à la sauvegarde. Documenter les événements en attente avant de réouvrir les achats.
