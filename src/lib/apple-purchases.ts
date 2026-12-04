@@ -42,6 +42,11 @@ async function confirmTransaction(context: Awaited<ReturnType<typeof purchaseCon
 
 export async function buyAppleProduct(productId: string) {
   const context = await purchaseContext();
+  // StoreKit can still hold an active purchase that the backend has not recorded.
+  // Verify it before creating another reservation or opening the Apple purchase sheet.
+  const existing = await syncStoreKitTransactions(context, false);
+  if (existing === "active" || existing === "sandbox") return existing;
+
   const start = await startApplePurchase({
     data: { householdId: context.householdId, productId },
     headers: { Authorization: `Bearer ${context.session.access_token}` },
@@ -61,7 +66,10 @@ export async function buyAppleProduct(productId: string) {
 }
 
 export async function syncApplePurchases(restore: boolean) {
-  const context = await purchaseContext();
+  return syncStoreKitTransactions(await purchaseContext(), restore);
+}
+
+async function syncStoreKitTransactions(context: Awaited<ReturnType<typeof purchaseContext>>, restore: boolean) {
   const { originalTransactionIds } = restore ? await store.restorePurchases() : await store.getTransactions();
   const outcomes = await Promise.allSettled([...new Set(originalTransactionIds)].map((id) => confirmTransaction(context, id)));
   const checks = outcomes.flatMap((outcome) => outcome.status === "fulfilled" ? [outcome.value] : []);
