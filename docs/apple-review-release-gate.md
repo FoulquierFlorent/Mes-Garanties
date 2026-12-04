@@ -109,3 +109,8 @@ Ne pas envoyer le build 7 tant que le site public ne correspond pas à la révis
 
 - DAC7 est actif et le compte Sandbox France figure dans App Store Connect. Le DSA reste en cours d’examen. Reprendre directement le raccordement des notifications Sandbox V2 et la recette, sans recréer de compte ni modifier la production.
 - Google a approuvé la version 2 (1.0) pour le test fermé Alpha. La piste est active et la version est disponible pour les testeurs autorisés. Le compteur affiche 0 adhésion effective. Les liens officiels affichés sont https://play.google.com/apps/testing/com.mesgaranties.app pour rejoindre et https://play.google.com/store/apps/details?id=com.mesgaranties.app pour installer.
+
+### Notifications Sandbox V2 vérifiées — 4 décembre 2026
+
+- Le [contrôle 47321756860](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/47321756860) a lu dans Apple l’URL Sandbox V2 enregistrée, confirmé l’origine Worker et la base Supabase isolées, puis validé l’acceptation du jeton et le rejet d’une requête sans jeton. L’exécution n’a écrit aucun paramètre et n’a déclenché aucun achat. Ce résultat valide le raccordement. Il ne valide pas encore la livraison d’une notification TEST émise par Apple.
+- Sept paramètres du Worker n’ont pas le type ou la présence attendus : `SUPABASE_SERVICE_ROLE_KEY`, `APPLE_STORE_PRIVATE_KEY`, `APPLE_STORE_ISSUER_ID`, `APPLE_STORE_KEY_ID`, `STORE_REVIEW_USER_IDS`, `APPLE_SIGN_IN_CLIENT_ID` et `APPLE_SIGN_IN_CLIENT_SECRET`. Utiliser le projet Supabase de préproduction et la clé In-App Purchase Apple. Valider le compte de recette avant l’activation et le test de l’autorisation. Les paramètres Sign in with Apple sont nécessaires pour le parcours OAuth et le test de révocation.
