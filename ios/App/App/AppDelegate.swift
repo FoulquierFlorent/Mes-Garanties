@@ -4,6 +4,7 @@ import AuthenticationServices
 import StoreKit
 import PDFKit
 import Vision
+import WebKit
 
 // Registered in the app's existing source file so no signing/project settings change.
 @objc(MesGarantiesViewController)
@@ -376,6 +377,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         // Called when the app was launched with a url. Feel free to add additional processing here,
         // but if you want the App API to support tracking app url opens, make sure to keep this call
+        if url.absoluteString == "com.mesgaranties.app.review://open",
+           Bundle.main.object(forInfoDictionaryKey: "MGAppReviewEnabled") as? Bool == true,
+           let reviewURL = URL(string: "https://mes-garanties-staging.foulquier-f.workers.dev/auth") {
+            DispatchQueue.main.async { [weak self] in
+                guard let controller = self?.window?.rootViewController as? MesGarantiesViewController else { return }
+                controller.loadViewIfNeeded()
+                _ = controller.webView?.load(URLRequest(url: reviewURL))
+            }
+            return true
+        }
         return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
     }
 

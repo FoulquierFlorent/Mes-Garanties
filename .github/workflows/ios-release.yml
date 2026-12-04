@@ -266,7 +266,24 @@ jobs:
       - name: Synchronisation Capacitor iOS et CocoaPods
         env:
           MES_GARANTIES_NATIVE_TEST_ORIGIN: ${{ inputs.test_origin }}
+          MES_GARANTIES_APP_REVIEW_ENABLED: ${{ inputs.release_candidate }}
         run: |
+          set -euo pipefail
+          if [[ "$MES_GARANTIES_APP_REVIEW_ENABLED" == "true" ]]; then
+            python3 - ios/App/App/Info.plist <<'PY'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path, "rb") as file:
+              info = plistlib.load(file)
+          info["MGAppReviewEnabled"] = True
+          info.setdefault("CFBundleURLTypes", []).append({
+              "CFBundleURLName": "com.mesgaranties.app.review",
+              "CFBundleURLSchemes": ["com.mesgaranties.app.review"],
+          })
+          with open(path, "wb") as file:
+              plistlib.dump(info, file)
+          PY
+          fi
           bunx cap sync ios
           cd ios/App
           pod install --repo-update
@@ -662,7 +679,9 @@ jobs:
           assert str(info["CFBundleVersion"]) == os.environ["EXPECTED_BUILD"]
           assert server["url"] == "https://mesgaranties.com"
           assert server["cleartext"] is False
-          assert set(server["allowNavigation"]) <= {"mesgaranties.com", "www.mesgaranties.com"}
+          assert set(server["allowNavigation"]) == {"mesgaranties.com", "www.mesgaranties.com", "mes-garanties-staging.foulquier-f.workers.dev"}
+          assert info["MGAppReviewEnabled"] is True
+          assert any("com.mesgaranties.app.review" in entry.get("CFBundleURLSchemes", []) for entry in info["CFBundleURLTypes"])
           assert (app / "PrivacyInfo.xcprivacy").is_file()
           PY
           fi
