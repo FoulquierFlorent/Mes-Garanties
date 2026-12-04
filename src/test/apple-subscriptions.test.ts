@@ -1,6 +1,6 @@
 import { STAGING_SUPABASE_URL } from "@/lib/staging-oauth-policy";
 import { describe, expect, it, vi } from "vitest";
-import { isAppleNotificationToken, readAppleSubscription, refreshAppleSubscriptionFromNotification } from "../lib/apple-subscriptions.server";
+import { isAppleNotificationToken, readAppleSubscription, readOriginalApplePurchase, refreshAppleSubscriptionFromNotification } from "../lib/apple-subscriptions.server";
 
 const lookup = vi.hoisted(() => vi.fn());
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: { from: lookup } }));
@@ -48,6 +48,30 @@ describe("Apple subscription verification", () => {
     expect(check(appleResponse({ originalPurchaseDate: 700, purchaseDate: 800, signedDate: 900 })))
       .toMatchObject({ purchasedAt: 700, currentPurchaseAt: 800, signedAt: 900 });
     expect(check(appleResponse())?.purchasedAt).toBeUndefined();
+  });
+
+  it("uses the current timestamp only for a verified purchase, never a renewal", () => {
+    const dates = { purchaseDate: 900, originalPurchaseDate: 700 };
+    expect(check(appleResponse({ ...dates, transactionReason: "PURCHASE" }))?.checkoutPurchaseAt).toBe(900);
+    expect(check(appleResponse({ ...dates, transactionReason: "RENEWAL" }))?.checkoutPurchaseAt).toBeUndefined();
+    expect(check(appleResponse(dates))?.checkoutPurchaseAt).toBeUndefined();
+    expect(check(appleResponse({ ...dates, transactionId: originalTransactionId }))?.checkoutPurchaseAt).toBe(900);
+  });
+
+  it("only uses the original Apple purchase to reconcile the same account and product", () => {
+    const expected = {
+      environment: "Sandbox" as const, originalTransactionId,
+      productId: "com.mesgaranties.app.famille.yearly",
+    };
+    const initial = { originalPurchaseDate: 700, purchaseDate: 750, transactionId: originalTransactionId };
+    const proof = (overrides: Record<string, unknown> = {}) =>
+      appleResponse({ ...initial, ...overrides }).data[0]!.lastTransactions[0]!;
+    expect(readOriginalApplePurchase(proof(), expected, userId)).toBe(750);
+    expect(readOriginalApplePurchase(proof({ transactionReason: "RENEWAL" }), expected, userId)).toBeUndefined();
+    expect(readOriginalApplePurchase(proof({ productId: "com.mesgaranties.app.solo.monthly" }), expected, userId))
+      .toBeUndefined();
+    expect(readOriginalApplePurchase(proof({ transactionId: "2000000000002" }), expected, userId)).toBeUndefined();
+    expect(readOriginalApplePurchase(proof({ appAccountToken: undefined }), expected, userId)).toBeUndefined();
   });
 
   it("declines another account, unknown products and mismatched transaction IDs", () => {

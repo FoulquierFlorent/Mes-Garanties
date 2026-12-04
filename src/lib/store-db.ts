@@ -131,6 +131,7 @@ type EntitlementRow = {
 type StoreTableQuery = {
   select: (columns: string) => StoreTableQuery;
   eq: (column: string, value: unknown) => StoreTableQuery;
+  is: (column: string, value: null) => StoreTableQuery;
   maybeSingle: () => PromiseLike<{ data: EntitlementRow | null; error: PostgrestError | null }>;
 };
 
@@ -140,7 +141,7 @@ type UntypedFromClient = {
 
 export function fromStoreTable(
   client: unknown,
-  table: "apple_household_entitlements" | "google_play_household_entitlements",
+  table: "apple_household_entitlements" | "google_play_household_entitlements" | "store_checkout_reservations",
 ): StoreTableQuery {
   return (client as UntypedFromClient).from(table);
 }
