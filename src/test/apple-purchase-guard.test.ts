@@ -6,6 +6,7 @@ const methods = vi.hoisted(() => ({
   validate: vi.fn(),
   purchase: vi.fn(),
   restorePurchases: vi.fn(),
+  getTransactions: vi.fn(),
   finishTransactions: vi.fn(),
 }));
 
@@ -28,6 +29,7 @@ import { buyAppleProduct, syncApplePurchases } from "@/lib/apple-purchases";
 describe("contrôle avant achat Apple", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    methods.getTransactions.mockResolvedValue({ originalTransactionIds: [] });
     methods.validate.mockResolvedValue({ active: true, persisted: true });
   });
 
@@ -40,6 +42,25 @@ describe("contrôle avant achat Apple", () => {
   it("n’ouvre pas StoreKit si le contrôle serveur est indisponible", async () => {
     methods.start.mockRejectedValue(new Error("server unavailable"));
     await expect(buyAppleProduct("com.mesgaranties.app.solo.monthly")).rejects.toThrow("server unavailable");
+    expect(methods.purchase).not.toHaveBeenCalled();
+  });
+
+  it("restaure un abonnement Apple déjà actif avant de réserver un nouvel achat", async () => {
+    methods.getTransactions.mockResolvedValue({ originalTransactionIds: ["123"] });
+    expect(await buyAppleProduct("com.mesgaranties.app.solo.monthly")).toBe("active");
+    expect(methods.start).not.toHaveBeenCalled();
+    expect(methods.purchase).not.toHaveBeenCalled();
+    expect(methods.validate).toHaveBeenCalledExactlyOnceWith({
+      data: { householdId: "household", originalTransactionId: "123" },
+      headers: { Authorization: "Bearer fixture" },
+    });
+  });
+
+  it("ne réserve rien si une transaction Apple existante n'a pas pu être vérifiée", async () => {
+    methods.getTransactions.mockResolvedValue({ originalTransactionIds: ["123"] });
+    methods.validate.mockRejectedValue(new Error("Apple temporarily unavailable"));
+    await expect(buyAppleProduct("com.mesgaranties.app.solo.monthly")).rejects.toThrow("apple_sync_incomplete");
+    expect(methods.start).not.toHaveBeenCalled();
     expect(methods.purchase).not.toHaveBeenCalled();
   });
 

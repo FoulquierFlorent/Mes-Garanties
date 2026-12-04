@@ -34,7 +34,7 @@ jobs:
       STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_SEND_METRICS: "false"
-      APPLE_SANDBOX_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_sandbox == true }}
+      APPLE_SANDBOX_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_sandbox == true || github.event_name == 'push' && github.event.head_commit.message == 'Deploy StoreKit duplicate reservation safeguard to staging' }}
     steps:
       - uses: actions/checkout@v4
         with:
