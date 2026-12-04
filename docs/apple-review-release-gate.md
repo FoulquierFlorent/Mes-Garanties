@@ -72,3 +72,27 @@ Ne pas envoyer le build 7 tant que le site public ne correspond pas à la révis
 - Le secret créé précédemment n'est pas récupérable en clair depuis la liste des bindings Cloudflare. Si sa valeur n'a pas été conservée de manière sécurisée, générer un nouveau secret aléatoire sur le Worker de préproduction uniquement et configurer l'URL correspondante dans la console Apple. Ne jamais afficher le secret ni l'URL complète dans un journal ou un document public. Vérifier avant toute rotation qu'aucune URL Sandbox n'a été enregistrée entre-temps. Ne pas modifier l'URL de production. Vérifier ensuite une notification TEST via App Store Server API Sandbox quand les clés nécessaires sont configurées.
 - Android : selon le dernier bilan Work, AAB code 2 accepté et enregistré en brouillon Alpha, code 1 encore distribué. France et Algérie conservées. Un compte autorisé, zéro adhésion constatée à ce moment. Le contrôle final de la file Alpha a été interrompu ; recontrôler le statut avant toute action, sans présumer un envoi pour examen ni un départ du délai de 14 jours.
 - Banque, contrat et DSA : statuts à lire dans la console authentifiée ; ne pas déduire leur activation du succès de la connexion API.
+
+
+## Point de contrôle — 4 décembre 2026
+
+- Google Play accepte le code 2 et les notes françaises dans la file Alpha. La vue d’ensemble affiche explicitement deux modifications non envoyées, la version 2 (1.0) et l’ajout de l’Algérie à Alpha. L’envoi groupé nécessite une autorisation couvrant ces deux éléments. La France et l’Algérie sont ciblées dans les réglages, mais l’ajout de l’Algérie est encore en attente. Aucun changement de production n’apparaît dans ce groupe.
+- Le tableau de bord Google Play affiche zéro adhésion. Le lancement du délai de 14 jours exige au moins 12 adhésions effectives et continues. Un compte ajouté à la liste sans adhésion ne compte pas.
+- Les trois produits Google Play ont été créés avec les identifiants attendus par le code. Leur disponibilité est nulle tant qu’aucun forfait n’est actif. La console a refusé la sauvegarde d’un forfait sans prix. La politique de prix actuelle ne permet pas de renseigner les montants dans cette session.
+  
+  | Produit | ID Google Play | Identifiants des forfaits à préparer |
+  | --- | --- | --- |
+  | Solo | `solo` | `monthly` (mensuel), `yearly` (annuel) |
+  | Famille | `famille` | `monthly` (mensuel), `yearly` (annuel) |
+  | Titane Pro | `titane` | `monthly` (mensuel), `yearly` (annuel) |
+
+- App Store Connect ouvre l’écran de connexion dans le navigateur partagé. Aucune nouvelle observation bancaire, contractuelle ou DSA. Le dernier contrôle authentifié par API a montré zéro compte Sandbox et une URL Sandbox vide, avant le refus de l’écriture. Examiner d’abord l’état actuel de ces deux champs dans l’interface et conserver séparément les paramètres de production.
+
+### Séquence de recette et de sortie
+
+1. Relever dans App Store Connect les statuts du contrat, de la banque et du DSA ainsi que les demandes complémentaires, si présentes. Dans le projet Supabase de préproduction seulement, provisionner un compte de revue stable et un second compte jetable. Préparer un compte StoreKit Sandbox France distinct.
+2. Configurer le client Sign in with Apple de préproduction avec son callback Supabase. Configurer le Worker isolé et vérifier qu’il utilise les identifiants de ce même client pour la révocation. Utiliser uniquement des clés et comptes de recette compatibles avec la destination isolée. Contrôler connexion, consentement IA enregistré puis retiré et suppression/révocation avec le compte jetable.
+3. Vérifier dans l’interface Apple que le champ Sandbox est encore vide avant de remplacer le jeton non récupérable du Worker. Générer et conserver le remplacement dans un coffre, le renseigner dans le Worker isolé puis enregistrer le récepteur dans le champ Sandbox, version 2. Contrôler un événement TEST d’Apple et les rejets sans jeton. Laisser le réglage de production intact.
+4. Activer les achats seulement sur le déploiement Sandbox isolé avec les UUID autorisés. Exécuter avec un appareil de recette les scénarios du tableau, vérifier la conservation des droits après restauration et leur retrait après expiration ou remboursement, puis tester le refus d’une identité non autorisée.
+5. Mettre en œuvre puis valider l’accès du candidat iOS à l’origine de revue isolée **dans** le conteneur natif. Vérifier que cette navigation n’accorde aucun droit avant authentification et ne transfère aucun cookie, jeton ou identifiant de foyer du site public. Le serveur Sandbox doit vérifier l’environnement et le rattachement de la transaction avant toute attribution. Le parcours de revue reste un test bloquant pour le choix du candidat de sortie.
+6. Épingler la révision Git validée, le diff des migrations et les paramètres de déploiement. Préparer la synchronisation avec Lovable en lecture seule et comparer les révisions servies. Préparer le retour au déploiement précédent et le traitement des migrations irréversibles séparément. Effectuer un dernier passage sur les captures des achats, la confidentialité, les CGV, les identifiants de revue et les statuts Apple, puis attendre l’autorisation distincte pour chaque bascule ou envoi.
