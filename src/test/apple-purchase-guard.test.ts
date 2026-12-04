@@ -75,4 +75,13 @@ describe("contrôle avant achat Apple", () => {
     expect(await syncApplePurchases(true)).toBe("active");
     expect(methods.start).not.toHaveBeenCalled();
   });
+  it("keeps restoration idempotent and finalizes an expired receipt without granting access", async () => {
+    methods.restorePurchases.mockResolvedValue({ originalTransactionIds: ["123", "123"] });
+    methods.validate.mockResolvedValue({ active: false, persisted: true });
+    expect(await syncApplePurchases(true)).toBe("unconfirmed");
+    expect(methods.start).not.toHaveBeenCalled();
+    expect(methods.purchase).not.toHaveBeenCalled();
+    expect(methods.validate).toHaveBeenCalledTimes(1);
+    expect(methods.finishTransactions).toHaveBeenCalledExactlyOnceWith({ originalTransactionId: "123" });
+  });
 });

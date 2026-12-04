@@ -209,6 +209,19 @@ class MesGarantiesStoreKitPlugin: CAPPlugin, CAPBridgedPlugin {
                           Self.productIDs.contains(transaction.productID) else { continue }
                     transactionIDs.insert(String(transaction.originalID))
                 }
+                for await result in Transaction.unfinished {
+                    guard case .verified(let transaction) = result,
+                          Self.productIDs.contains(transaction.productID) else { continue }
+                    transactionIDs.insert(String(transaction.originalID))
+                }
+                if sync {
+                    // Expired or revoked subscriptions can be absent from currentEntitlements.
+                    // The server verifies each ID and only settles matching reservations.
+                    for productID in Self.productIDs {
+                        guard case .verified(let transaction)? = await Transaction.latest(for: productID) else { continue }
+                        transactionIDs.insert(String(transaction.originalID))
+                    }
+                }
                 call.resolve(["originalTransactionIds": transactionIDs.sorted()])
             } catch {
                 call.reject("storekit_restore_failed")

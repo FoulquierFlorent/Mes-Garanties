@@ -132,3 +132,21 @@ Ne pas envoyer le build 7 tant que le site public ne correspond pas à la révis
 - Sur TestFlight build 6, Apple affiche « Vous êtes déjà abonné », Solo Mensuel à 2,99 €, et le foyer affiche Solo. La fenêtre indique qu’il s’agit d’un achat de test sans facturation.
 - À 13:34:36, Supabase préproduction a enregistré le droit Apple Solo actif pour le propriétaire (HTTP 200). L’échéance enregistrée est le 5 décembre vers 13 h 13 à Paris. Le parcours serveur a accepté la vérification Apple et la liaison au compte propriétaire. Aucune attribution manuelle.
 - La procédure de rapprochement a répondu HTTP 204 à 13:34:36, mais la réservation Solo mensuel reste ouverte. La procédure ne clôture que les réservations qui satisfont à ses contrôles, notamment l’antériorité de la réservation par rapport à la date d’achat vérifiée. Le prédicat exact qui n’a pas concordé n’a pas été établi. Ne pas clôturer à la main ni affaiblir ces contrôles. Le droit effectif Solo est indépendant de cette réservation restante.
+
+### Recette des abonnements Apple après la confirmation de Solo
+
+Solo mensuel reste le compte témoin actif sur le build 6. Conserver son achat et son historique. Utiliser un autre compte Mes Garanties autorisé et un autre compte Sandbox France pour les achats complémentaires et les changements de formule. Vérifier les prix sur la page Tarifs et sur la feuille de confirmation StoreKit. La devise affichée vient de la boutique Apple du testeur.
+
+| Offre | Produit Apple | Prix France attendu | Appareil |
+| --- | --- | --- | --- |
+| Solo mensuel | `com.mesgaranties.app.solo.monthly` | 2,99 € | Activation et prix Apple vérifiés à 13 h 34 sur le build 6 |
+| Solo annuel | `com.mesgaranties.app.solo.yearly` | 24,99 € | À tester |
+| Famille mensuel | `com.mesgaranties.app.famille.monthly` | 4,99 € | À tester |
+| Famille annuel | `com.mesgaranties.app.famille.yearly` | 44,99 € | À tester |
+| Titane mensuel | `com.mesgaranties.app.titane.monthly` | 9,99 € | À tester |
+| Titane annuel | `com.mesgaranties.app.titane.yearly` | 99,99 € | À tester |
+
+- Dans la version candidate, la synchronisation envoie également les transactions StoreKit vérifiées encore inachevées. En restauration explicite, elle vérifie aussi la dernière transaction de chacune des six offres. Cela couvre les reçus expirés ou révoqués absents des droits actifs. Confirmer sur le prochain build signé que les restaurations répétées ne créent aucun achat ni droit supplémentaire.
+- Sur le compte séparé, tester le passage à une formule supérieure, la baisse de formule et le changement de durée via la gestion Apple. Comparer le plan effectif et l'échéance au statut Apple au moment du changement, puis après renouvellement. Arrêter le renouvellement sur ce même compte séparé, vérifier que le droit reste actif jusqu'à l'échéance indiquée, puis que le foyer revient à Gratuit après expiration.
+- Côté réservation, l'enregistrement de Solo est confirmé. La clôture de la réservation initiale suppose encore une date d'achat renvoyée par Apple qui concorde avec l'ouverture de cette réservation. La restauration élargit la sélection de reçus vérifiables. Elle ne modifie ni les dates de rapprochement ni les garde-fous contre les doubles abonnements.
+- Validation locale du 4 décembre : 22 tests ciblés réussis, notamment les six identifiants, les états au renouvellement et à l'expiration, et la déduplication d'une restauration. Compilation Swift et validation sur appareil du changement natif encore à faire.
