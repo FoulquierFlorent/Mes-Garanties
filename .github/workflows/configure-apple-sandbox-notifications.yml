@@ -1,4 +1,4 @@
-name: Configure Apple Sandbox notifications
+name: Verify Apple Sandbox notifications
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Connect only the App Store Sandbox notification URL
+      - name: Verify the existing App Store Sandbox V2 receiver
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
@@ -28,7 +28,7 @@ jobs:
           ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
         run: |
           node --input-type=module <<'JS'
-          import { randomBytes, sign } from 'node:crypto';
+          import { sign } from 'node:crypto';
           import { setTimeout as delay } from 'node:timers/promises';
 
           const workerOrigin = 'https://mes-garanties-staging.foulquier-f.workers.dev';
@@ -51,20 +51,20 @@ jobs:
             });
           }
 
-          function appleToken(method) {
+          function appleToken() {
             const { ASC_ISSUER, ASC_KEY_ID, ASC_PRIVATE_KEY } = process.env;
             if (!ASC_ISSUER || !ASC_KEY_ID || !ASC_PRIVATE_KEY) throw Error('App Store credentials unavailable');
             const key = ASC_PRIVATE_KEY.includes('BEGIN PRIVATE KEY')
               ? ASC_PRIVATE_KEY : Buffer.from(ASC_PRIVATE_KEY, 'base64').toString('utf8');
             const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
             const now = Math.floor(Date.now() / 1000);
-            const claims = { iss: ASC_ISSUER, iat: now, exp: now + 120, aud: 'appstoreconnect-v1', scope: [`${method} ${appPath}`] };
+            const claims = { iss: ASC_ISSUER, iat: now, exp: now + 120, aud: 'appstoreconnect-v1', scope: [`GET ${appPath}`] };
             const input = `${b64({ alg: 'ES256', kid: ASC_KEY_ID, typ: 'JWT' })}.${b64(claims)}`;
             return `${input}.${sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
           }
 
           async function readApp() {
-            const response = await request(`https://api.appstoreconnect.apple.com${appPath}`, 'GET', appleToken('GET'));
+            const response = await request(`https://api.appstoreconnect.apple.com${appPath}`, 'GET', appleToken());
             if (!response.ok) throw Error(`Apple app read HTTP ${response.status}`);
             const { data } = await response.json();
             if (data?.id !== appId || data.attributes?.bundleId !== 'com.mesgaranties.app') throw Error('Unexpected Apple app');
@@ -119,50 +119,33 @@ jobs:
             const account = await cloudflareAccount(CF_TOKEN, CF_ACCOUNT);
             const workerApi = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/mes-garanties-staging`;
             const [before, bindings] = await Promise.all([readApp(), readBindings(workerApi, CF_TOKEN)]);
-            if (before.subscriptionStatusUrlForSandbox) {
-              const existing = new URL(before.subscriptionStatusUrlForSandbox);
-              if (existing.origin !== workerOrigin || existing.pathname !== notificationPath ||
-                  before.subscriptionStatusUrlVersionForSandbox !== 'V2' ||
-                  bindings.get(bindingName)?.type !== 'secret_text') throw Error('Sandbox already has a different configuration');
-              await verifyEndpoint(existing);
-              console.log('The isolated Sandbox notification endpoint is already configured and protected.');
-            } else {
-              if (bindings.has(bindingName)) throw Error('An existing notification secret requires manual verification');
-              const endpoint = new URL(notificationPath, workerOrigin);
-              const secret = randomBytes(32).toString('base64url');
-              endpoint.searchParams.set('token', secret);
-              phase = 'binding the isolated notification secret';
-              const binding = await request(`${workerApi}/secrets`, 'PUT', CF_TOKEN,
-                { name: bindingName, text: secret, type: 'secret_text' });
-              if (!binding.ok || !(await binding.json()).success) throw Error(`Cloudflare secret HTTP ${binding.status}`);
-              console.log('The isolated Worker notification secret has been stored.');
-              phase = 'verifying the isolated receiver';
-              await verifyEndpoint(endpoint);
+            phase = 'verifying the configured Sandbox V2 URL';
+            const existing = new URL(before.subscriptionStatusUrlForSandbox ?? '');
+            const token = existing.searchParams.get('token') ?? '';
+            if (existing.origin !== workerOrigin || existing.pathname !== notificationPath ||
+                existing.username || existing.password || existing.hash ||
+                existing.searchParams.size !== 1 || !/^[A-Za-z0-9_-]{32,}$/.test(token) ||
+                before.subscriptionStatusUrlVersionForSandbox !== 'V2' ||
+                bindings.get(bindingName)?.type !== 'secret_text') throw Error('Sandbox V2 configuration did not match the isolated receiver');
+            await verifyEndpoint(existing);
+            console.log('Apple Sandbox V2 points to the isolated Worker. The receiver accepted the configured token and rejected an omitted token.');
 
-              phase = 'saving the Apple Sandbox URL';
-              const current = await readApp();
-              if (current.subscriptionStatusUrlForSandbox) throw Error('The Sandbox URL changed during setup');
-              const update = await request(`https://api.appstoreconnect.apple.com${appPath}`, 'PATCH', appleToken('PATCH'), {
-                data: { type: 'apps', id: appId, attributes: {
-                  subscriptionStatusUrlForSandbox: endpoint.href,
-                  subscriptionStatusUrlVersionForSandbox: 'V2',
-                } },
-              });
-              if (!update.ok) throw Error(`Apple Sandbox update HTTP ${update.status}`);
-
-              phase = 'confirming Sandbox and production notification settings';
-              const after = await readApp();
-              if (after.subscriptionStatusUrlForSandbox !== endpoint.href ||
-                  after.subscriptionStatusUrlVersionForSandbox !== 'V2' ||
-                  after.subscriptionStatusUrl !== before.subscriptionStatusUrl ||
-                  after.subscriptionStatusUrlVersion !== before.subscriptionStatusUrlVersion) {
-                throw Error('Apple notification configuration did not match expectations');
-              }
-              console.log('Sandbox V2 points to the authenticated staging receiver. Production notification settings are unchanged.');
+            for (const [name, type] of [
+              ['SUPABASE_SERVICE_ROLE_KEY', 'secret_text'],
+              ['APPLE_STORE_PRIVATE_KEY', 'secret_text'],
+              ['APPLE_STORE_ISSUER_ID', 'plain_text'],
+              ['APPLE_STORE_KEY_ID', 'plain_text'],
+              ['STORE_REVIEW_USER_IDS', 'plain_text'],
+              ['APPLE_SIGN_IN_CLIENT_ID', 'plain_text'],
+              ['APPLE_SIGN_IN_CLIENT_SECRET', 'secret_text'],
+            ]) {
+              const binding = bindings.get(name);
+              const present = type === 'plain_text' ? binding?.text?.trim() : true;
+              console.log(`${name}: ${binding?.type === type && present ? 'configured' : 'missing or incorrect'}`);
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : '';
-            const controlled = /^(App Store credentials unavailable|Apple app read HTTP \d{3}|Unexpected Apple app|Cloudflare settings HTTP \d{3}|Cloudflare Worker bindings unavailable|The isolated Worker must have Sandbox purchases disabled|The Worker did not recognize the notification secret|The Worker did not reject a missing notification secret|Scoped Cloudflare configuration unavailable|Scoped Cloudflare account is ambiguous|Cloudflare account lookup HTTP \d{3}|Sandbox already has a different configuration|An existing notification secret requires manual verification|Cloudflare secret HTTP \d{3}|The Sandbox URL changed during setup|Apple Sandbox update HTTP \d{3}|Apple notification configuration did not match expectations)$/;
+            const controlled = /^(App Store credentials unavailable|Apple app read HTTP \d{3}|Unexpected Apple app|Cloudflare settings HTTP \d{3}|Cloudflare Worker bindings unavailable|The isolated Worker must have Sandbox purchases disabled|The Worker did not recognize the notification secret|The Worker did not reject a missing notification secret|Scoped Cloudflare configuration unavailable|Scoped Cloudflare account is ambiguous|Cloudflare account lookup HTTP \d{3}|Sandbox V2 configuration did not match the isolated receiver)$/;
             console.error(`Setup stopped while ${phase}: ${controlled.test(message) ? message : 'request or credential error'}.`);
             process.exitCode = 1;
           }
