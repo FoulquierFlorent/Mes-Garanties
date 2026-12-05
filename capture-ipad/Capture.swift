@@ -25,16 +25,40 @@ final class Capture: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         candidate.activate()
         try expected(candidate.webViews.firstMatch, "native-webview")
-        // The release handles the review URL inside an already loaded web view.
-        // Deliver it after XCTest has selected its device and language.
-        if #available(iOS 16.4, *) {
-            XCUIDevice.shared.system.open(URL(string: "com.mesgaranties.app.review://open")!)
-        }
         let web = candidate
         func text(_ fragment: String) -> XCUIElement {
             web.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[cd] %@", fragment)).firstMatch
         }
-        try expected(text("compte de préproduction"), "staging-sign-in")
+        let notice = text("compte de préproduction")
+        // The WKWebView may exist while the initial public document is still loading.
+        // Wait for real page content before sending the same review link an examiner uses.
+        let publicLogin = candidate.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ==[cd] %@ OR label ==[cd] %@", "Se connecter", "Tarifs")).firstMatch
+        _ = publicLogin.waitForExistence(timeout: 20)
+        let reviewURL = URL(string: "com.mesgaranties.app.review://open")!
+        stage("staging-sign-in")
+        if #available(iOS 16.4, *) {
+            for attempt in 0..<3 {
+                if notice.exists { break }
+                if attempt == 1 {
+                    candidate.open(reviewURL)
+                } else {
+                    XCUIDevice.shared.system.open(reviewURL)
+                }
+                let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                let prompt = system.alerts.containing(NSPredicate(format: "label CONTAINS[cd] %@", "Mes Garanties")).firstMatch
+                if prompt.waitForExistence(timeout: 2) {
+                    let open = prompt.buttons.matching(NSPredicate(format: "label ==[cd] %@ OR label ==[cd] %@", "Open", "Ouvrir")).firstMatch
+                    if open.exists { open.tap() }
+                }
+                if notice.waitForExistence(timeout: 18) { break }
+                if text("Access denied").exists || text("Verify you are human").exists ||
+                   text("Vérifiez que vous êtes humain").exists {
+                    throw NSError(domain: "Staging unavailable", code: 3)
+                }
+            }
+        }
+        try expected(notice, "staging-sign-in")
         stage("login-configuration")
         let fields = ProcessInfo.processInfo.environment
         guard let address = fields["DEMO_ADDRESS"], let pass = fields["DEMO_PASSWORD"] else {
