@@ -1,10 +1,25 @@
 import { z } from "zod";
 import { canRecordStoreReviewPurchase } from "./store-review.server";
+import { STAGING_SUPABASE_URL } from "./staging-oauth-policy";
 import { callStoreRpc, fromStoreTable } from "./store-db";
 
 const packageName = "com.mesgaranties.app";
 const publisherScope = "https://www.googleapis.com/auth/androidpublisher";
 const tokenEndpoint = "https://oauth2.googleapis.com/token";
+
+// The staging Worker may display the catalog before a license tester is enrolled.
+export function assertGooglePlayStagingTester(userId: string, env = process.env) {
+  const staging = env["SUPABASE_URL"] === STAGING_SUPABASE_URL;
+  const testOnly = env["GOOGLE_PLAY_TEST_ONLY"] === "true";
+  if (!staging && !testOnly) return;
+  const approved = env["GOOGLE_PLAY_LICENSE_TEST_USER_IDS"]?.split(",").map(id => id.trim().toLowerCase());
+  if (!staging || !testOnly || !canRecordStoreReviewPurchase(userId, env) ||
+      !approved?.includes(userId.toLowerCase()) ||
+      !env["GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL"] || !env["GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY"] ||
+      (env["GOOGLE_PLAY_ACCOUNT_REFERENCE_KEY"]?.length ?? 0) < 32) {
+    throw new Error("google_play_test_checkout_unavailable");
+  }
+}
 
 const subscription = z.object({
   subscriptionState: z.string(),
@@ -117,7 +132,12 @@ export async function verifyGooglePlaySubscription(purchaseToken: string, userId
     },
   );
   if (!response.ok) throw new Error("google_play_verification_unavailable");
-  return readGooglePlaySubscription(await response.json(), accountReference);
+  const verified = readGooglePlaySubscription(await response.json(), accountReference);
+  if (process.env["GOOGLE_PLAY_TEST_ONLY"] === "true" || process.env["SUPABASE_URL"] === STAGING_SUPABASE_URL) {
+    assertGooglePlayStagingTester(userId);
+    if (!verified?.isTest) return null;
+  }
+  return verified;
 }
 
 export function canReplaceGooglePlaySubscription(

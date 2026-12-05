@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { canReplaceGooglePlaySubscription, googlePlayAccountReference, readGooglePlaySubscription } from "../lib/google-play-subscriptions.server";
+import { assertGooglePlayStagingTester, canReplaceGooglePlaySubscription, googlePlayAccountReference, readGooglePlaySubscription } from "../lib/google-play-subscriptions.server";
 
 const account = "a".repeat(64);
 const expiryTime = "2026-12-30T00:00:00Z";
@@ -70,4 +70,19 @@ describe("Google Play subscription verification", () => {
       vi.unstubAllEnvs();
     }
   });
+});
+
+it("opens staging checkout only for a configured license tester on the isolated database", () => {
+  const url = "https://suavbysbjsrfjwwolrnt.supabase.co";
+  const env = {
+    SUPABASE_URL: url, STORE_REVIEW_SUPABASE_URL: url, GOOGLE_PLAY_TEST_ONLY: "true",
+    GOOGLE_PLAY_LICENSE_TEST_USER_IDS: "test-user", STORE_REVIEW_USER_IDS: "test-user",
+    GOOGLE_PLAY_ACCOUNT_REFERENCE_KEY: "x".repeat(32), GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL: "test@example.invalid",
+    GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY: "fixture",
+  };
+  expect(() => assertGooglePlayStagingTester("test-user", env)).not.toThrow();
+  for (const key of Object.keys(env)) {
+    expect(() => assertGooglePlayStagingTester("test-user", { ...env, [key]: "" })).toThrow();
+  }
+  expect(() => assertGooglePlayStagingTester("other-user", env)).toThrow();
 });

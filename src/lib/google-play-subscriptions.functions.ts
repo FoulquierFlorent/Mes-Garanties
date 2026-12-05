@@ -9,6 +9,8 @@ type AuthenticatedClient = typeof import("@/integrations/supabase/client").supab
 
 async function requireOwner(client: AuthenticatedClient, id: string, userId: string) {
   if (process.env["GOOGLE_PLAY_PURCHASES_ENABLED"] !== "true") throw new Error("google_play_disabled");
+  const { assertGooglePlayStagingTester } = await import("./google-play-subscriptions.server");
+  assertGooglePlayStagingTester(userId);
   const { data, error } = await client.from("household_members")
     .select("household_id, households!inner(created_by)")
     .eq("user_id", userId).eq("household_id", id).eq("households.created_by", userId).maybeSingle();

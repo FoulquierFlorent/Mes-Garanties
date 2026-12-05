@@ -88,6 +88,27 @@ jobs:
           # The repository's checked-in .env configures production.
           mv .env "$RUNNER_TEMP/mes-garanties-source.env"
 
+      - name: Preserve the current Apple Sandbox setting on a staging push
+        if: github.event_name == 'push'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from "node:fs";
+          const endpoint = "https://api.cloudflare.com/client/v4/accounts/" + process.env.CLOUDFLARE_ACCOUNT_ID
+            + "/workers/scripts/mes-garanties-staging/settings";
+          const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + process.env.CLOUDFLARE_API_TOKEN }, redirect: "error" });
+          if (!response.ok) throw Error("Cannot read current staging settings");
+          const {result} = await response.json();
+          const bindings = new Map(result.bindings.map(b => [b.name, b]));
+          const apple = bindings.get("APPLE_STORE_SANDBOX_ENABLED")?.text;
+          if (!["true", "false"].includes(apple)) throw Error("Unknown current Apple Sandbox setting");
+          appendFileSync(process.env.GITHUB_ENV, "APPLE_SANDBOX_REQUESTED=" + apple + "\n");
+          for (const key of ["GOOGLE_PLAY_LICENSE_TEST_USER_IDS", "GOOGLE_PLAY_ACCOUNT_REFERENCE_KEY", "GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL", "GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY"]) {
+            console.log(key + (bindings.has(key) ? " present" : " missing"));
+          }
+          JS
+
       - name: Build Cloudflare bundle without production configuration
         env:
           NITRO_PRESET: cloudflare-module
@@ -95,7 +116,7 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
           VITE_STAGING_OAUTH_ENABLED: "false"
           VITE_ENABLE_APPLE_PURCHASES: ${{ env.APPLE_SANDBOX_REQUESTED }}
-          VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
+          VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "true"
           VALIDATED_SOURCE: ${{ steps.validated-source.outputs.reuse }}
         shell: bash
         run: |
@@ -147,7 +168,8 @@ jobs:
               STORE_REVIEW_SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
               APPLE_STORE_ENVIRONMENT: "Sandbox",
               APPLE_STORE_SANDBOX_ENABLED: process.env.APPLE_SANDBOX_REQUESTED,
-              GOOGLE_PLAY_PURCHASES_ENABLED: "false",
+              GOOGLE_PLAY_PURCHASES_ENABLED: "true",
+              GOOGLE_PLAY_TEST_ONLY: "true",
               // Limited paid photo pilot: same verified test account as receipt scanning.
               MG_STAGING_WEB_PHOTO_ENABLED: "true",
             },
