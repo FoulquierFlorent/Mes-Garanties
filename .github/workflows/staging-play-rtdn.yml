@@ -46,7 +46,7 @@ jobs:
           if(b[name] || b.SUPABASE_URL?.text!==expected || b.GOOGLE_PLAY_TEST_ONLY?.text!=='true' || b.GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL?.text!==email || !b.GOOGLE_PLAY_LICENSE_TEST_USER_IDS?.text || !b.STORE_REVIEW_USER_IDS?.text.split(',').includes(b.GOOGLE_PLAY_LICENSE_TEST_USER_IDS.text))throw Error('Clé existante ou étanchéité de recette à contrôler');
           const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
           const pem=privateKey.export({format:'pem',type:'pkcs8'}).toString();
-          const cert=execFileSync('openssl',['req','-new','-x509','-key','/dev/stdin','-sha256','-days','365','-subj','/CN=mg-play-verification-preproduction'],{input:pem,stdio:['pipe','pipe','pipe']}).toString();
+          const cert=execFileSync('bash',['-o','pipefail','-c','cat | openssl req -new -x509 -key /dev/stdin -sha256 -days 365 -subj /CN=mg-play-verification-preproduction'],{input:pem,stdio:['pipe','pipe','pipe']}).toString();
           const x=new X509Certificate(cert);if(!x.publicKey.equals(publicKey)||!x.verify(publicKey))throw Error('Certificat incohérent');
           console.log('Certificat X509 public SHA256 '+x.fingerprint256);
           console.log(cert.trim());
