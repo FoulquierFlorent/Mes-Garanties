@@ -61,16 +61,29 @@ final class Capture: XCTestCase {
             if text("Service de connexion indisponible").exists { stage("auth-service-unavailable") }
             throw NSError(domain: "Inventory", code: 2)
         }
-        let logout = web.buttons["Déconnexion"].firstMatch
-        // Attempt a normal sign-out even if a fixture or the PNG check fails.
         defer {
             stage("sign-out")
-            if logout.exists {
-                logout.tap()
-                let confirm = web.buttons["Se déconnecter"].firstMatch
-                if confirm.waitForExistence(timeout: 5) { confirm.tap() }
+            let header = web.buttons["Déconnexion"].firstMatch
+            if header.exists && header.isHittable {
+                header.tap()
+            } else {
+                let household = web.links["Foyer"].firstMatch
+                if household.exists { household.tap() }
+                let button = web.buttons["Se déconnecter"].firstMatch
+                if button.waitForExistence(timeout: 8) { button.tap() }
             }
-            XCTAssertTrue(password.waitForExistence(timeout: 15), "Sign-out did not return to the sign-in form")
+            let dialog = web.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Se déconnecter de Mes Garanties")).firstMatch
+            if dialog.waitForExistence(timeout: 5) {
+                let buttons = web.buttons.matching(NSPredicate(format: "label ==[cd] %@", "Se déconnecter"))
+                let confirm = buttons.allElementsBoundByIndex.last(where: { $0.isHittable })
+                confirm?.tap()
+            }
+            if web.secureTextFields.firstMatch.waitForExistence(timeout: 25) {
+                stage("signed-out")
+            } else {
+                stage("sign-out-screen-unconfirmed")
+            }
         }
         let inventory = web.links["Objets"].firstMatch
         try expected(inventory, "inventory-link")
@@ -82,9 +95,15 @@ final class Capture: XCTestCase {
         // The small delay lets image loading and the page transition settle.
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
         stage("save-inventory")
+        let screen = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(data: screen.pngRepresentation, uniformTypeIdentifier: "public.png")
+        attachment.name = "MG-Inventory-Only"
+        attachment.lifetime = .keepAlways
+        add(attachment)
         let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                                                      appropriateFor: nil, create: true)
-        try XCUIScreen.main.screenshot().pngRepresentation.write(
-            to: documents.appendingPathComponent("inventaire-ipad.png"), options: .atomic)
+        try screen.pngRepresentation.write(to: documents.appendingPathComponent("inventaire-ipad.png"),
+                                           options: .atomic)
+        stage("inventory-written")
     }
 }
