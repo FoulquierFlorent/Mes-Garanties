@@ -190,6 +190,41 @@
       "when": 1796057280000,
       "tag": "0026_google_play_household_entitlements",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796108837000,
+      "tag": "0027_free_inventory_pdf",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796108837001,
+      "tag": "0028_store_purchase_eligibility",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796111485000,
+      "tag": "0029_store_checkout_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796113711000,
+      "tag": "0030_store_checkout_late_confirmation",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796428800000,
+      "tag": "0031_household_item_access",
+      "breakpoints": true
     }
   ]
 }
