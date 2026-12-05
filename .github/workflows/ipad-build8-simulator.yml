@@ -1,0 +1,119 @@
+name: Mes Garanties – iPad 13 pouces (simulateur)
+on:
+  push:
+    branches: [capture/ipad-13-build8]
+    paths: [.github/workflows/ipad-build8-simulator.yml]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.event.repository.private == false
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ed91756d9c77332000c01696b37c5da15aff76b2
+          persist-credentials: false
+      - name: Choose Xcode and start a real portrait iPad simulator
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, re, subprocess
+          choices = []
+          for path in glob.glob('/Applications/Xcode*.app/Contents/Developer'):
+              output = subprocess.run(['xcodebuild', '-version'], env={**os.environ,'DEVELOPER_DIR':path}, capture_output=True, text=True).stdout
+              version = re.search(r'^Xcode (26(?:\.\d+)*)$', output, re.M)
+              if version:
+                  choices.append((tuple(map(int,version[1].split('.'))),path))
+          if not choices: raise SystemExit('Xcode 26 stable absent')
+          with open(os.environ['GITHUB_ENV'], 'a') as f: print('DEVELOPER_DIR='+max(choices)[1], file=f)
+          PY
+      - name: Start the iPad with an installed iOS runtime
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 - <<'PY'
+          import json, os, subprocess
+          def sim(*args): return subprocess.check_output(['xcrun','simctl',*args], text=True)
+          devices = json.loads(sim('list','devicetypes','-j'))['devicetypes']
+          models = [d for d in devices if d['name'].startswith('iPad Pro 13-inch')]
+          runtimes = json.loads(sim('list','runtimes','-j'))['runtimes']
+          for r in sorted(runtimes, key=lambda x:tuple(map(int,x['version'].split('.'))), reverse=True):
+              if not r['isAvailable'] or not r['name'].startswith('iOS 26'): continue
+              for m in reversed(models):
+                  try: udid = sim('create','Mes Garanties iPad 13',m['identifier'],r['identifier']).strip()
+                  except subprocess.CalledProcessError: continue
+                  sim('boot',udid)
+                  with open(os.environ['GITHUB_ENV'],'a') as f: print('IPAD_UDID='+udid,file=f)
+                  print(m['name'],r['name'])
+                  raise SystemExit(0)
+          raise SystemExit('Aucun couple iPad Pro 13 et runtime iOS 26 disponible')
+          PY
+      - uses: oven-sh/setup-bun@v2
+      - name: Apply the exact review configuration used by build 8
+        env:
+          MES_GARANTIES_APP_REVIEW_ENABLED: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ed91756d9c77332000c01696b37c5da15aff76b2
+          bun install --frozen-lockfile
+          python3 - <<'PY'
+          import plistlib, pathlib
+          path=pathlib.Path('ios/App/App/Info.plist')
+          info=plistlib.loads(path.read_bytes())
+          info['MGAppReviewEnabled']=True
+          info.setdefault('CFBundleURLTypes', []).append({'CFBundleURLName':'com.mesgaranties.app.review','CFBundleURLSchemes':['com.mesgaranties.app.review']})
+          path.write_bytes(plistlib.dumps(info))
+          PY
+          bunx cap sync ios
+      - name: Compile the simulator target without any distribution signing
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" -derivedDataPath "$RUNNER_TEMP/derived" \
+            CURRENT_PROJECT_VERSION=8 MARKETING_VERSION=1.0 CODE_SIGN_IDENTITY=- build -quiet
+          app="$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/App.app"
+          python3 - "$app" <<'PY'
+          import sys, pathlib, plistlib, json
+          p=pathlib.Path(sys.argv[1])
+          app=plistlib.loads((p/'Info.plist').read_bytes())
+          assert (app['CFBundleIdentifier'],app['CFBundleShortVersionString'],str(app['CFBundleVersion']))==('com.mesgaranties.app','1.0','8')
+          assert 2 in app['UIDeviceFamily'] and app['CFBundleSupportedPlatforms']==['iPhoneSimulator']
+          assert app['MGAppReviewEnabled']
+          server=json.loads((p/'capacitor.config.json').read_text())['server']
+          assert server['url']=='https://mesgaranties.com' and 'mes-garanties-staging.foulquier-f.workers.dev' in server['allowNavigation']
+          PY
+          echo "SIM_APP=$app" >> "$GITHUB_ENV"
+      - name: Retain the simulator binary privately for the authenticated capture
+        env:
+          RECIPIENT_PUBLIC_CERTIFICATE: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVQekNDQXFlZ0F3SUJBZ0lVUkJweFB2a21XTHFWTDllQmZYRzJhcnlYekRZd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0x6RXRNQ3NHQTFVRUF3d2tUV1Z6SUVkaGNtRnVkR2xsY3lCVGRHRm5hVzVuSUVsUVFTQXlNREkyTFRFeQpMVEF4TUI0WERUSTJNVEl3TVRFME1UVTBOMW9YRFRJMk1USXdPREUwTVRVME4xb3dMekV0TUNzR0ExVUVBd3drClRXVnpJRWRoY21GdWRHbGxjeUJUZEdGbmFXNW5JRWxRUVNBeU1ESTJMVEV5TFRBeE1JSUJvakFOQmdrcWhraUcKOXcwQkFRRUZBQU9DQVk4QU1JSUJpZ0tDQVlFQXZZQ0hwUncxdkU0ZUV4cWFBOWt1L2t4N2Z1VG9nMldQTVVCUQpXMzd5dmYyT2R2bVVZb2p0RWo5VnkxN01KSjRvaWs1b1BpZnJQa05pdzE1NEsrZHhzVCtDWHNOSTVBbjJnSWFtCnNIU3ZTRUxTbUVIRGxhcDg0WFhIR29YbVpPQmh5MWNKTHk0WjJxcC96ekNINEpQMWNJR05HOXhtM2F0TSswcnYKVDlQVXNFWEZhNU5mcGJxSDB3S2QrcnMrVkJMM0VPWFZZZDk4MGFxRldQY2Q3clZtaktqeWUyUkl2TkI3MEtlWgorUWxzM0ExL2NVSm92cG11RWJ0ZG8vQ2dHdSt6NGw2d3AxanBqRGJtRjAyWjdxekdBUWhObXQzWWVrOVVjTDlnCktKek4vY203ZzFUb2YzSnRGSlBRRWp3dkRudHI3SnoweWZ6bC9Kdy9jL1puc08rZW1mZXlPQi9FajJsaVlUcmkKUThSVDNLRkZ0NDNDcE9TZHFPUHV4aGd3T0R3cGo5bUQrZ3VRQUtWL0Q3VGN6TFBPVmpwSDFTRWErQ2Z3VGIrVwpxdlFzQXU5NnJzZmtwajBIZW1SOUxPNndMYnJMVUt0WGFUMGJpYnFscjlyUzRDSHhNSDE0dXlOVVkzMHFSbDdOCkwzWEpiekYvdmxxa0UrTTNoMzVjUG1DNDlUeWZBZ01CQUFHalV6QlJNQjBHQTFVZERnUVdCQlRSTVd1UjRRbGcKS2xLRlVlRU4yZmJTU2daenNEQWZCZ05WSFNNRUdEQVdnQlRSTVd1UjRRbGdLbEtGVWVFTjJmYlNTZ1p6c0RBUApCZ05WSFJNQkFmOEVCVEFEQVFIL01BMEdDU3FHU0liM0RRRUJDd1VBQTRJQmdRQlFBZm02NWFzcG9KcTVVMDV2CllzTXptSVpmMDU3dlUvZ1FqUWVZUHcyQi9sZUlzQWh0RnAwelR2V2Uvc0tJWDhzWkdBUitXRFhmR1I3eUtzR3AKWEFRNXo4dEo2cnplZUFCR0IyRnBmUTVvYnc2QVppUENFTVpucHcyREZjZFhQYnpHMlNWaytDM1I4VC9WclVoZgoxcjlTdzlVa0ltOUl1V1pjdXFGd2R2WS84aU1rS0szNlBvOWRlRFBIY0JqYkNISTBYbnVoczA0ckdGaVQzWVZFCmJMK1NvVlNXMzRla254ZlRSQkwyVVJPa1N1ZTRVeEROaDQ1MWprUEJYUUdRTXhzWTJVSlgwUFlxWmhpbjkyRkoKVmF5K1VzeEw1cVcxUlNpdlp2aE01S3FKN1dyNTJGVFRWOC9ia3pkUnNNcTZpZ01YRDd1UGwzTnR3TktnNGgwaAp1WjhOUkRmalB6dFY3NytBWDJVYlVTRy9COWZqQmFlNU1RUW5UUi82QTgvVldSM0FUTHJPbjRpTjI4cXpPNTFRCkRkamhHVUV3WWJDRWlwcVN5aU9QdThoS1NTdEZwMWE4ZUdJa3pFL1FDRFdzeDFkM0RBV01GRVkrZ3NYUklKKzkKYU9kd3dCTTJUZVB5MmxFeTZ1eTJKTTgyNU5ETzVrbmhrZmZTUzJyT0grSXJHajg9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$RECIPIENT_PUBLIC_CERTIFICATE" | base64 -D > "$RUNNER_TEMP/recipient.pem"
+          ditto -c -k --keepParent "$SIM_APP" "$RUNNER_TEMP/simulator.zip"
+          openssl cms -encrypt -binary -aes256 -outform DER -in "$RUNNER_TEMP/simulator.zip" \
+            -out "$RUNNER_TEMP/simulator.zip.cms" "$RUNNER_TEMP/recipient.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipad-build8-simulator-encrypted
+          path: ${{ runner.temp }}/simulator.zip.cms
+          retention-days: 7
+          if-no-files-found: error
+      - name: Launch build 8 and verify original screenshot dimensions
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$IPAD_UDID" -b
+          xcrun simctl status_bar "$IPAD_UDID" override --time 9:41
+          xcrun simctl install "$IPAD_UDID" "$SIM_APP"
+          xcrun simctl launch "$IPAD_UDID" com.mesgaranties.app
+          xcrun simctl openurl "$IPAD_UDID" 'com.mesgaranties.app.review://open'
+          xcrun simctl io "$IPAD_UDID" screenshot "$RUNNER_TEMP/check.png"
+          python3 - "$RUNNER_TEMP/check.png" <<'PY'
+          import sys, struct
+          with open(sys.argv[1], 'rb') as f: header=f.read(24)
+          size=struct.unpack('>II',header[16:24])
+          assert size in [(2064,2752),(2048,2732)],size
+          print('Dimensions natives du simulateur : %d × %d pixels'%size)
+          PY
