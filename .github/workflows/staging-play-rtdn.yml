@@ -28,7 +28,7 @@ jobs:
           async function api(url,method='GET',body) {
             const response=await fetch('https://api.cloudflare.com/client/v4/'+url,{method,headers:{Authorization:'Bearer '+CF_TOKEN,'Content-Type':method==='PATCH'?'application/merge-patch+json':'application/json'},body:body&&JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(20000)});
             const data=await response.json();
-            if (!response.ok || !data.success) throw Error(method+' '+url.split('/').slice(-2).join('/')+' HTTP '+response.status+' codes '+JSON.stringify(data.errors?.map(e=>e.code)));
+            if (!response.ok || !data.success) throw Error(method+' '+url.split('/').slice(-2).join('/')+' HTTP '+response.status+' codes '+JSON.stringify(data.errors?.map(e=>[e.code,(e.message??'').slice(0,180)])));
             return data.result;
           }
           let account=CF_ACCOUNT;
@@ -50,16 +50,26 @@ jobs:
           if(original.SUPABASE_URL?.text!==db || original.GOOGLE_PLAY_TEST_ONLY?.text!=='true') throw Error('Isolation non confirmée');
           const updates={GOOGLE_PLAY_PUBSUB_AUDIENCE:'https://mes-garanties-staging.foulquier-f.workers.dev/api/google-play/notifications',GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT:'mg-play-notifications@mes-garanties-preproduction.iam.gserviceaccount.com',GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL:'mg-play-verification@mes-garanties-preproduction.iam.gserviceaccount.com'};
           for(const [key,value] of Object.entries(updates)) if(original[key] && original[key].text!==value) throw Error('Conflit '+key);
-          const env=Object.fromEntries(Object.entries(updates).map(([k,text])=>[k,{type:'plain_text',text}]));
-          const draft=await api(base+'workers/'+worker+'/versions/'+current,'PATCH',{env,annotations:{'workers/message':'Préproduction : réception authentifiée des notifications Google Play'}});
+          const path=base+'workers/'+worker+'/versions';
+          const readVersion=id=>api(path+'/'+id+'?include=modules,sourcemaps');
+          const source=await readVersion(current);
+          if(source.id!==current || !source.modules?.length || !source.main_module) throw Error('Contenu de la version active indisponible');
+          const {id,number,created_on,urls,env:unusedEnv,bindings,annotations, ...copy}=source;
+          if(!Array.isArray(bindings)) throw Error('Liste des paramètres indisponible');
+          console.log('Version source lue. Champs '+Object.keys(copy).join(','));
+          const inherited=bindings.filter(b=>!(b.name in updates)).map(b=>({name:b.name,type:'inherit',version_id:current}));
+          const additions=Object.entries(updates).map(([name,text])=>({name,type:'plain_text',text}));
+          const draft=await api(path,'POST',{...copy,bindings:[...inherited,...additions],annotations:{'workers/message':'Préproduction : réception authentifiée des notifications Google Play'}});
           if(!/^[a-f0-9-]{36}$/.test(draft.id)||draft.id===current) throw Error('Version candidate inconnue');
           const next=await details(draft.id);
           const after=map(next);
           for(const [k,v] of Object.entries(updates)) if(after[k]?.text!==v) throw Error('Réglage manquant '+k);
           for(const [k,v] of Object.entries(original)) if(!(k in updates) && !same(v,after[k])) throw Error('Modification inattendue '+k);
           if(Object.keys(after).some(k=>!(k in original)&&!(k in updates))) throw Error('Réglage supplémentaire');
-          const hash=before.resources.script?.etag;
-          if(!hash || hash!==next.resources.script?.etag || !same(before.resources.script_runtime,next.resources.script_runtime)) throw Error('Code ou paramètres du serveur non confirmés');
+          const verified=await readVersion(draft.id);
+          const modules=v=>Object.fromEntries(v.modules.map(m=>[m.name,[m.content_type,m.content_base64]]));
+          if(!same(modules(source),modules(verified)) || !same(before.resources.script_runtime,next.resources.script_runtime)) throw Error('Code ou paramètres du serveur non confirmés');
+          for(const k of ['main_module','assets','compatibility_date','compatibility_flags','limits','placement','usage_model']) if(!same(source[k],verified[k])) throw Error('Version différente '+k);
           if(await active()!==current) throw Error('Déploiement concurrent');
           await api(script+'/deployments','POST',{strategy:'percentage',versions:[{version_id:draft.id,percentage:100}],annotations:{'workers/message':'Préproduction : Google Play RTDN'}});
           if(await active()!==draft.id) throw Error('Nouvelle version non confirmée');
