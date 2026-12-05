@@ -32,7 +32,8 @@ export const deleteMyAccount = createServerFn({ method: "POST" })
       }
       const { data: items, error: iErr } = await supabaseAdmin.from("items").select("id,user_id,household_id").eq("user_id", userId);
       if (iErr) throw iErr;
-      const plan = planAccountDeletion(userId, items ?? [], shared);
+      const empty = householdIds.filter((h) => !shared.has(h));
+      const plan = planAccountDeletion(userId, items ?? [], new Set(empty));
 
       for (const id of plan.deleteItemIds) {
         for (const bucket of ["receipts", "item-photos"]) {
@@ -56,7 +57,6 @@ export const deleteMyAccount = createServerFn({ method: "POST" })
       if (profileError) throw profileError;
       const { error: membershipError } = await supabaseAdmin.from("household_members").delete().eq("user_id", userId);
       if (membershipError) throw membershipError;
-      const empty = householdIds.filter((h) => !shared.has(h));
       if (empty.length) {
         const { error: invitationError } = await supabaseAdmin.from("household_invitations").delete().in("household_id", empty);
         if (invitationError) throw invitationError;
