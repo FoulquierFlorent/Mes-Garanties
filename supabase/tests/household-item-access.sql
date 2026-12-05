@@ -1,4 +1,6 @@
 BEGIN;
+CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
+SET LOCAL search_path = public, extensions;
 SELECT plan(7);
 INSERT INTO public.households(id,name,created_by) VALUES ('abcdef00-4141-4000-8000-000000000001','Test accès','abcdef00-4141-4000-8000-000000000002');
 INSERT INTO public.household_members(household_id,user_id) VALUES
