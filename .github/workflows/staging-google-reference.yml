@@ -1,0 +1,65 @@
+name: Initialiser la référence de facturation Google en préproduction
+on:
+  push:
+    branches: [fix/ios-staging-auth-20261202]
+    paths: [.github/workflows/staging-google-reference.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mes-garanties-cloudflare-staging
+  cancel-in-progress: false
+jobs:
+  configure:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    environment: staging.
+    timeout-minutes: 3
+    steps:
+      - name: Create the missing staging-only binding and verify its type
+        env:
+          CF_ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          CF_CREDENTIAL: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_DATABASE: ${{ vars.STAGING_SUPABASE_URL }}
+        run: |
+          set -eu
+          node --input-type=module <<'JS'
+          import { randomBytes } from 'node:crypto';
+          const { CF_ACCOUNT, CF_CREDENTIAL, STAGING_DATABASE } = process.env;
+          if (!/^[a-f0-9]{32}$/.test(CF_ACCOUNT) || !CF_CREDENTIAL ||
+              STAGING_DATABASE !== 'https://suavbysbjsrfjwwolrnt.supabase.co')
+            throw Error('Environnement de préproduction indéterminé');
+          const api = 'https://api.cloudflare.com/client/v4/accounts/' + CF_ACCOUNT + '/workers/scripts/mes-garanties-staging';
+          async function request(path, data) {
+            const response = await fetch(api + path, {
+              method: data ? 'PUT' : 'GET',
+              headers: { Authorization: 'Bearer ' + CF_CREDENTIAL, 'Content-Type': 'application/json' },
+              ...(data ? { body: JSON.stringify(data) } : {}),
+              redirect: 'error', signal: AbortSignal.timeout(15000)
+            });
+            if (!response.ok) throw Error('API Cloudflare HTTP ' + response.status);
+            const body = await response.json();
+            if (body.success !== true) throw Error('Réponse Cloudflare inattendue');
+            return body.result;
+          }
+          async function bindings() {
+            const result = await request('/settings');
+            return new Map(result.bindings.map(binding => [binding.name, binding]));
+          }
+          const before = await bindings();
+          if (before.get('SUPABASE_URL')?.text !== STAGING_DATABASE ||
+              before.get('GOOGLE_PLAY_TEST_ONLY')?.text !== 'true')
+            throw Error('Les contrôles de préproduction sont absents');
+          const key = 'GOOGLE_PLAY_ACCOUNT_REFERENCE_KEY';
+          if (before.has(key) && before.get(key).type !== 'secret_text')
+            throw Error('Le réglage existant nécessite un contrôle manuel');
+          if (!before.has(key)) {
+            await request('/secrets', { name: key, type: 'secret_text', text: randomBytes(32).toString('base64url') });
+            console.log('Référence Google initialisée sur le Worker de préproduction.');
+          }
+          const after = await bindings();
+          if (after.get(key)?.type !== 'secret_text' ||
+              after.get('SUPABASE_URL')?.text !== STAGING_DATABASE ||
+              after.get('GOOGLE_PLAY_TEST_ONLY')?.text !== 'true')
+            throw Error('Contrôle après configuration incomplet');
+          console.log('Référence confidentielle présente et mode test confirmé.');
+          JS
