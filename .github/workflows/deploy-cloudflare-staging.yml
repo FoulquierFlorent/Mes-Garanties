@@ -1,172 +1,149 @@
-name: Cloudflare staging
-
+name: Private Sandbox notification maintenance
 on:
   push:
     branches: [mes-garanties-play-billing]
-    paths:
-      - ".github/workflows/deploy-cloudflare-staging.yml"
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+    paths: [.github/workflows/deploy-cloudflare-staging.yml]
+permissions: {}
 concurrency:
   group: mes-garanties-cloudflare-staging
   cancel-in-progress: false
-
 jobs:
-  deploy:
-    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/mes-garanties-play-billing' && !github.event.repository.private
+  sandbox:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/mes-garanties-play-billing' && !github.event.repository.private && github.run_attempt == 1
+    environment: 'staging.'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: "staging."
-    env:
-      STAGING_ORIGIN: https://mes-garanties-staging.foulquier-f.workers.dev
-      STAGING_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
-      STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_SEND_METRICS: "false"
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Validate isolated Supabase configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$STAGING_SUPABASE_URL" != "https://suavbysbjsrfjwwolrnt.supabase.co" ]]; then
-            echo "::error::STAGING_SUPABASE_URL must point to the dedicated staging project."
-            exit 1
-          fi
-          if [[ ! "$STAGING_SUPABASE_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]; then
-            echo "::error::Set the publishable key from the staging project in staging."
-            exit 1
-          fi
-          curl --silent --show-error --fail --max-time 20 --output /dev/null \
-            --header "apikey: $STAGING_SUPABASE_PUBLISHABLE_KEY" "$STAGING_SUPABASE_URL/auth/v1/settings"
-          # The repository's checked-in .env configures production.
-          mv .env "$RUNNER_TEMP/mes-garanties-source.env"
-
-      - name: Build Cloudflare bundle without production configuration
+      - name: Rotate the Sandbox notification credential and check isolated store readiness
         env:
-          NITRO_PRESET: cloudflare-module
-          VITE_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
-          VITE_ENABLE_APPLE_PURCHASES: "true"
-          VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
-        shell: bash
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          ASC_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          IAP_KEY: ${{ secrets.APPLE_STORE_PRIVATE_KEY }}
         run: |
-          set -euo pipefail
-          bun install --frozen-lockfile
-          bun run build
-          production_ref="$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' "$RUNNER_TEMP/mes-garanties-source.env" | tr -d '"\r')"
-          if [[ ! "$production_ref" =~ ^[a-z0-9]{20}$ || "$STAGING_SUPABASE_URL" == *"$production_ref"* ]]; then
-            echo "::error::Unable to distinguish the staging and production database targets."
-            exit 1
-          fi
-          if grep -raFq "$production_ref" .output; then
-            echo "::error::Production project identifier found in staging output."
-            exit 1
-          fi
-          grep -raFq "$STAGING_SUPABASE_URL" .output/public/assets
-
-      - name: Lock the deployment target and check the package
-        shell: bash
-        run: |
-          set -euo pipefail
           node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-
-          const path = ".output/server/wrangler.json";
-          const source = JSON.parse(readFileSync(path, "utf8"));
-          if (source.main !== "index.mjs" || source.assets?.directory !== "../public" ||
-              source.assets?.binding !== "ASSETS" || source.no_bundle !== true) {
-            throw new Error("Unexpected Nitro Worker output.");
+          import { randomBytes, sign } from 'node:crypto';
+          import { setTimeout as sleep } from 'node:timers/promises';
+          
+          const stage = 'https://mes-garanties-staging.foulquier-f.workers.dev';
+          const database = 'https://suavbysbjsrfjwwolrnt.supabase.co';
+          const identifier = 'com.mesgaranties.app';
+          const appId = '6840115802';
+          const appPath = '/v1/apps/' + appId;
+          const appURL = 'https://api.appstoreconnect.apple.com' + appPath;
+          const store = 'https://api.storekit-sandbox.apple.com/inApps/v1/notifications/test';
+          const binding = 'APPLE_STORE_NOTIFICATION_TOKEN';
+          const route = '/api/apple/notifications';
+          const {CF_TOKEN, CF_ACCOUNT, ASC_ISSUER, ASC_KEY_ID, ASC_KEY, IAP_KEY} = process.env;
+          let phase = 'checking the staging targets';
+          function check(ok) { if (!ok) throw Error('guard'); }
+          function jwt(content, kid, key) {
+            const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+            const data = b64({alg:'ES256',kid,typ:'JWT'}) + '.' + b64(content);
+            const pem = key.includes('BEGIN PRIVATE KEY') ? key : Buffer.from(key,'base64').toString('utf8');
+            return data+'.'+sign('sha256',Buffer.from(data),{key:pem,dsaEncoding:'ieee-p1363'}).toString('base64url');
           }
-          writeFileSync(path, JSON.stringify({
-            name: "mes-garanties-staging",
-            main: source.main,
-            assets: source.assets,
-            compatibility_date: "2026-12-01",
-            compatibility_flags: ["nodejs_compat", "nodejs_compat_populate_process_env"],
-            no_bundle: true,
-            rules: source.rules,
-            workers_dev: true,
-            previews_enabled: false,
-            keep_vars: true,
-            vars: {
-              SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
-              SUPABASE_PUBLISHABLE_KEY: process.env.STAGING_SUPABASE_PUBLISHABLE_KEY,
-              STORE_REVIEW_SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
-              APPLE_STORE_ENVIRONMENT: "Sandbox",
-              GOOGLE_PLAY_PURCHASES_ENABLED: "false",
-            },
-          }, null, 2));
-          JS
-          npx --yes --package=wrangler@4.169.1 -- wrangler deploy \
-            --config .output/server/wrangler.json --dry-run
-
-      - name: Check the scoped token on the existing Worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
-            echo "::error::Cloudflare token is missing from staging."
-            exit 1
-          fi
-          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
-            CLOUDFLARE_ACCOUNT_ID="$(node --input-type=module <<'JS'
-          const response = await fetch("https://api.cloudflare.com/client/v4/accounts?per_page=2", {
-            headers: { Authorization: "Bearer " + process.env.CLOUDFLARE_API_TOKEN },
-            signal: AbortSignal.timeout(15000),
-            redirect: "error",
-          });
-          if (response.ok) {
-            const result = await response.json();
-            const id = result.result?.[0]?.id;
-            if (result.success && result.result.length === 1 &&
-                result.result_info?.total_count === 1 && /^[a-f0-9]{32}$/.test(id)) {
-              console.log(id);
+          function claims(iss) { const iat=Math.floor(Date.now()/1000); return {iss,iat,exp:iat+120,aud:'appstoreconnect-v1'}; }
+          async function http(url, method='GET', bearer, body) {
+            return fetch(url,{method,signal:AbortSignal.timeout(12000),redirect:'error',
+              headers:{...(bearer && {Authorization:'Bearer '+bearer}),...(body && {'Content-Type':'application/json'})},
+              ...(body && {body:JSON.stringify(body)})});
+          }
+          function apple(method, body) {
+            return http(appURL,method,jwt({...claims(ASC_ISSUER),scope:[method+' '+appPath]},ASC_KEY_ID,ASC_KEY),body);
+          }
+          async function readApple() {
+            const res=await apple('GET');check(res.ok); const {data}=await res.json();
+            check(data.id===appId && data.attributes.bundleId===identifier);
+            return data.attributes;
+          }
+          function stageURL(value) {
+            const u=new URL(value);check(u.origin===stage && !u.username && !u.password && u.pathname===route && !u.hash && u.searchParams.size===1);
+            check(/^[A-Za-z0-9_-]{43,128}$/.test(u.searchParams.get('token')||''));
+            return u;
+          }
+          async function probe(url,status) {
+            for(let i=0;i<6;i++) {
+              if((await http(url,'POST',undefined,{})).status===status)return;
+              if(i<5)await sleep(1750);
             }
+            throw Error('probe');
           }
+          async function main() {
+            check(CF_TOKEN && ASC_KEY && ASC_ISSUER && ASC_KEY_ID && process.env.GITHUB_RUN_ATTEMPT==='1');
+            let account=CF_ACCOUNT;
+            if(!account) {
+              const res=await http('https://api.cloudflare.com/client/v4/accounts?per_page=2','GET',CF_TOKEN);
+              check(res.ok);const data=await res.json();check(data.success && data.result?.length===1 && data.result_info?.total_count===1);account=data.result[0].id;
+            }
+            check(/^[a-f0-9]{32}$/.test(account));
+            const cf='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/mes-garanties-staging';
+            const res=await http(cf+'/settings','GET',CF_TOKEN);check(res.ok);const data=await res.json();check(data.success);
+            const bindings=new Map(data.result.bindings.map(x=>[x.name,x]));
+            check(bindings.get('SUPABASE_URL')?.text===database && bindings.get('STORE_REVIEW_SUPABASE_URL')?.text===database);
+            check(bindings.get('APPLE_STORE_ENVIRONMENT')?.text==='Sandbox' && bindings.get(binding)?.type==='secret_text');
+            const before=await readApple();
+            check(before.subscriptionStatusUrlVersionForSandbox==='V2');
+            const previous=stageURL(before.subscriptionStatusUrlForSandbox);
+            await probe(previous,400);
+            const next=stageURL(previous.href);
+            next.searchParams.set('token',randomBytes(42).toString('base64url'));
+            async function setWorker(url) {
+              const res=await http(cf+'/secrets','PUT',CF_TOKEN,{name:binding,type:'secret_text',text:url.searchParams.get('token')});
+              check(res.ok && (await res.json()).success);
+            }
+            function sameProduction(settings) {
+              return settings.subscriptionStatusUrl===before.subscriptionStatusUrl && settings.subscriptionStatusUrlVersion===before.subscriptionStatusUrlVersion;
+            }
+            try {
+              phase='replacing the private staging binding';
+              await setWorker(next); await probe(next,400);
+              phase='updating the Apple Sandbox destination';
+              const current=await readApple();
+              check(current.subscriptionStatusUrlForSandbox===previous.href && sameProduction(current));
+              const patch=await apple('PATCH',{data:{type:'apps',id:appId,attributes:{subscriptionStatusUrlForSandbox:next.href,subscriptionStatusUrlVersionForSandbox:'V2'}}});
+              check(patch.ok);
+              phase='confirming the new Sandbox binding and invalidation of the old one';
+              const final=await readApple();
+              check(final.subscriptionStatusUrlForSandbox===next.href && final.subscriptionStatusUrlVersionForSandbox==='V2' && sameProduction(final));
+              await probe(next,400);await probe(previous,404);
+            } catch {
+              // An API timeout may come after a successful write. Reconcile only the staging binding with Apple's observed destination.
+              const current=await readApple();
+              const effective=stageURL(current.subscriptionStatusUrlForSandbox);
+              check([previous.href,next.href].includes(effective.href) && sameProduction(current));
+              await setWorker(effective);await probe(effective,400);
+              if(effective.href===previous.href)throw Error('restored');
+              await probe(previous,404);
+            }
+            console.log('Sandbox rotation verified. New destination recognized, previous one rejected. Production URL preserved.');
+            phase='checking the Google staging bindings';
+            for(const name of ['GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL','GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY','GOOGLE_PLAY_PUBSUB_AUDIENCE','GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT','GOOGLE_PLAY_LICENSE_TEST_USER_IDS']) {
+              const v=bindings.get(name);
+              console.log(name+': '+(v && (v.type==='secret_text' || (v.type==='plain_text' && Boolean(v.text))) ? 'configured':'absent'));
+            }
+            phase='requesting a StoreKit Sandbox TEST notification';
+            const issuer=bindings.get('APPLE_STORE_ISSUER_ID')?.text;
+            const kid=bindings.get('APPLE_STORE_KEY_ID')?.text;
+            if(!issuer || !kid || !IAP_KEY) {console.log('Apple TEST not requested: purchase signing credential unavailable in this execution environment.');return;}
+            const auth=()=>jwt({...claims(issuer),bid:identifier},kid,IAP_KEY);
+            const start=await http(store,'POST',auth());
+            if(!start.ok){console.log('Apple TEST request HTTP '+start.status);return;}
+            const {testNotificationToken}=await start.json();
+            check(typeof testNotificationToken==='string' && testNotificationToken.length>0 && testNotificationToken.length<=1024);
+            for(let i=0;i<10;i++) {
+              await sleep(i===0?2500:5000);
+              const status=await http(store+'/'+encodeURIComponent(testNotificationToken),'GET',auth());
+              if(!status.ok){if(status.status===404)continue;console.log('Apple TEST status HTTP '+status.status);return;}
+              const report=await status.json();
+              const attempts=(report.sendAttempts||[]).map(x=>x.sendAttemptResult);
+              if(report.firstSendAttemptResult)attempts.push(report.firstSendAttemptResult);
+              if(attempts.includes('SUCCESS')){console.log('Apple Sandbox reported SUCCESS delivering the TEST notification.');return;}
+              if(attempts.some(x=>x && x!=='TIMED_OUT')){console.log('Apple TEST attempted, delivery not confirmed.');return;}
+            }
+            console.log('Apple TEST requested. No confirmed delivery at the final status check.');
+          }
+          main().catch(()=>{console.error('Stopped during '+phase+'.');process.exitCode=1;});
           JS
-            )"
-          fi
-          if [[ ! "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-f0-9]{32}$ ]]; then
-            echo "::error::Set STAGING_CLOUDFLARE_ACCOUNT_ID in staging. using the non-secret Cloudflare account ID."
-            exit 1
-          fi
-          export CLOUDFLARE_ACCOUNT_ID
-          printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_ENV"
-          npx --yes --package=wrangler@4.169.1 -- wrangler deployments list \
-            --config .output/server/wrangler.json > "$RUNNER_TEMP/mes-garanties-worker-deployments.txt"
-
-      - name: Deploy only the existing staging Worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          npx --yes --package=wrangler@4.169.1 -- wrangler deploy \
-            --config .output/server/wrangler.json
-
-      - name: Verify the deployed application
-        shell: bash
-        run: |
-          set -euo pipefail
-          home="$RUNNER_TEMP/mes-garanties-staging-home.html"
-          curl --silent --show-error --fail --max-time 20 --retry 4 --retry-all-errors \
-            --output "$home" "$STAGING_ORIGIN/"
-          grep -aiq '<title>Mes garanties' "$home"
-          asset="$(grep -aoE '/assets/[^" ]+\.js' "$home" | sed -n '1p')"
-          [[ "$asset" =~ ^/assets/[A-Za-z0-9._/-]+\.js$ ]]
-          curl --silent --show-error --fail --max-time 20 --output /dev/null "$STAGING_ORIGIN$asset"
