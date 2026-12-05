@@ -1,0 +1,134 @@
+name: Capture privée de l’inventaire iPad du build 8
+on:
+  push:
+    branches: [capture/ipad-13-build8]
+    paths: [capture-ipad/retour-public.pem]
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.event.repository.private == false
+    environment: ipad-build8-capture
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check that the dedicated login is available before starting Xcode
+        env:
+          LOGIN_PRESENT: ${{ secrets.IPAD_DEMO_LOGIN != '' }}
+        run: test "$LOGIN_PRESENT" = true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ed91756d9c77332000c01696b37c5da15aff76b2
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: capture-ipad
+          path: driver
+          persist-credentials: false
+      - name: Choose Xcode and start a real portrait iPad simulator
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, re, subprocess
+          choices = []
+          for path in glob.glob('/Applications/Xcode*.app/Contents/Developer'):
+              output = subprocess.run(['xcodebuild', '-version'], env={**os.environ,'DEVELOPER_DIR':path}, capture_output=True, text=True).stdout
+              version = re.search(r'^Xcode (26(?:\.\d+)*)$', output, re.M)
+              if version:
+                  choices.append((tuple(map(int,version[1].split('.'))),path))
+          if not choices: raise SystemExit('Xcode 26 stable absent')
+          with open(os.environ['GITHUB_ENV'], 'a') as f: print('DEVELOPER_DIR='+max(choices)[1], file=f)
+          PY
+      - name: Start the iPad with an installed iOS runtime
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 - <<'PY'
+          import json, os, subprocess
+          def sim(*args): return subprocess.check_output(['xcrun','simctl',*args], text=True)
+          devices = json.loads(sim('list','devicetypes','-j'))['devicetypes']
+          models = [d for d in devices if d['name'].startswith('iPad Pro 13-inch')]
+          runtimes = json.loads(sim('list','runtimes','-j'))['runtimes']
+          for r in sorted(runtimes, key=lambda x:tuple(map(int,x['version'].split('.'))), reverse=True):
+              if not r['isAvailable'] or not r['name'].startswith('iOS 26'): continue
+              for m in reversed(models):
+                  try: udid = sim('create','Mes Garanties iPad 13',m['identifier'],r['identifier']).strip()
+                  except subprocess.CalledProcessError: continue
+                  sim('boot',udid)
+                  with open(os.environ['GITHUB_ENV'],'a') as f: print('IPAD_UDID='+udid,file=f)
+                  print(m['name'],r['name'])
+                  raise SystemExit(0)
+          raise SystemExit('Aucun couple iPad Pro 13 et runtime iOS 26 disponible')
+          PY
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Apply the exact review configuration used by build 8
+        env:
+          MES_GARANTIES_APP_REVIEW_ENABLED: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ed91756d9c77332000c01696b37c5da15aff76b2
+          bun install --frozen-lockfile
+          python3 - <<'PY'
+          import plistlib, pathlib
+          path=pathlib.Path('ios/App/App/Info.plist')
+          info=plistlib.loads(path.read_bytes())
+          info['MGAppReviewEnabled']=True
+          info.setdefault('CFBundleURLTypes', []).append({'CFBundleURLName':'com.mesgaranties.app.review','CFBundleURLSchemes':['com.mesgaranties.app.review']})
+          path.write_bytes(plistlib.dumps(info))
+          PY
+          bunx cap sync ios
+      - name: Compile the simulator target without any distribution signing
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" -derivedDataPath "$RUNNER_TEMP/derived" \
+            CURRENT_PROJECT_VERSION=8 MARKETING_VERSION=1.0 CODE_SIGN_IDENTITY=- build -quiet
+          app="$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator/App.app"
+          python3 - "$app" <<'PY'
+          import sys, pathlib, plistlib, json
+          p=pathlib.Path(sys.argv[1])
+          app=plistlib.loads((p/'Info.plist').read_bytes())
+          assert (app['CFBundleIdentifier'],app['CFBundleShortVersionString'],str(app['CFBundleVersion']))==('com.mesgaranties.app','1.0','8')
+          assert 2 in app['UIDeviceFamily'] and app['CFBundleSupportedPlatforms']==['iPhoneSimulator']
+          assert app['MGAppReviewEnabled']
+          server=json.loads((p/'capacitor.config.json').read_text())['server']
+          assert server['url']=='https://mesgaranties.com' and 'mes-garanties-staging.foulquier-f.workers.dev' in server['allowNavigation']
+          PY
+          echo "SIM_APP=$app" >> "$GITHUB_ENV"
+      - name: Open the preproduction review flow and build its isolated UI test
+        run: |
+          set -euo pipefail
+          umask 077
+          xcrun simctl bootstatus "$IPAD_UDID" -b
+          xcrun simctl status_bar "$IPAD_UDID" override --time 9:41
+          xcrun simctl install "$IPAD_UDID" "$SIM_APP"
+          xcrun simctl launch "$IPAD_UDID" com.mesgaranties.app
+          xcrun simctl openurl "$IPAD_UDID" 'com.mesgaranties.app.review://open'
+          mkdir -m 700 "$RUNNER_TEMP/capture-ui"
+          cp driver/capture-ipad/{Capture.swift,create-test-project.rb} "$RUNNER_TEMP/capture-ui/"
+          cd "$RUNNER_TEMP/capture-ui"
+          ruby create-test-project.rb
+          xcodebuild build-for-testing -project Capture.xcodeproj -scheme Capture \
+            -destination "id=$IPAD_UDID" -derivedDataPath "$PWD/build" CODE_SIGN_IDENTITY=- -quiet
+      - name: Capture the authenticated inventory and sign out
+        env:
+          DEMO_LOGIN: ${{ secrets.IPAD_DEMO_LOGIN }}
+        run: bash driver/capture-ipad/capture.sh
+      - name: Erase the simulator and remove private test data
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/capture-ui"
+          if [[ -n "${IPAD_UDID:-}" ]]; then
+            xcrun simctl shutdown "$IPAD_UDID" || true
+            xcrun simctl erase "$IPAD_UDID"
+            xcrun simctl delete "$IPAD_UDID"
+            xcrun simctl list devices -j | python3 -c 'import json,sys,os; assert not any(d["udid"]==os.environ["IPAD_UDID"] for group in json.load(sys.stdin)["devices"].values() for d in group)'
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: inventaire-ipad-prive
+          path: ${{ runner.temp }}/inventaire-ipad.png.cms
+          retention-days: 1
+          if-no-files-found: error
