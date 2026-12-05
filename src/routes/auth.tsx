@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
@@ -22,6 +23,23 @@ export const Route = createFileRoute("/auth")({
   }),
   component: AuthPage,
 });
+
+function PasswordInput({ fieldName, ...props }: Omit<ComponentProps<typeof Input>, "type" | "ref"> & { fieldName: string }) {
+  const [visible, setVisible] = useState(false);
+  const Icon = visible ? EyeOff : Eye;
+  return (
+    <div className="relative">
+      <Input {...props} type={visible ? "text" : "password"} className="pr-12 [&::-ms-reveal]:hidden"
+        autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+      <button type="button" disabled={props.disabled} aria-controls={props.id}
+        aria-label={`${visible ? "Masquer" : "Afficher"} ${fieldName}`}
+        className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        onMouseDown={(event) => event.preventDefault()} onClick={() => setVisible((previous) => !previous)}>
+        <Icon aria-hidden="true" className="size-4" />
+      </button>
+    </div>
+  );
+}
 
 function AuthPage() {
   const [mode, setMode] = useState<"in" | "up" | "forgot" | "recovery">("in");
@@ -151,8 +169,8 @@ function AuthPage() {
       <form onSubmit={submit} className="mt-8 space-y-4">
         {mode !== "recovery" && <div className="space-y-1.5"><Label htmlFor="auth-email">E-mail</Label><Input id="auth-email" disabled={loading} autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>}
         {mode === "recovery" && !recoveryReady && <p role="status" className="text-sm text-muted-foreground">Ouvrez un lien de réinitialisation valide reçu par e-mail. Si le lien est expiré, demandez-en un nouveau.</p>}
-        {mode !== "forgot" && (mode !== "recovery" || recoveryReady) && <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><Input id="auth-password" disabled={loading} autoComplete={mode === "in" ? "current-password" : "new-password"} type="password" required minLength={mode === "in" ? undefined : 8} value={password} onChange={(e) => setPassword(e.target.value)} /></div>}
-        {mode === "recovery" && recoveryReady && <div className="space-y-1.5"><Label htmlFor="auth-confirmation">Confirmer le mot de passe</Label><Input id="auth-confirmation" disabled={loading} autoComplete="new-password" type="password" required minLength={8} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></div>}
+        {mode !== "forgot" && (mode !== "recovery" || recoveryReady) && <div className="space-y-1.5"><Label htmlFor="auth-password">Mot de passe</Label><PasswordInput key={mode} fieldName="le mot de passe" id="auth-password" disabled={loading} autoComplete={mode === "in" ? "current-password" : "new-password"} required minLength={mode === "in" ? undefined : 8} value={password} onChange={(e) => setPassword(e.target.value)} /></div>}
+        {mode === "recovery" && recoveryReady && <div className="space-y-1.5"><Label htmlFor="auth-confirmation">Confirmer le mot de passe</Label><PasswordInput fieldName="la confirmation du mot de passe" id="auth-confirmation" disabled={loading} autoComplete="new-password" required minLength={8} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></div>}
         <Button className="w-full" disabled={loading || (mode === "recovery" && !recoveryReady)}>{mode === "in" ? "Se connecter" : mode === "up" ? "S'inscrire" : mode === "forgot" ? "Envoyer un lien de réinitialisation" : "Enregistrer le nouveau mot de passe"}</Button>
       </form>
       {mode === "in" && <button type="button" className="mt-3 w-full text-sm text-muted-foreground hover:text-foreground" disabled={loading} onClick={() => { setPassword(""); setMode("forgot"); }}>Mot de passe oublié ?</button>}

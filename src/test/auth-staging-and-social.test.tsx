@@ -1,11 +1,11 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STAGING_ORIGIN } from "@/lib/staging-oauth-policy";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   getSession: vi.fn(async () => ({ data: { session: null } })),
-  onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } })),
+  onAuthStateChange: vi.fn((_listener: (event: string, session: object) => void) => ({ data: { subscription: { unsubscribe: vi.fn() } } })),
   isStaging: vi.fn(() => false),
 }));
 
@@ -34,6 +34,45 @@ describe("page de connexion : boutons français Apple/Google, absence de Lovable
   afterEach(() => {
     cleanup();
     mocks.isStaging.mockReturnValue(false);
+  });
+
+  it("conserve la saisie et remasque le champ au passage à l’inscription", () => {
+    render(<AuthPage />);
+    const password = screen.getByLabelText("Mot de passe") as HTMLInputElement;
+    const submit = vi.fn();
+    password.form!.addEventListener("submit", submit);
+    expect(password.type).toBe("password");
+    fireEvent.change(password, { target: { value: "exemple-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Afficher le mot de passe" }));
+    expect(password.type).toBe("text");
+    expect(password.value).toBe("exemple-test");
+    fireEvent.click(screen.getByRole("button", { name: "Masquer le mot de passe" }));
+    expect(password.type).toBe("password");
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Afficher le mot de passe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pas de compte ? S'inscrire" }));
+    const signup = screen.getByLabelText("Mot de passe") as HTMLInputElement;
+    expect(signup.type).toBe("password");
+    expect(signup.autocomplete).toBe("new-password");
+    fireEvent.click(screen.getByRole("button", { name: "Afficher le mot de passe" }));
+    expect(signup.type).toBe("text");
+  });
+
+  it("commande séparément les deux champs de réinitialisation", () => {
+    render(<AuthPage />);
+    const [notify] = mocks.onAuthStateChange.mock.lastCall!;
+    act(() => notify("PASSWORD_RECOVERY", {}));
+    const password = screen.getByLabelText("Mot de passe") as HTMLInputElement;
+    const confirmation = screen.getByLabelText("Confirmer le mot de passe") as HTMLInputElement;
+    expect(password.type).toBe("password");
+    expect(confirmation.type).toBe("password");
+    fireEvent.click(screen.getByRole("button", { name: "Afficher la confirmation du mot de passe" }));
+    expect(confirmation.type).toBe("text");
+    expect(password.type).toBe("password");
+    fireEvent.click(screen.getByRole("button", { name: "Afficher le mot de passe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Masquer la confirmation du mot de passe" }));
+    expect(password.type).toBe("text");
+    expect(confirmation.type).toBe("password");
   });
 
   it("affiche Continuer avec Apple et Continuer avec Google avec logos SVG, sans bouton Lovable", async () => {
