@@ -12,9 +12,9 @@ jobs:
     if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/mes-garanties-play-billing' && !github.event.repository.private && github.run_attempt == 1
     environment: 'staging.'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
-      - name: Rotate the Sandbox notification credential and check isolated store readiness
+      - name: Synchronize the newly saved Sandbox destination and check isolated store readiness
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
@@ -24,7 +24,7 @@ jobs:
           IAP_KEY: ${{ secrets.APPLE_STORE_PRIVATE_KEY }}
         run: |
           node --input-type=module <<'JS'
-          import { randomBytes, sign } from 'node:crypto';
+          import { sign } from 'node:crypto';
           import { setTimeout as sleep } from 'node:timers/promises';
           
           const stage = 'https://mes-garanties-staging.foulquier-f.workers.dev';
@@ -86,39 +86,33 @@ jobs:
             check(bindings.get('APPLE_STORE_ENVIRONMENT')?.text==='Sandbox' && bindings.get(binding)?.type==='secret_text');
             const before=await readApple();
             check(before.subscriptionStatusUrlVersionForSandbox==='V2');
-            const previous=stageURL(before.subscriptionStatusUrlForSandbox);
-            await probe(previous,400);
-            const next=stageURL(previous.href);
-            next.searchParams.set('token',randomBytes(42).toString('base64url'));
-            async function setWorker(url) {
-              const res=await http(cf+'/secrets','PUT',CF_TOKEN,{name:binding,type:'secret_text',text:url.searchParams.get('token')});
-              check(res.ok && (await res.json()).success);
-            }
-            function sameProduction(settings) {
-              return settings.subscriptionStatusUrl===before.subscriptionStatusUrl && settings.subscriptionStatusUrlVersion===before.subscriptionStatusUrlVersion;
-            }
-            try {
-              phase='replacing the private staging binding';
-              await setWorker(next); await probe(next,400);
-              phase='updating the Apple Sandbox destination';
+            const original=stageURL(before.subscriptionStatusUrlForSandbox);
+            const marker='sb2_';
+            const staged=url=>url.searchParams.get('token')?.startsWith(marker);
+            let desired=original;
+            phase='waiting for the replacement saved in the Apple Sandbox form';
+            for(let i=0;!staged(desired) && i<75;i++){
+              await sleep(2000);
               const current=await readApple();
-              check(current.subscriptionStatusUrlForSandbox===previous.href && sameProduction(current));
-              const patch=await apple('PATCH',{data:{type:'apps',id:appId,attributes:{subscriptionStatusUrlForSandbox:next.href,subscriptionStatusUrlVersionForSandbox:'V2'}}});
-              check(patch.ok);
-              phase='confirming the new Sandbox binding and invalidation of the old one';
-              const final=await readApple();
-              check(final.subscriptionStatusUrlForSandbox===next.href && final.subscriptionStatusUrlVersionForSandbox==='V2' && sameProduction(final));
-              await probe(next,400);await probe(previous,404);
-            } catch {
-              // An API timeout may come after a successful write. Reconcile only the staging binding with Apple's observed destination.
-              const current=await readApple();
-              const effective=stageURL(current.subscriptionStatusUrlForSandbox);
-              check([previous.href,next.href].includes(effective.href) && sameProduction(current));
-              await setWorker(effective);await probe(effective,400);
-              if(effective.href===previous.href)throw Error('restored');
-              await probe(previous,404);
+              check(current.subscriptionStatusUrlVersionForSandbox==='V2' && current.subscriptionStatusUrl===before.subscriptionStatusUrl &&
+                current.subscriptionStatusUrlVersion===before.subscriptionStatusUrlVersion);
+              desired=stageURL(current.subscriptionStatusUrlForSandbox);
             }
-            console.log('Sandbox rotation verified. New destination recognized, previous one rejected. Production URL preserved.');
+            check(staged(desired));
+            phase='synchronizing the isolated Worker with the saved Sandbox destination';
+            let active=(await http(desired,'POST',undefined,{})).status;
+            check(active===400 || active===404);
+            if(active===404) {
+              const update=await http(cf+'/secrets','PUT',CF_TOKEN,{name:binding,type:'secret_text',text:desired.searchParams.get('token')});
+              check(update.ok && (await update.json()).success);
+            }
+            await probe(desired,400);
+            const final=await readApple();
+            check(final.subscriptionStatusUrlForSandbox===desired.href && final.subscriptionStatusUrlVersionForSandbox==='V2' &&
+              final.subscriptionStatusUrl===before.subscriptionStatusUrl && final.subscriptionStatusUrlVersion===before.subscriptionStatusUrlVersion);
+            if(original.href!==desired.href){await probe(original,404);console.log('Retired Sandbox notification URL was rejected.');}
+            await probe(stage+route,404);
+            console.log('Sandbox binding matched the new saved destination. Unauthenticated request rejected. Production URL preserved.');
             phase='checking the Google staging bindings';
             for(const name of ['GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL','GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY','GOOGLE_PLAY_PUBSUB_AUDIENCE','GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT','GOOGLE_PLAY_LICENSE_TEST_USER_IDS']) {
               const v=bindings.get(name);
