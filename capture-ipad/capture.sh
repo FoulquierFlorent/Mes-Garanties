@@ -22,6 +22,7 @@ else:
     targets = [t for k,t in config.items() if not k.startswith("__") and isinstance(t,dict)]
 if len(targets) != 1 or not targets[0].get("IsUITestBundle"):
     raise SystemExit("Cible XCTest inattendue.")
+targets[0]["UITargetAppPath"] = os.environ["SIM_APP"]
 targets[0].setdefault("EnvironmentVariables", {}).update(DEMO_ADDRESS=address, DEMO_PASSWORD=password)
 runs[0].write_bytes(plistlib.dumps(config))
 PY
@@ -30,7 +31,16 @@ runfile=(build/Build/Products/*.xctestrun)
 xcodebuild test-without-building -xctestrun "${runfile[0]}" -destination "id=$IPAD_UDID" \
   -parallel-testing-enabled NO -testLanguage fr -testRegion FR -collect-test-diagnostics never \
   -resultBundlePath "$PWD/private.xcresult" > "$PWD/xctest.log" 2>&1 || {
-    echo 'La saisie, le contrôle du foyer ou la déconnexion a échoué.'
+    # Report only fixed, non-identifying milestones. The raw output stays private.
+    python3 - <<'PYERR'
+import pathlib, re
+log = pathlib.Path("xctest.log").read_text(errors="replace")
+allowed = "start native-webview staging-sign-in login-configuration email-field password-field enter-address enter-password submit-form authenticated-calendar sign-in-rejected auth-service-unavailable inventory-link demo-household headphones desk-lamp inventory-total save-inventory sign-out".split()
+stages = [s for s in re.findall(r"MG_CAPTURE_STAGE=([a-z-]+)", log) if s in allowed]
+print("Étapes du simulateur : " + " / ".join(stages))
+for label, word in {"configuration cible":"target application path", "démarrage du test":"failed to launch", "installation":"failed to install", "configuration XCTest":"invalid test", "session XCTest":"failed to establish", "clavier":"keyboard focus", "bouton inaccessible":"not hittable", "déconnexion":"Sign-out did not return"}.items():
+    if word.lower() in log.lower(): print("Diagnostic : " + label)
+PYERR
     exit 1
   }
 container="$(xcrun simctl get_app_container "$IPAD_UDID" com.mesgaranties.privatecapture.xctrunner data)"

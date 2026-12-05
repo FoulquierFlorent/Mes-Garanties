@@ -2,7 +2,7 @@ name: Capture privée de l’inventaire iPad du build 8
 on:
   push:
     branches: [capture/ipad-13-build8]
-    paths: [capture-ipad/retour-public.pem]
+    paths: [capture-ipad/retour-public.pem, capture-ipad/Capture.swift, capture-ipad/capture.sh]
 permissions:
   contents: read
 jobs:
@@ -103,8 +103,6 @@ jobs:
           xcrun simctl bootstatus "$IPAD_UDID" -b
           xcrun simctl status_bar "$IPAD_UDID" override --time 9:41
           xcrun simctl install "$IPAD_UDID" "$SIM_APP"
-          xcrun simctl launch "$IPAD_UDID" com.mesgaranties.app
-          xcrun simctl openurl "$IPAD_UDID" 'com.mesgaranties.app.review://open'
           mkdir -m 700 "$RUNNER_TEMP/capture-ui"
           cp driver/capture-ipad/{Capture.swift,create-test-project.rb} "$RUNNER_TEMP/capture-ui/"
           cd "$RUNNER_TEMP/capture-ui"
