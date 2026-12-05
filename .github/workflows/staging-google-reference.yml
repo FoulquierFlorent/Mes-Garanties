@@ -25,10 +25,23 @@ jobs:
           node --input-type=module <<'JS'
           import { randomBytes } from 'node:crypto';
           const { CF_ACCOUNT, CF_CREDENTIAL, STAGING_DATABASE } = process.env;
-          if (!/^[a-f0-9]{32}$/.test(CF_ACCOUNT) || !CF_CREDENTIAL ||
-              STAGING_DATABASE !== 'https://suavbysbjsrfjwwolrnt.supabase.co')
+          if (!CF_CREDENTIAL || STAGING_DATABASE !== 'https://suavbysbjsrfjwwolrnt.supabase.co')
             throw Error('Environnement de préproduction indéterminé');
-          const api = 'https://api.cloudflare.com/client/v4/accounts/' + CF_ACCOUNT + '/workers/scripts/mes-garanties-staging';
+          let account = CF_ACCOUNT;
+          if (!account) {
+            // Use the same single-account resolution as the normal staging deployment.
+            const response = await fetch('https://api.cloudflare.com/client/v4/accounts?per_page=2', {
+              headers: { Authorization: 'Bearer ' + CF_CREDENTIAL }, redirect: 'error',
+              signal: AbortSignal.timeout(15000)
+            });
+            if (!response.ok) throw Error('Compte Cloudflare inaccessible');
+            const list = await response.json();
+            if (!list.success || list.result_info?.total_count !== 1 || list.result?.length !== 1)
+              throw Error('Compte Cloudflare ambigu');
+            account = list.result[0].id;
+          }
+          if (!/^[a-f0-9]{32}$/.test(account)) throw Error('Identifiant de compte incorrect');
+          const api = 'https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/scripts/mes-garanties-staging';
           async function request(path, data) {
             const response = await fetch(api + path, {
               method: data ? 'PUT' : 'GET',
