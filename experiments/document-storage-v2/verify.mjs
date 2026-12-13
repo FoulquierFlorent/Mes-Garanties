@@ -456,6 +456,37 @@ audit=await historyFor(a.client,I1);
 check(audit.length===7&&audit[6].changes[0].key==="document_detached"&&audit[6].actor_id===e.id,"unlink history and prior events remain intact");
 check((await historyFor(d.client,I1)).length===0,"extended journal remains private across households");
 
+// Repair edit/removal and tracked item trash/restoration share the journal.
+check(await fields(a,I1,7,{edit_repair:{...repairEntry,amount:-1}})===null,"invalid repair edit rejected");
+check(await fields(a,I1,7,{edit_repair:{...repairEntry,id:randomUUID()}})===null,"nonexistent repair cannot be edited");
+const changedRepair={...repairEntry,amount:35};
+const edited=await fields(e,I1,7,{edit_repair:changedRepair});
+check(edited?.revision===8&&edited.repairs.length===1&&edited.repairs[0].amount===35,"repair edit updates one record and revision");
+check((await historyFor(a.client,I1))[7].changes[0].key==="repair_edited","repair edit recorded in history");
+check(await fields(a,I1,8,{edit_repair:changedRepair})===null,"unchanged repair does not add a journal entry");
+check(await fields(a,I1,7,{remove_repair:repairId})===null,"stale repair deletion refused");
+const removed=await fields(a,I1,8,{remove_repair:repairId});
+check(removed?.revision===9&&removed.repairs.length===0,"repair removal updates same revision");
+check((await historyFor(a.client,I1))[8].changes[0].key==="repair_removed"&&await fields(a,I1,9,{remove_repair:repairId})===null,"repair removal journaled once");
+const relinked=await linkChange(a,I1,9,shared,true);
+check(relinked?.revision===10,"tracked item has an original invoice link before trash");
+const trashItem=(user,id,revision,trash,expected)=>itemMutation(user,"save_tracked_item_trash",{p_item:id,p_revision:revision,p_trash:trash,p_expected_trash:expected});
+check((await setTrash(a.client,"items",I1,"2000-01-01T00:00:00Z")).length===0,"direct tracked item trash cannot bypass journal");
+check(await trashItem(b,I1,10,true,null)===null&&await trashItem(d,I1,10,true,null)===null,"unauthorized tracked item trash refused");
+const journalTrash=await trashItem(a,I1,10,true,null);
+check(journalTrash?.revision===11&&typeof journalTrash.trashed_at==="string","tracked item trash and revision committed atomically");
+check((await historyFor(a.client,I1))[10].changes[0].key==="item_trashed","manager can read journal while item is trashed");
+check((await historyFor(c.client,I1)).length===0&&(await readWarranty(c.client,I1))===null,"reader cannot see trashed item history");
+await expectBytes(b.client,shared,sharedBytes,"tracked item trash does not erase associated invoice");
+check(await fields(a,I1,11,{price:1})===null,"trashed item cannot be edited");
+check((await setTrash(a.client,"items",I1,null)).length===0,"direct tracked item restore cannot bypass journal");
+check(await trashItem(a,I1,10,false,journalTrash.trashed_at)===null&&await trashItem(a,I1,11,false,"2000-01-01T00:00:00Z")===null,"stale revision or timestamp prevents tracked restoration");
+const restorationRace=await Promise.all([trashItem(a,I1,11,false,journalTrash.trashed_at),trashItem(e,I1,11,false,journalTrash.trashed_at)]);
+check(restorationRace.filter(Boolean).length===1&&restorationRace.find(Boolean).revision===12,"only one concurrent tracked restoration succeeds");
+check((await historyFor(a.client,I1)).length===12&&(await historyFor(a.client,I1))[11].changes[0].key==="item_restored","restoration adds exactly one journal event");
+check((await list(a.client,"links")).some(x=>x.document_id===shared&&x.item_id===I1),"tracked restore revives original association");
+await expectBytes(a.client,shared,sharedBytes,"tracked item restore preserves identical PDF bytes");
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
 check(await fields(b,IB,memberAfter.revision,{price:10})===null,"removed member cannot mutate item fields using previous session");
 check(await linkChange(b,IB,memberAfter.revision,member,true)===null,"removed member cannot attach documents");

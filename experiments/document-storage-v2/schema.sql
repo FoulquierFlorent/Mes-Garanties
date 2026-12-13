@@ -402,7 +402,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $i
 DECLARE
   old_row mg_doc_lab.warranty_records%ROWTYPE;
   new_row mg_doc_lab.warranty_records%ROWTYPE;
-  entry record; repair jsonb; repair_id text;
+  entry record; repair jsonb; repair_id text; repair_count integer; previous_repair jsonb;
   next_price numeric(12,2); next_purchase date; next_order date; next_number text; next_repairs jsonb;
   journal jsonb := '[]'::jsonb;
 BEGIN
@@ -411,6 +411,7 @@ BEGIN
     OR NOT mg_doc_lab.lock_managed_active_item(p_actor,p_item) THEN RETURN NULL; END IF;
   SELECT * INTO old_row FROM mg_doc_lab.warranty_records WHERE id=p_item FOR UPDATE;
   IF NOT FOUND OR old_row.revision<>p_revision THEN RETURN NULL; END IF;
+  IF (SELECT count(*) FROM jsonb_object_keys(p_changes) AS k(key) WHERE key IN ('add_repair','edit_repair','remove_repair'))>1 THEN RETURN NULL; END IF;
   next_price:=old_row.price; next_purchase:=old_row.purchase_date;
   next_order:=old_row.order_date; next_number:=old_row.order_number; next_repairs:=old_row.repairs;
   FOR entry IN SELECT key,value FROM jsonb_each(p_changes) ORDER BY key LOOP
@@ -446,7 +447,7 @@ BEGIN
         -- Never duplicate private reference values in the permanent journal.
         journal:=journal||jsonb_build_array(jsonb_build_object('key','order_number','changed',true));
       END IF;
-    ELSIF entry.key='add_repair' THEN
+    ELSIF entry.key IN ('add_repair','edit_repair') THEN
       repair:=entry.value;
       IF jsonb_typeof(repair) IS DISTINCT FROM 'object' OR
         repair-ARRAY['id','type','returnDate','amount']::text[]<>'{}'::jsonb OR
@@ -461,10 +462,31 @@ BEGIN
         IF jsonb_typeof(repair->'amount') IS DISTINCT FROM 'number' OR
           (repair->>'amount') !~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' THEN RETURN NULL; END IF;
       END IF;
-      IF jsonb_array_length(next_repairs)>=500 OR EXISTS
-        (SELECT 1 FROM jsonb_array_elements(next_repairs) r WHERE r->>'id'=repair_id) THEN RETURN NULL; END IF;
-      next_repairs:=next_repairs||jsonb_build_array(repair);
-      journal:=journal||jsonb_build_array(jsonb_build_object('key','repair_added','repairId',repair_id,'type',repair->>'type'));
+      SELECT count(*) INTO repair_count FROM jsonb_array_elements(next_repairs) r WHERE r->>'id'=repair_id;
+      IF entry.key='add_repair' THEN
+        IF jsonb_array_length(next_repairs)>=500 OR repair_count<>0 THEN RETURN NULL; END IF;
+        next_repairs:=next_repairs||jsonb_build_array(repair);
+        journal:=journal||jsonb_build_array(jsonb_build_object('key','repair_added','repairId',repair_id,'type',repair->>'type'));
+      ELSE
+        IF repair_count<>1 THEN RETURN NULL; END IF;
+        SELECT r INTO previous_repair FROM jsonb_array_elements(next_repairs) r WHERE r->>'id'=repair_id;
+        -- This lab understands only these fields. Never discard unknown historical metadata.
+        IF previous_repair-ARRAY['id','type','returnDate','amount']::text[]<>'{}'::jsonb OR previous_repair=repair THEN RETURN NULL; END IF;
+        SELECT coalesce(jsonb_agg(CASE WHEN r.value->>'id'=repair_id THEN repair ELSE r.value END ORDER BY r.ordinality),'[]'::jsonb)
+          INTO next_repairs FROM jsonb_array_elements(next_repairs) WITH ORDINALITY r(value,ordinality);
+        journal:=journal||jsonb_build_array(jsonb_build_object('key','repair_edited','repairId',repair_id,'type',repair->>'type'));
+      END IF;
+    ELSIF entry.key='remove_repair' THEN
+      IF jsonb_typeof(entry.value) IS DISTINCT FROM 'string' THEN RETURN NULL; END IF;
+      repair_id:=entry.value#>>'{}';
+      IF repair_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN RETURN NULL; END IF;
+      SELECT count(*) INTO repair_count FROM jsonb_array_elements(next_repairs) r WHERE r->>'id'=repair_id;
+      IF repair_count<>1 THEN RETURN NULL; END IF;
+      SELECT r INTO previous_repair FROM jsonb_array_elements(next_repairs) r WHERE r->>'id'=repair_id;
+      SELECT coalesce(jsonb_agg(r.value ORDER BY r.ordinality),'[]'::jsonb)
+        INTO next_repairs FROM jsonb_array_elements(next_repairs) WITH ORDINALITY r(value,ordinality)
+        WHERE r.value->>'id' IS DISTINCT FROM repair_id;
+      journal:=journal||jsonb_build_array(jsonb_build_object('key','repair_removed','repairId',repair_id,'type',previous_repair->>'type'));
     ELSE RETURN NULL; END IF;
   END LOOP;
   IF journal='[]'::jsonb THEN RETURN NULL; END IF;
@@ -526,5 +548,59 @@ REVOKE EXECUTE ON FUNCTION mg_doc_lab.lock_managed_active_item(uuid,uuid),
 GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_managed_active_item(uuid,uuid),
   mg_doc_lab.save_item_fields(uuid,uuid,bigint,jsonb),
   mg_doc_lab.save_item_document_link(uuid,uuid,bigint,uuid,boolean) TO service_role;
+
+
+-- LAB ONLY: tracked item trash/restoration shares the same revision and journal.
+-- Mark tracked items independently of RLS visibility, including while trashed.
+ALTER TABLE mg_doc_lab.items ADD COLUMN journaled boolean NOT NULL DEFAULT false;
+CREATE FUNCTION mg_doc_lab.mark_journaled_item() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $journal$
+BEGIN
+  UPDATE mg_doc_lab.items SET journaled=true WHERE id=NEW.id;
+  RETURN NEW;
+END $journal$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.mark_journaled_item() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.mark_journaled_item() TO service_role;
+CREATE TRIGGER mark_journaled_item AFTER INSERT ON mg_doc_lab.warranty_records
+  FOR EACH ROW EXECUTE FUNCTION mg_doc_lab.mark_journaled_item();
+ALTER POLICY item_trash ON mg_doc_lab.items
+  USING (NOT journaled AND mg_doc_lab.can_manage_scope(owner_id,household_id))
+  WITH CHECK (NOT journaled AND mg_doc_lab.can_manage_scope(owner_id,household_id));
+-- The existing items SELECT policy exposes trashed rows only to managers.
+-- A tracked object's managers must be able to read its revision to restore it.
+ALTER POLICY warranty_record_read ON mg_doc_lab.warranty_records
+  USING (EXISTS (SELECT 1 FROM mg_doc_lab.items i WHERE i.id=warranty_records.id));
+ALTER POLICY warranty_history_read ON mg_doc_lab.warranty_history
+  USING (EXISTS (SELECT 1 FROM mg_doc_lab.items i WHERE i.id=warranty_history.item_id));
+
+CREATE FUNCTION mg_doc_lab.save_tracked_item_trash(p_actor uuid,p_item uuid,p_revision bigint,p_trash boolean,p_expected_trash timestamptz)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $journal$
+DECLARE
+  i mg_doc_lab.items%ROWTYPE; old_row mg_doc_lab.warranty_records%ROWTYPE;
+  new_row mg_doc_lab.warranty_records%ROWTYPE; role_name text; actual_trash timestamptz;
+BEGIN
+  IF p_actor IS NULL OR p_revision IS NULL OR p_revision<0 OR p_revision>=9007199254740991 OR p_trash IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO i FROM mg_doc_lab.items WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR NOT i.journaled OR i.trashed_at IS DISTINCT FROM p_expected_trash THEN RETURN NULL; END IF;
+  IF (p_trash AND i.trashed_at IS NOT NULL) OR (NOT p_trash AND i.trashed_at IS NULL) THEN RETURN NULL; END IF;
+  IF i.household_id IS NULL THEN
+    IF i.owner_id IS DISTINCT FROM p_actor THEN RETURN NULL; END IF;
+  ELSE
+    SELECT m.role INTO role_name FROM mg_doc_lab.members m
+      WHERE m.household_id=i.household_id AND m.user_id=p_actor FOR SHARE;
+    IF NOT FOUND OR NOT (role_name IN ('owner','admin') OR (role_name='member' AND i.owner_id=p_actor)) THEN RETURN NULL; END IF;
+  END IF;
+  SELECT * INTO old_row FROM mg_doc_lab.warranty_records WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR old_row.revision<>p_revision THEN RETURN NULL; END IF;
+  UPDATE mg_doc_lab.items SET trashed_at=CASE WHEN p_trash THEN statement_timestamp() ELSE NULL END
+    WHERE id=p_item RETURNING trashed_at INTO actual_trash;
+  UPDATE mg_doc_lab.warranty_records SET revision=old_row.revision+1 WHERE id=p_item AND revision=p_revision RETURNING * INTO new_row;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Tracked item revision changed while locked'; END IF;
+  INSERT INTO mg_doc_lab.warranty_history(item_id,revision,actor_id,changes)
+    VALUES(p_item,new_row.revision,p_actor,jsonb_build_array(jsonb_build_object('key',CASE WHEN p_trash THEN 'item_trashed' ELSE 'item_restored' END)));
+  RETURN jsonb_build_object('id',p_item,'revision',new_row.revision,'trashed_at',actual_trash);
+END $journal$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.save_tracked_item_trash(uuid,uuid,bigint,boolean,timestamptz) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.save_tracked_item_trash(uuid,uuid,bigint,boolean,timestamptz) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
