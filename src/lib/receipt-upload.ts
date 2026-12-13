@@ -15,6 +15,7 @@ export async function uploadReceipt(itemId: string, file: File, text?: string): 
       const reader = new FileReader();
       reader.onload = () => reader.result instanceof ArrayBuffer ? resolve(reader.result) : reject(new Error("file_read_failed"));
       reader.onerror = () => reject(new Error("file_read_failed"));
+      reader.onabort = () => reject(new Error("file_read_aborted"));
       reader.readAsArrayBuffer(prefix);
     });
     const header = new TextDecoder().decode(bytes);

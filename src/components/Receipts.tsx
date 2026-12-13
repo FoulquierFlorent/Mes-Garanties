@@ -22,7 +22,7 @@ export function Receipts({ itemId }: { itemId: string }) {
     queryKey: key,
     queryFn: async () => {
       // List all pages, including older documents beyond the storage API's default page.
-      const all = [];
+      const all: { name: string }[] = [];
       const pageSize = 100;
       for (let offset = 0; ; offset += pageSize) {
         const { data, error } = await supabase.storage.from("receipts").list(itemId, { limit: pageSize, offset, sortBy: { column: "name", order: "asc" } });

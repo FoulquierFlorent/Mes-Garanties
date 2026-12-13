@@ -21,9 +21,14 @@ export function EmailAlertPreferences({ householdId, userId }: { householdId: st
     supabase.from("household_members").select("email_alert_lead, email_alerts_enabled").eq("household_id", householdId).eq("user_id", userId).maybeSingle()
       .then(({ data, error }) => {
         if (!active) return;
-        if (error || !data) { setLoadFailed(true); toast.error("Impossible de charger votre délai d’alerte"); }
+        if (error || !data) { setLoadFailed(true); toast.error("Impossible de charger vos préférences de rappel"); }
         if (data) { setLead(normalizeEmailAlertLead(data.email_alert_lead)); setEnabled(data.email_alerts_enabled === true); }
         setLoading(false);
+      }, () => {
+        if (!active) return;
+        setLoadFailed(true);
+        setLoading(false);
+        toast.error("Impossible de charger vos préférences de rappel");
       });
     return () => { active = false; };
   }, [householdId, userId]);
@@ -35,8 +40,8 @@ export function EmailAlertPreferences({ householdId, userId }: { householdId: st
     setEnabled(nextEnabled);
     setBusy(true);
     try {
-      const { error } = await supabase.from("household_members").update({ email_alert_lead: next, email_alerts_enabled: nextEnabled }).eq("household_id", householdId).eq("user_id", userId);
-      if (error) throw error;
+      const { data, error } = await supabase.from("household_members").update({ email_alert_lead: next, email_alerts_enabled: nextEnabled }).eq("household_id", householdId).eq("user_id", userId).select("email_alert_lead, email_alerts_enabled").maybeSingle();
+      if (error || !data || data.email_alerts_enabled !== nextEnabled || data.email_alert_lead !== next) throw error ?? new Error("not_saved");
       toast.success("Préférences de rappel enregistrées");
     } catch {
       setLead(prev);
