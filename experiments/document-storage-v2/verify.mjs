@@ -558,7 +558,8 @@ await insert("ai_budget_policy",[{singleton:true,enabled:true,account_daily:6,ac
 await insert("ai_budget_operations",[
   {operation:"extract",enabled:true,units:2,max_payload:8000000},
   {operation:"summary",enabled:true,units:1,max_payload:24000},
-  {operation:"pilot",enabled:true,units:4,max_payload:8000000}
+  {operation:"pilot",enabled:true,units:4,max_payload:8000000},
+  {operation:"photo",enabled:true,units:3,max_payload:2048}
 ]);
 await insert("ai_budget_accounts",[a,b,c,d,e].map(u=>({user_id:u.id,consent:u.id!==c.id,pilot_enabled:u.id===a.id})));
 await insert("ai_budget_plans",[{household_id:H,plan:"famille"},{household_id:K,plan:"gratuit"}]);
@@ -625,6 +626,32 @@ check((await simulatedBudgetCall(e,budgetRequest(e,H,"summary"))).status==="deni
 ok(await db("ai_budget_policy").update({enabled:true,account_daily:100,account_monthly:100,household_daily:100,household_monthly:100,global_daily:100,global_monthly:100}).eq("singleton",true),"enable high synthetic caps for permission checks");
 ok(await db("ai_budget_accounts").update({consent:false}).eq("user_id",e.id),"withdraw synthetic consent");
 check((await simulatedBudgetCall(e,budgetRequest(e,H,"summary"))).status==="denied","withdrawn consent blocks new reservations despite remaining capacity");
+// Exercise the fourth paid path against the same ledger, not its own cap.
+const beforePhotoCalls=simulatedPaidCalls;
+check((await simulatedBudgetCall(a,budgetRequest(a,null,"photo"))).status==="denied","receipt pilot access alone cannot authorize paid photo searches");
+ok(await db("ai_budget_accounts").update({photo_enabled:true}).eq("user_id",a.id),"synthetic photo entitlement");
+check((await simulatedBudgetCall(a,budgetRequest(a,null,"photo",randomUUID(),2049))).status==="denied","oversized photo query denied");
+check((await simulatedBudgetCall(a,budgetRequest(a,H,"photo"))).status==="denied","photo pilot cannot bypass its separate account scope");
+check((await simulatedBudgetCall(e,budgetRequest(e,null,"photo"))).status==="denied","photo pilot rejects account without permission and consent");
+check(simulatedPaidCalls===beforePhotoCalls,"denied photo requests avoid any provider call");
+const photoBase=(ok(await db("ai_budget_reservations").select("units").eq("actor_id",a.id).eq("budget_month",serverMonth),"sum account before photo")).reduce((n,r)=>n+r.units,0);
+const globalPhotoBase=(ok(await db("ai_budget_reservations").select("units").eq("budget_month",serverMonth),"sum global before photo")).reduce((n,r)=>n+r.units,0);
+assert.equal(photoBase,12);
+ok(await db("ai_budget_policy").update({account_daily:photoBase+3,account_monthly:photoBase+3,global_daily:globalPhotoBase+3,global_monthly:globalPhotoBase+3}).eq("singleton",true),"shared synthetic photo headroom");
+const photoReq=budgetRequest(a,null,"photo");
+const photoRace=await Promise.all([simulatedBudgetCall(a,photoReq),simulatedBudgetCall(aDevice,photoReq)]);
+check(photoRace.filter(x=>x.status==="completed").length===1,"two devices cannot consume one photo reservation twice");
+check((await simulatedBudgetCall(a,budgetRequest(a,null,"pilot"))).status==="denied","photo reservation consumes receipt pilot account capacity");
+check((await simulatedBudgetCall(a,budgetRequest(a,H,"extract"))).status==="denied","photo reservation consumes extraction account capacity");
+check((await simulatedBudgetCall(b,budgetRequest(b,H,"summary"))).status==="denied","photo reservation also consumes global summary capacity");
+const afterPhotoRows=ok(await db("ai_budget_reservations").select("*").eq("budget_month",serverMonth),"verify shared photo ledger");
+check(afterPhotoRows.filter(r=>r.request_id===photoReq.requestId&&r.operation==="photo"&&r.units===3).length===1&&afterPhotoRows.reduce((n,r)=>n+r.units,0)===globalPhotoBase+3,"photo units recorded exactly once in common ledger");
+ok(await db("ai_budget_policy").update({account_daily:100,account_monthly:100,global_daily:100,global_monthly:100}).eq("singleton",true),"restore synthetic headroom");
+ok(await db("ai_budget_operations").update({enabled:false}).eq("operation","photo"),"disable photo operation");
+check((await simulatedBudgetCall(a,budgetRequest(a,null,"photo"))).status==="denied","photo operation can be stopped independently");
+ok(await db("ai_budget_operations").update({enabled:true}).eq("operation","photo"),"enable photo operation");
+check((await simulatedBudgetCall(a,budgetRequest(a,H,"summary"))).status==="completed","photo-only stop does not disable ordinary summaries");
+
 const priorMemberBudgetRequest=budgetRequest(b,H,"summary");
 
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");

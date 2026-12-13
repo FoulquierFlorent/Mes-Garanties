@@ -618,7 +618,7 @@ CREATE TABLE mg_doc_lab.ai_budget_policy (
   global_monthly integer NOT NULL CHECK(global_monthly BETWEEN global_daily AND 1000000)
 );
 CREATE TABLE mg_doc_lab.ai_budget_operations (
-  operation text PRIMARY KEY CHECK(operation IN ('extract','summary','pilot')),
+  operation text PRIMARY KEY CHECK(operation IN ('extract','summary','pilot','photo')),
   enabled boolean NOT NULL DEFAULT false,
   units integer NOT NULL CHECK(units BETWEEN 1 AND 1000000),
   max_payload integer NOT NULL CHECK(max_payload BETWEEN 1 AND 10000000)
@@ -628,7 +628,8 @@ CREATE TABLE mg_doc_lab.ai_budget_operations (
 CREATE TABLE mg_doc_lab.ai_budget_accounts (
   user_id uuid PRIMARY KEY,
   consent boolean NOT NULL DEFAULT false,
-  pilot_enabled boolean NOT NULL DEFAULT false
+  pilot_enabled boolean NOT NULL DEFAULT false,
+  photo_enabled boolean NOT NULL DEFAULT false
 );
 CREATE TABLE mg_doc_lab.ai_budget_plans (
   household_id uuid PRIMARY KEY REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
@@ -638,7 +639,7 @@ CREATE TABLE mg_doc_lab.ai_budget_reservations (
   request_id uuid PRIMARY KEY,
   actor_id uuid NOT NULL,
   household_id uuid REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
-  operation text NOT NULL CHECK(operation IN ('extract','summary','pilot')),
+  operation text NOT NULL CHECK(operation IN ('extract','summary','pilot','photo')),
   units integer NOT NULL CHECK(units BETWEEN 1 AND 1000000),
   reserved_at timestamptz NOT NULL,
   budget_day date NOT NULL,
@@ -690,8 +691,10 @@ BEGIN
   IF NOT FOUND OR NOT op.enabled OR p_payload>op.max_payload THEN RETURN jsonb_build_object('status','denied'); END IF;
   SELECT * INTO entitlement FROM mg_doc_lab.ai_budget_accounts WHERE user_id=p_actor FOR SHARE;
   IF NOT FOUND OR NOT entitlement.consent THEN RETURN jsonb_build_object('status','denied'); END IF;
-  IF p_operation='pilot' THEN
-    IF p_household IS NOT NULL OR NOT entitlement.pilot_enabled THEN RETURN jsonb_build_object('status','denied'); END IF;
+  IF p_operation IN ('pilot','photo') THEN
+    IF p_household IS NOT NULL OR NOT entitlement.pilot_enabled
+      OR (p_operation='photo' AND NOT entitlement.photo_enabled)
+    THEN RETURN jsonb_build_object('status','denied'); END IF;
   ELSE
     IF p_household IS NULL THEN RETURN jsonb_build_object('status','denied'); END IF;
     SELECT m.role INTO role_name FROM mg_doc_lab.members m

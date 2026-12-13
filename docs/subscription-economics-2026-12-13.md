@@ -48,3 +48,7 @@ Sources publiques consultées le 13/12/2026 :
 - https://developers.cloudflare.com/workers/platform/pricing/
 
 Les coûts réels et plafonds applicables au compte restent non vérifiés : pas de données de facturation privées consultées ni d'autorisation de dépense.
+
+## Point explicitement à reprendre avec Florent — FINANCES
+
+**« Analyse et scan etc dans les finances »** : demande explicite du 13 décembre 2026 de rouvrir ce sujet lors du prochain volet financier de Mes Garanties. Revoir séparément les coûts et avantages du scan/OCR local, du scan et de l'analyse IA des photos et PDF, des résumés et recherches de photos, des répétitions et de la réutilisation des factures. Comparer les coûts réels par abonnement mensuel/annuel et par foyer, les usages des comptes gratuits, les limites financières globales et les éventuels quotas commerciaux. Chiffrer avant toute décision, et ne fixer ni nombre d'analyses incluses ni plafond financier réel sans validation de Florent. Les limites de laboratoire et les exemples du modèle ne sont pas des décisions commerciales. À garder ouvert jusqu'à une discussion dédiée sur les finances.

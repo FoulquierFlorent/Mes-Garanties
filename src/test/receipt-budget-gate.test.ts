@@ -38,6 +38,14 @@ describe("candidate paid receipt admission gate",()=>{
     expect(await runWithReceiptBudget(request,async()=>{c.abort();return allowed;},provider,c.signal)).toEqual({status:"unavailable"});
     expect(provider).not.toHaveBeenCalled();
   });
+  it("uses the same reservation gate for the separately entitled photo pilot",async()=>{
+    const provider=vi.fn(async()=>["synthetic"]);
+    const photo={...request,operation:"photo" as const,householdId:null};
+    expect(await runWithReceiptBudget(photo,async()=>allowed,provider,signal())).toEqual({status:"completed",value:["synthetic"]});
+    expect(await runWithReceiptBudget(photo,async()=>({status:"denied"}),provider,signal())).toEqual({status:"denied"});
+    expect(await runWithReceiptBudget({...photo,householdId:"household"},async()=>allowed,provider,signal())).toEqual({status:"denied"});
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
   it("rejects invalid trusted input before contacting either gateway",async()=>{
     const reserve=vi.fn(async()=>allowed), provider=vi.fn(async()=>true);
     for(const r of [{...request,payloadLength:0},{...request,payloadLength:1.2},{...request,householdId:null},{...request,operation:"pilot" as const}]){

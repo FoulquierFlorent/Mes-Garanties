@@ -3,7 +3,7 @@
  * not client-supplied identity, plan, weights, or claimed payload length.
  * Reserve once before a billable call. There is deliberately no refund or
  * automatic retry: a failed transport can still have incurred a charge. */
-export type ReceiptBudgetOperation="extract"|"summary"|"pilot";
+export type ReceiptBudgetOperation="extract"|"summary"|"pilot"|"photo";
 export type ReceiptBudgetRequest={
   actorId:string;
   householdId:string|null;
@@ -24,9 +24,9 @@ export async function runWithReceiptBudget<T>(
   signal:AbortSignal,
 ):Promise<ReceiptBudgetResult<T>>{
   if(signal.aborted||!request.actorId||!request.requestId||
-    !["extract","summary","pilot"].includes(request.operation)||
+    !["extract","summary","pilot","photo"].includes(request.operation)||
     !Number.isSafeInteger(request.payloadLength)||request.payloadLength<1||
-    (request.operation==="pilot"?request.householdId!==null:!request.householdId)){
+    (["pilot","photo"].includes(request.operation)?request.householdId!==null:!request.householdId)){
     return {status:"denied"};
   }
   let raw:unknown;
