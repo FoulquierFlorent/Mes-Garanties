@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
-import { createLabOriginalUpload } from "./original-upload-gateway.mjs";
+import { createLabOriginalUpload, createLabOriginalImportPanelGateway } from "./original-upload-gateway.mjs";
 import { createLabOriginalOcr } from "./original-ocr-gateway.mjs";
 import { createLabItemHistoryGateway } from "./history-gateway.ts";
 import { projectHistoryPage } from "../../src/lib/item-history.ts";
@@ -963,7 +963,12 @@ check((await uploadOwner.importOriginal({...photoArgs,declaredType:"image/jpeg"}
 check((await uploadOwner.importOriginal({...photoArgs,bytes:Buffer.from(photoBytes.subarray(0,20))},signal())).status==="denied","truncated image header rejected");
 check((await uploadOwner.importOriginal({...photoArgs,interruptAfterUpload:true},signal())).status==="interrupted","photo upload can pause before verified publication");
 check((await list(a.client,"library",photoArgs.id)).length===0,"pending image stays private");
-const imageOutcome=await uploadOwner.importOriginal(photoArgs,signal());
+const importPanelGateway=createLabOriginalImportPanelGateway({api,client:a.client,service});
+const imageOutcome=await importPanelGateway.submit({
+  id:photoArgs.id,token:photoArgs.token,householdId:photoArgs.householdId,itemId:photoArgs.itemId,
+  revision:photoArgs.revision,allowIndependent:photoArgs.allowIndependent,confirmed:true,
+  file:new File([photoBytes],photoArgs.name,{type:"image/png"})
+},signal());
 check(imageOutcome.status==="published"&&imageOutcome.outcome==="linked"&&imageOutcome.linkedRevision===1,"original photo uses same revision-aware publication");
 const imageRecord=(await list(a.client,"library",photoArgs.id))[0];
 check(imageRecord?.media_type==="image/png"&&imageRecord.sha256===hash(photoBytes)&&imageRecord.byte_size===photoBytes.length,"trusted original image type and fingerprint persisted");

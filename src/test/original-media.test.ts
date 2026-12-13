@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {describe,expect,it} from "vitest";
 import {classifyOriginal,ORIGINAL_MAX_BYTES} from "@/lib/original-media";
 const pdf=new TextEncoder().encode("%PDF-1.7\nsynthetic");

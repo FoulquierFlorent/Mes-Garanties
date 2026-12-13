@@ -863,6 +863,12 @@ GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
 -- LAB ONLY. Media type is immutable metadata determined by the trusted worker.
 ALTER TABLE mg_doc_lab.documents ADD COLUMN media_type text NOT NULL DEFAULT 'application/pdf'
   CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp'));
+-- Existing SELECT * views have a fixed column list. Expose the appended
+-- media type explicitly without changing their security-invoker semantics.
+CREATE OR REPLACE VIEW mg_doc_lab.library WITH (security_invoker = true) AS
+  SELECT * FROM mg_doc_lab.documents WHERE trashed_at IS NULL;
+CREATE OR REPLACE VIEW mg_doc_lab.document_trash WITH (security_invoker = true) AS
+  SELECT * FROM mg_doc_lab.documents WHERE trashed_at IS NOT NULL;
 
 -- LAB ONLY. New original upload and optional association with one revision.
 -- The old fixture protocol remains separately testable and cannot publish
