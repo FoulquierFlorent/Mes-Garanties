@@ -14,7 +14,10 @@ describe("journal des migrations de production", () => {
 
     const migrations = readMigrationFiles({ migrationsFolder });
     for (let i = 1; i < migrations.length; i++) {
-      expect(migrations[i].folderMillis).toBeGreaterThan(migrations[i - 1].folderMillis);
+      const current = migrations[i];
+      const previous = migrations[i - 1];
+      if (!current || !previous) throw new Error("Missing migration entry");
+      expect(current.folderMillis).toBeGreaterThan(previous.folderMillis);
     }
   });
 });
