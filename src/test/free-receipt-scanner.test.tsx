@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ReceiptScanner } from "@/components/ReceiptScanner";
 
-const scan = vi.hoisted(() => ({ ai: vi.fn(), ocr: vi.fn(), availability: vi.fn(), openai: vi.fn(), consent: vi.fn(), changeConsent: vi.fn() }));
+const scan = vi.hoisted(() => ({ ai: vi.fn(), ocr: vi.fn(), availability: vi.fn(), openai: vi.fn(), consent: vi.fn(), changeConsent: vi.fn(), parse: vi.fn(), parseItems: vi.fn() }));
 
 vi.mock("@/hooks/useReceiptAiConsent", () => ({
   useReceiptAiConsent: () => ({ granted: scan.consent(), ready: true, saving: false, failed: false, change: scan.changeConsent }),
@@ -13,8 +13,9 @@ vi.mock("@/lib/receipt-ai.functions", () => ({ extractReceiptWithAi: scan.ai })
 vi.mock("@/lib/receipt-openai.functions", () => ({getOpenAiReceiptAvailability:scan.availability,analyzeReceiptWithOpenAi:scan.openai}));
 vi.mock("@/lib/scan", () => ({
   readReceiptText: scan.ocr,
-  parseReceipt: () => ({ price: "15.00" }),
-  parseReceiptItems: () => [],
+  parseReceipt: scan.parse,
+  parseReceiptItems: scan.parseItems,
+  shortenProductTitle: (value: string) => value,
 }));
 
 describe("lecture de justificatifs pour l’offre gratuite", () => {
@@ -22,6 +23,8 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     vi.resetAllMocks();
     scan.availability.mockResolvedValue({enabled:false});
     scan.consent.mockReturnValue(false);
+    scan.parse.mockReturnValue({ price: "15.00" });
+    scan.parseItems.mockReturnValue([]);
   });
 
   it("lit une photo localement sans envoyer la photo au service IA", async () => {
@@ -108,7 +111,7 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
 });
 
 describe("Complementary screenshots",()=>{
-  beforeEach(()=>{vi.resetAllMocks();scan.availability.mockResolvedValue({enabled:true,reason:"ready"});scan.consent.mockReturnValue(true);});
+  beforeEach(()=>{vi.resetAllMocks();scan.availability.mockResolvedValue({enabled:true,reason:"ready"});scan.consent.mockReturnValue(true);scan.parse.mockReturnValue({price:"15.00"});scan.parseItems.mockReturnValue([]);});
   it("combines images in one paid request and preserves all original attachments",async()=>{
     const result=vi.fn();
     const item={name:"Chaussures de sécurité",purchase_date:"2026-12-01",purchase_order_number:"CMD123"};
@@ -139,5 +142,63 @@ describe("Complementary screenshots",()=>{
     await Promise.resolve();
     await Promise.resolve();
     expect(result).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("ordinary paid scanner: conservative local-first analysis",()=>{
+  const text="Darty\nDate d'achat : 01/12/2026\nFacture FAC-123\nAspirateur 99,00\nTotal TTC 99,00";
+  const fields={name:"Aspirateur",purchase_date:"2026-12-01",store:"Darty",price:"99.00",order_number:"FAC-123",category:"Électroménager"};
+  beforeEach(()=>{
+    vi.resetAllMocks();
+    scan.availability.mockResolvedValue({enabled:false});
+    scan.consent.mockReturnValue(true);
+    scan.ocr.mockResolvedValue(text);
+    scan.parse.mockReturnValue(fields);
+    scan.parseItems.mockReturnValue([]);
+    scan.ai.mockResolvedValue({fields:null,error:null});
+  });
+  async function select(result:ReturnType<typeof vi.fn>,force=false){
+    render(<ReceiptScanner scanPhotosLocally={false} onResult={result}/>);
+    await waitFor(()=>expect(screen.getByRole("button",{name:"Galerie"})).toBeEnabled());
+    if(force)fireEvent.click(screen.getByRole("checkbox",{name:/Demander une analyse approfondie/}));
+    const file=new File(["photo"],"ticket.jpg",{type:"image/jpeg"});
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[file]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(1));
+    return file;
+  }
+  it("avoids a paid request when a single local product and the total corroborate the price",async()=>{
+    const result=vi.fn();
+    const file=await select(result);
+    expect(result).toHaveBeenCalledWith(fields,file,text);
+    expect(scan.ai).not.toHaveBeenCalled();
+    expect(scan.openai).not.toHaveBeenCalled();
+    expect(screen.getByText(/Aucune analyse distante effectuée/)).toBeVisible();
+  });
+  it("keeps the existing remote fallback when essential details are missing",async()=>{
+    scan.parse.mockReturnValue({...fields,purchase_date:undefined});
+    await select(vi.fn());
+    expect(scan.ai).toHaveBeenCalledTimes(1);
+    expect(scan.openai).not.toHaveBeenCalled();
+  });
+  it("allows explicit deeper analysis despite locally sufficient fields and resets the choice",async()=>{
+    await select(vi.fn(),true);
+    expect(scan.ai).toHaveBeenCalledTimes(1);
+    await waitFor(()=>expect(screen.getByRole("checkbox",{name:/Demander une analyse approfondie/})).not.toBeChecked());
+  });
+  it("does not use the paid fallback without consent",async()=>{
+    scan.consent.mockReturnValue(false);
+    scan.parse.mockReturnValue({price:"99.00"});
+    await select(vi.fn());
+    expect(scan.ai).not.toHaveBeenCalled();
+    expect(scan.openai).not.toHaveBeenCalled();
+  });
+  it("keeps multiple locally recognized items separate without a paid request",async()=>{
+    const second={...fields,name:"Bouilloire",price:"29.00",category:"Cuisine"};
+    scan.parseItems.mockReturnValue([fields,second]);
+    const result=vi.fn();
+    const file=await select(result);
+    expect(result).toHaveBeenCalledWith(fields,file,text,[second]);
+    expect(scan.ai).not.toHaveBeenCalled();
   });
 });

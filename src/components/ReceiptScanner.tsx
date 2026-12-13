@@ -12,6 +12,7 @@ import { isReceiptPdf, readLocalReceiptPdf } from "@/lib/receipt-pdf";
 import { resolveReceiptCategory } from "@/lib/item-categories";
 import { mergeReceiptFields } from "@/lib/receipt-ai";
 import { MAX_RECEIPT_IMAGES, MAX_RECEIPT_DATA_LENGTH } from "@/lib/receipt-openai";
+import { decideReceiptRemote } from "@/lib/receipt-cost-policy";
 
 type Props = {
   onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[], additionalFiles?: File[]) => void;
@@ -52,6 +53,10 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const canOfferAi = openAiAvailable === true || !scanPhotosLocally;
   const consent = useReceiptAiConsent(canOfferAi);
   const usePilot = openAiAvailable === true && consent.granted;
+  const ordinaryRemoteAllowed = consent.granted && openAiAvailable === false && !scanPhotosLocally;
+  const [deepRead, setDeepRead] = useState(false);
+  const remoteAllowed = useRef(ordinaryRemoteAllowed);
+  remoteAllowed.current = ordinaryRemoteAllowed;
   const inputDisabled = busy || disabled || openAiAvailable === null;
 
   function describe(fields: ScanFields): [string, string][] {
@@ -70,10 +75,11 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
 
   async function tryAi(file: File): Promise<ScanFields | null> {
     try {
+      if (!active.current || !remoteAllowed.current) return null;
       const dataUrl = isReceiptPdf(file) ? await toDataUrl(new Blob([file], { type: "application/pdf" })) : await shrinkImage(file);
-      if (dataUrl.length > 8_000_000) return null;
+      if (dataUrl.length > 8_000_000 || !active.current || !remoteAllowed.current) return null;
       const r = await extractAi({ data: { dataUrl, filename: file.name } });
-      return r.fields && Object.keys(r.fields).length ? r.fields : null;
+      return active.current && remoteAllowed.current && r.fields && Object.keys(r.fields).length ? r.fields : null;
     } catch {
       return null;
     }
@@ -153,9 +159,10 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
         return;
       }
       const localFields = text ? parseReceipt(text) : {};
-      // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = consent.granted && !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
-      const ai = needsAi ? await tryAi(file) : null;
+      // The ordinary paid scanner uses a conservative local-first policy.
+      // Keep the explicit OpenAI pilot and the recognized multi-item path above.
+      const decision = decideReceiptRemote({ allowed: ordinaryRemoteAllowed && remoteAllowed.current, requested: deepRead, fields: localFields, text, partialPdf });
+      const ai = decision === "requested" || decision === "incomplete" ? await tryAi(file) : null;
       if (!active.current) return;
       if (ai) {
         const combined = mergeReceiptFields(localFields, ai);
@@ -175,7 +182,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       const parts = describe(fields);
       setDetected(parts.length ? parts : null);
       setFilled(parts.length
-        ? (partialPdf ? "Lecture partielle du PDF — vérifiez toutes les informations avant l’enregistrement." : "Informations détectées — vérifiez-les avant l’enregistrement.")
+        ? (partialPdf ? "Lecture partielle du PDF — vérifiez toutes les informations avant l’enregistrement." : decision === "local_sufficient" ? "Lecture locale suffisante pour préremplir cette fiche. Aucune analyse distante effectuée ; vérifiez les informations." : "Informations détectées — vérifiez-les avant l’enregistrement.")
         : isPdf
           ? "PDF sélectionné : lecture automatique indisponible. Complétez la fiche ; le PDF sera joint lors de l’enregistrement."
           : "Photo sélectionnée : aucun texte reconnu. Complétez la fiche à la main.");
@@ -186,7 +193,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       setFilled("Lecture impossible : complétez la fiche à la main.");
     } finally {
       running.current = false;
-      if(active.current){setBusy(false); clearInputs();}
+      if(active.current){setBusy(false); setDeepRead(false); clearInputs();}
     }
   }
 
@@ -201,6 +208,10 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
             : "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."}
       </p>
       {canOfferAi && !consent.granted && <ReceiptAiPreference consent={consent} />}
+      {ordinaryRemoteAllowed && <label className="mt-2 flex items-start gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" className="mt-0.5" checked={deepRead} disabled={inputDisabled} onChange={(e) => setDeepRead(e.target.checked)} />
+        <span>Demander une analyse approfondie du prochain justificatif, même si la lecture locale suffit. Les factures multiarticles reconnues localement restent traitées article par article.</span>
+      </label>}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => camera.current?.click()}>
           <Camera className="h-4 w-4" />Ticket
