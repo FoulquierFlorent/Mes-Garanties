@@ -57,7 +57,7 @@ SELECT mg_doc_lab.assert_denied($cmd$UPDATE mg_doc_lab.members SET role='reader'
 SET LOCAL mg_doc_lab.actor = '00000000-0000-4000-8000-000000000002';
 SELECT mg_doc_lab.assert_ok((SELECT count(*)=0 FROM mg_doc_lab.library WHERE id='00000000-0000-4000-8000-000000000201'), '21 member cannot read private document of owner');
 SELECT mg_doc_lab.assert_ok((SELECT count(*)=4 FROM mg_doc_lab.library), '22 member sees household documents and own personal one');
-WITH changed AS (UPDATE mg_doc_lab.documents SET trashed_at=now() WHERE id='00000000-0000-4000-8000-000000000202' RETURNING id) SELECT mg_doc_lab.assert_ok((SELECT count(*) = 0 FROM changed), '23 member cannot trash another owner's shared invoice');
+WITH changed AS (UPDATE mg_doc_lab.documents SET trashed_at=now() WHERE id='00000000-0000-4000-8000-000000000202' RETURNING id) SELECT mg_doc_lab.assert_ok((SELECT count(*) = 0 FROM changed), '23 member cannot trash a shared invoice owned by another member');
 WITH changed AS (UPDATE mg_doc_lab.documents SET trashed_at=now() WHERE id='00000000-0000-4000-8000-000000000203' RETURNING id) SELECT mg_doc_lab.assert_ok((SELECT count(*) = 1 FROM changed), '24 member can trash own shared invoice');
 SELECT mg_doc_lab.assert_ok((SELECT count(*)=1 FROM mg_doc_lab.document_trash WHERE id='00000000-0000-4000-8000-000000000203'), '25 member can see own invoice in trash');
 WITH changed AS (UPDATE mg_doc_lab.documents SET trashed_at=NULL WHERE id='00000000-0000-4000-8000-000000000203' RETURNING id) SELECT mg_doc_lab.assert_ok((SELECT count(*) = 1 FROM changed), '26 member can restore own invoice');
