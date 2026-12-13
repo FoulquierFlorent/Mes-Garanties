@@ -8,10 +8,10 @@ import { buildInventoryCsv } from "@/lib/inventory-csv";
 import { saveOrShareBlob } from "@/lib/authenticated-download";
 import { QUICK_FILTERS, applyQuickFilter, protectedValue, sortByDeadline, type QuickFilter } from "@/lib/deadlines";
 import { toast } from "sonner";
-import { Plus, Trash2, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "lucide-react";
+import { Plus, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "lucide-react";
 import { isArchived, matchesSearch } from "@/lib/deadlines";
 import { supabase } from "@/integrations/supabase/client";
-import { deleteItemWithFiles } from "@/lib/item-deletion";
+import { ItemRemovalNotice } from "@/components/ItemRemovalNotice";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
 import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -29,7 +29,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useUserId } from "@/hooks/useUserId";
 import { memberBorderClass } from "@/lib/members";
@@ -408,35 +407,13 @@ function AppPage() {
   const [query, setQuery] = useState("");
   const [quick, setQuick] = useState<QuickFilter>("tous");
   const [sortDeadline, setSortDeadline] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
   const today0 = todayISO();
   const filtered = applyQuickFilter(allItems.filter((i) => (!cat || i.category === cat) && matchesSearch(i, query)), quick, today0);
   const items = sortDeadline ? sortByDeadline(filtered, today0) : filtered;
   const value = protectedValue(allItems, today0);
   const usedCats = [...CATEGORIES.filter((c) => allItems.some((i) => i.category === c)), ...Array.from(new Set(allItems.map((i) => i.category))).filter((c) => !CATEGORIES.includes(c))];
-  const qc = useQueryClient();
   const today = todayISO();
   const firstYearItems = items.filter((i) => firstYearReminderForItem(i) === today);
-  const del = async (id: string) => {
-    if (deletingId) return;
-    setDeletingId(id);
-    try {
-      const res = await deleteItemWithFiles(id);
-      if (!res.deleted) {
-        const messages = {
-          attachments: "Fiche conservée : elle contient des justificatifs ou photos. Téléchargez-les et gérez-les séparément avant de supprimer la fiche.",
-          storage_unavailable: "Fiche conservée : impossible de vérifier les documents. Réessayez plus tard.",
-          delete_failed: "Impossible de confirmer la suppression de cet objet.",
-        } as const;
-        toast.error(messages[res.reason]);
-        return;
-      }
-      toast.success("Fiche vide supprimée");
-      await qc.invalidateQueries({ queryKey: ["items"] });
-    } finally {
-      setDeletingId(null);
-    }
-  };
   const upcoming = items.flatMap((i) => {
     return itemWarranties(i).flatMap((w) => selectedAlertKeys(i.alerts).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
       .filter((x) => x.date <= today && x.end >= today);
@@ -458,16 +435,7 @@ function AppPage() {
                     </p>
                   </div>
                   {(() => { const c = itemCoverage(i, today); return c.status && <StatusBadge value={c.status} />; })()}
-                  <AlertDialog>
-                    <AlertDialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Supprimer" disabled={deletingId !== null}><Trash2 className="h-4 w-4" /></Button></AlertDialogTrigger>
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>Supprimer cette fiche ?</AlertDialogTitle>
-                        <AlertDialogDescription>La fiche « {i.name} » ne sera supprimée que si aucun justificatif ni photo n'est associé. Les documents ne sont jamais effacés automatiquement par cette action.</AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => void del(i.id)}>Supprimer la fiche vide</AlertDialogAction></AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
+                  <ItemRemovalNotice name={i.name} />
                 </div>
                 <div className="mt-2 space-y-1 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2">
                   {itemWarranties(i).map((w) => {
