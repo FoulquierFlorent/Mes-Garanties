@@ -10,6 +10,7 @@ import { ArrowLeft, Copy, Pencil, Printer, TriangleAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { itemsQuery, householdQuery, fmt, todayISO, RETURN_LABELS, formatPrice } from "@/lib/items";
 import { itemWarranties, yearsLabel, WARRANTY_LABELS } from "@/lib/warranty";
+import { readCommercialTerm } from "@/lib/commercial-warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { ItemPhotos, PhotoPicker } from "@/components/ItemPhotos";
@@ -157,22 +158,11 @@ function ItemPage() {
   if (!item) return <main className="p-12 text-center">Objet introuvable.</main>;
   const baseYearsWhole = item.warranty_months > 0 && item.warranty_months % 12 === 0;
   const originalMonths = item.warranty_months;
-  const yearsByWarranty: Record<string, number | null | undefined> = {
-    store: item.store_warranty_years,
-    brand: item.brand_warranty_years,
-    constructor: item.constructor_warranty_years,
-    extension: item.extension_warranty_years,
-    repair: item.repair_warranty_years,
-  };
-  const warrantyRows = itemWarranties(item).map((w) => ({
-    ...w,
-    duration:
-      w.key === "base"
-        ? baseYearsWhole
-          ? yearsLabel(item.warranty_months / 12)
-          : `${item.warranty_months} mois`
-        : yearsLabel(yearsByWarranty[w.key] ?? 1),
-  }));
+  const warrantyRows = itemWarranties(item).map((w) => {
+    const custom = w.key === "base" ? null : readCommercialTerm(item,w.key);
+    const months = w.key === "base" ? item.warranty_months : custom?.state === "recorded" && custom.term.mode === "months" ? custom.term.months : null;
+    return { ...w, duration: months === null ? "Date contractuelle" : months % 12 === 0 ? yearsLabel(months / 12) : months + " mois" };
+  });
   const chosenWarranty = warrantyRows.find((w) => w.key === letterWarranty);
   const letter = buildLetter({ ...l, warrantyType: letterWarranty, store: item.store ?? "", itemName: item.name, brand: item.brand, purchaseDate: fmt(item.purchase_date), orderNumber: item.order_number, warrantyEnd: chosenWarranty ? fmt(chosenWarranty.end) : "[Garantie non renseignée]", today: fmt(todayISO()), photoCount: photoNames.length });
   const showReturn = canShowReturnTracking(item.replacement_letter, item.return_sent_date);

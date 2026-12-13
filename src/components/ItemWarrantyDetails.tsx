@@ -5,7 +5,8 @@ import { FileText, ShieldCheck } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Item } from "@/lib/items";
 import { fmt, todayISO } from "@/lib/items";
-import { baseWarrantyEnd, daysLeft, itemWarranties, warrantyDetail, warrantyEnd, yearsLabel, type WarrantyDetail, type WarrantyKey } from "@/lib/warranty";
+import { baseWarrantyEnd, daysLeft, itemWarrantySummaries, WARRANTY_SUMMARY_STATUS, warrantyDetail, warrantyEnd, yearsLabel, type WarrantyDetail, type WarrantyKey } from "@/lib/warranty";
+import { readCommercialTerm } from "@/lib/commercial-warranty";
 import { uploadReceipt } from "@/lib/receipt-upload";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { OfficialSources, WarrantyInfo } from "@/components/WarrantyInfo";
@@ -21,7 +22,7 @@ import { Rubrique } from "@/components/Rubrique";
 
 /** Edit only the selected warranty; preserve all other details and private documents. */
 export function ItemWarrantyDetails({ item }: { item: Item }) {
-  const warranties = itemWarranties(item);
+  const warranties = itemWarrantySummaries(item, todayISO());
   const context = legalContextFromDetails(item.warranty_details);
   const defectDate = hiddenDefectDate(item.warranty_details);
   const insurance = insuranceCoverageFromDetails(item.warranty_details);
@@ -30,24 +31,28 @@ export function ItemWarrantyDetails({ item }: { item: Item }) {
   return <div>
     <div className="mt-4 grid gap-3 sm:grid-cols-2">{warranties.map((w) => {
       const detail = warrantyDetail(item, w.key);
-      const start = detail.start_date || item.purchase_date;
-      const remaining = daysLeft(w.end, todayISO());
-      const months = w.key === "base" ? item.warranty_months : (item[`${w.key}_warranty_years`] ?? 0) * 12;
+      const commercial = w.key === "base" ? null : readCommercialTerm(item, w.key);
+      const term = commercial?.state === "recorded" ? commercial.term : null;
+      const start = w.key === "base" ? detail.start_date || item.purchase_date : term?.startDate;
+      const remaining = w.end && w.status !== "future" ? daysLeft(w.end, todayISO()) : null;
+      const months = w.key === "base" ? item.warranty_months : term?.mode === "months" ? term.months : null;
+      const duration = months !== null ? months % 12 === 0 ? yearsLabel(months / 12) : months + " mois" : term?.mode === "date" ? "Date contractuelle" : term?.mode === "lifetime" ? "À vie (selon contrat)" : "À vérifier";
       const legallyExtended = w.key === "base" && baseWarrantyEnd(item) !== w.end;
       return <article key={w.key} className="min-w-0 rounded-lg border bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex min-w-0 items-center gap-2 font-sans text-sm font-semibold"><WarrantyMarker warrantyKey={w.key} /><span className="min-w-0 break-words">{w.label}</span></h3>
-          <div className="flex items-center gap-1"><StatusBadge value={status(w.end, todayISO())} /><WarrantyInfo warrantyKey={w.key} /></div>
+          <div className="flex items-center gap-1">{w.status === "active" || w.status === "soon" || w.status === "expired" ? <StatusBadge value={w.status} /> : <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{WARRANTY_SUMMARY_STATUS[w.status]}</span>}<WarrantyInfo warrantyKey={w.key} /></div>
         </div>
         <dl className="mt-3 space-y-1 text-sm">
-          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">{legallyExtended ? "Durée initiale" : "Durée"}</dt><dd>{months % 12 === 0 ? yearsLabel(months / 12) : `${months} mois`}</dd></div>
-          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">Début</dt><dd>{fmt(start)}</dd></div>
-          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">{legallyExtended ? "Fin prolongée" : "Fin"}</dt><dd>{fmt(w.end)}</dd></div>
-          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">Temps restant</dt><dd>{remaining < 0 ? "Expirée" : `${remaining} jour${remaining > 1 ? "s" : ""}`}</dd></div>
+          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">{legallyExtended ? "Durée initiale" : "Durée"}</dt><dd>{duration}</dd></div>
+          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">Début</dt><dd>{start ? fmt(start) : "Non renseigné"}</dd></div>
+          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">{legallyExtended ? "Fin prolongée" : "Fin"}</dt><dd>{w.end ? fmt(w.end) : "Sans échéance déterminée"}</dd></div>
+          <div className="flex flex-wrap justify-between gap-x-3"><dt className="text-muted-foreground">Temps restant</dt><dd>{remaining === null ? "—" : remaining < 0 ? "Expirée" : `${remaining} jour${remaining > 1 ? "s" : ""}`}</dd></div>
           <div className="pt-2"><dt className="text-xs text-muted-foreground">{w.key === "repair" ? "Réparateur" : "Organisme responsable"}</dt><dd className="break-words">{detail.provider || (w.key === "base" || w.key === "store" ? item.store : w.key === "brand" || w.key === "constructor" ? item.brand : null) || "Non renseigné"}</dd></div>
         </dl>
         {detail.conditions && <p className="mt-3 whitespace-pre-wrap break-words text-xs text-muted-foreground">{detail.conditions}</p>}
-        {w.key !== "base" && <WarrantyDetailsEditor item={item} warrantyKey={w.key} />}
+        {w.key !== "base" && commercial?.state === "recorded" && commercial.source === "legacy" && <WarrantyDetailsEditor item={item} warrantyKey={w.key} />}
+        {w.key !== "base" && commercial?.state === "recorded" && commercial.source === "custom" && <p className="mt-2 text-xs text-muted-foreground">Durée personnalisée : modification depuis un formulaire compatible uniquement.</p>}
       </article>;
     })}
     {showHiddenDefect && <article className="min-w-0 rounded-lg border bg-card p-4">
