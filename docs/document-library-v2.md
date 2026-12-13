@@ -1,0 +1,36 @@
+# Mes Garanties — Bibliothèque indépendante et corbeille (conception, non déployée)
+
+Ce document décrit un lot ultérieur, distinct des migrations validées 0025–0031. Il ne contient pas de SQL exécutable et ne change ni les tables existantes ni les règles RLS.
+
+## 1. Premier incrément livré dans la branche d'audit
+
+Bibliothèque de justificatifs en lecture seule : lecture des fiches accessibles par lots de 20, dossiers receipts paginés (500 entrées maximum par dossier, avertissement au plafond), recherche sur les résultats chargés, filtre PDF/image/autre et statut de garantie, téléchargement de l'original avec vérification d'accès avant et après. Les fichiers dérivés OCR ne sont pas présentés comme des originaux. Les dossiers illisibles sont signalés, jamais traités comme preuve d'absence. Cette vue n'est pas encore une base documentaire indépendante et ne récupère pas les documents historiques orphelins.
+
+## 2. Modèle cible (à prototyper sur base locale et données fictives)
+
+- Document : identifiant immuable, nom d'origine, taille, type validé, empreinte SHA-256, état de chargement, emplacement opaque, propriétaire vérifié et périmètre explicite personnel ou foyer. Stockage privé séparé des chemins des objets. Un document peut exister sans être classé.
+- Liaison document–objet : plusieurs objets par document et plusieurs documents par objet ; création et retrait contrôlés côté serveur. Un lien n'élargit jamais les droits de lecture du document. Les périmètres doivent être compatibles ; un document privé lié à un objet partagé ne devient pas partagé automatiquement.
+- Corbeille : archivage logique et restauration. La suppression d'un objet retire seulement ses liens ; les documents restent dans la bibliothèque. La mise en corbeille d'un document ne touche pas aux objets ; le retrait d'un lien n'efface aucun octet.
+- Conservation : proposer un délai de récupération (par exemple 30 jours) à valider avec la politique de confidentialité et les obligations d'effacement. Pas de purge automatique dans le premier prototype. Suppression définitive explicite, autorisée et journalisée ; prévoir les demandes d'effacement sans délai injustifié.
+- Rôles foyer : propriétaire/admin, membre autorisé, lecture seule. Pas de droit d'édition ou de suppression déduit de la seule visibilité. Recalculer les autorisations à chaque opération. Le départ d'un membre révoque immédiatement les accès serveur, sans prétendre effacer une copie déjà téléchargée.
+- Téléversement en deux étapes : enregistrement d'intention vérifié, upload vers chemin réservé, validation de la taille/empreinte, confirmation côté serveur. Réconciliation des états interrompus, reprise idempotente et verrouillage en concurrence. Aucun fichier n'est effacé sur une simple erreur réseau.
+- Dédoublonnage : par empreinte exacte et taille dans un même périmètre autorisé, jamais global entre foyers. Même contenu et noms différents ne signifient pas nécessairement même usage. Demander confirmation avant de fusionner ; conserver les provenances.
+- Pas de chemin utilisateur utilisé comme chemin de stockage, pas de bucket public, pas de clé serveur dans le navigateur, pas de métadonnée modifiable par l'utilisateur comme source d'autorisation.
+
+## 3. Reprise des justificatifs historiques
+
+Avant tout transfert : inventaire chiffré, liste des fichiers d'origine et empreintes sur copie protégée. Import idempotent sans suppression de la source ; comparaison des octets et des accès par compte ; nouvelle écriture capturée ou pause explicitement autorisée pendant la bascule. Les 7 cas sans objet reconnu sont conservés dans une quarantaine privée réservée à l'opérateur autorisé jusqu'à preuve du propriétaire et du rattachement. Ni nom similaire ni date/poids suffisent à attribuer un fichier. Ne jamais les exposer dans la bibliothèque d'un foyer sans preuve.
+
+## 4. Recette obligatoire avant choix de migration
+
+- A peut lire son document ; B hors foyer ne peut ni lister, ni télécharger, ni lier, ni restaurer ; tester toutes les routes et le stockage directement sous JWT utilisateurs.
+- A ne peut attribuer un document à B, ni le déplacer vers un autre foyer non autorisé ; un lecteur ne peut modifier, purger ni inviter.
+- Une facture liée à deux objets survit au retrait d'un lien, à la suppression de l'autre objet et à la restauration ; aucun doublon de fichiers ni fuite entre foyers.
+- Upload annulé/interrompu, retry, deux uploads simultanés et purge simultanée : opérations cohérentes et récupérables, preuve de l'absence de perte.
+- Sortie du foyer et changement de formule : accès conforme aux droits, documents conservés, export des documents encore autorisés.
+- Vérification par hash, taille, identifiants, relations et nombre de fichiers avant et après restauration ; test de montée en charge, quotas, sauvegarde et retour arrière.
+- Tester les fonctions d'administration sur copie isolée et les politiques SQL avec pgTAP. Auditer le schéma et les permissions, vérifier la réversibilité et le traitement des écritures récentes. Aucun déploiement, nouveau numéro de migration Drizzle ou import de fichiers réels à ce stade.
+
+## 5. Séparation de la publication
+
+Conserver la branche de sortie et le build 8. Ne pas ajouter la conception à la migration actuellement bloquée. L'implémentation du nouveau modèle, les tests SQL et le transfert des fichiers réels nécessitent un lot séparé et une décision de mise en service explicite.

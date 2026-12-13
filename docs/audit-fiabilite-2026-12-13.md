@@ -22,3 +22,8 @@ Ce lot est distinct du candidat App Store déjà préparé. Il ne contient aucun
 7. **Publication** : compléter CGV, confidentialité, médiation et preuves des fournisseurs effectifs. Les connexions Apple et Lovable sur la cible indépendante doivent être réellement validées. Aucun transfert, aucun achat, aucune mise en service ou soumission n'est autorisé par cette branche.
 
 Les changements structurants de schéma seront préparés séparément du lot de sortie 0025–0031 ; ne pas générer ni appliquer une migration 0032 par l'agent Lovable.
+
+## Incréments suivants
+
+- Copie de secours ZIP locale, sélection explicite, contrôle des droits et des tailles. Tests automatisés : 421/421 avant la bibliothèque. Pas de changement de schéma.
+- Bibliothèque de justificatifs en lecture seule et conception de la bibliothèque indépendante/corbeille : voir `docs/document-library-v2.md`. La reprise des fichiers orphelins et le modèle relationnel restent à implémenter et tester.
