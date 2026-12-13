@@ -178,14 +178,67 @@ const duplicate=await files(service).upload("documents/"+pending,sharedBytes,{co
 check(duplicate.error!==null,"second upload cannot overwrite existing original");
 await expectBytes(a.client,pending,pendingBytes,"duplicate upload leaves first verified bytes intact");
 
+// Concurrent retries against the same reserved ID. The private storage API must
+// never overwrite the first successful upload, even if its competitor has different bytes.
+const racingId=randomUUID();
+const candidates=[await pdf("import concurrent A"),await pdf("import concurrent B")];
+const competingUploads=await Promise.all(candidates.map(bytes =>
+  files(service).upload("documents/"+racingId,bytes,{contentType:"application/pdf",upsert:false})
+));
+const winners=competingUploads.flatMap((result,index)=>result.error?[]:[index]);
+check(winners.length===1,"exactly one simultaneous upload wins the reserved path");
+const winningBytes=candidates[winners[0]];
+const losingBytes=candidates[1-winners[0]];
+await expectBytes(service,racingId,winningBytes,"concurrent upload cannot overwrite winning bytes");
+await denyBytes(a.client,racingId,"concurrent upload is private until registration");
+check(!(await registerVerified(racingId,a.id,H,"concurrent.pdf",losingBytes)),"losing bytes cannot be registered as the original");
+const competingRegistrations=await Promise.all([
+  registerVerified(racingId,a.id,H,"concurrent.pdf",winningBytes),
+  registerVerified(racingId,a.id,H,"concurrent.pdf",winningBytes)
+]);
+check(competingRegistrations.filter(Boolean).length===1,"concurrent verification creates exactly one metadata record");
+check((await list(a.client,"library",racingId)).length===1,"retry race exposes exactly one document");
+await expectBytes(a.client,racingId,winningBytes,"registered winner has intact bytes");
+
+// Repeated trash requests must not reset the retention clock. Repeated restores
+// must not duplicate metadata, links or physical files.
+const trashRace=await Promise.all([
+  setTrash(a.client,"documents",racingId,"2000-01-01T00:00:00Z"),
+  setTrash(e.client,"documents",racingId,"2001-01-01T00:00:00Z")
+]);
+check(trashRace.every(rows=>rows.length===1) &&
+  trashRace[0][0].trashed_at===trashRace[1][0].trashed_at,
+  "concurrent trash requests retain one server-generated timestamp");
+await denyBytes(b.client,racingId,"trashed concurrent import inaccessible to household member");
+await expectBytes(service,racingId,winningBytes,"trash race preserves original bytes");
+const restoreRace=await Promise.all([
+  setTrash(a.client,"documents",racingId,null),
+  setTrash(e.client,"documents",racingId,null)
+]);
+check(restoreRace.every(rows=>rows.length===1 && rows[0].trashed_at===null),
+  "concurrent restores converge on one active state");
+check((await list(a.client,"library",racingId)).length===1 &&
+  (await list(a.client,"document_trash",racingId)).length===0,
+  "concurrent restoration leaves one active record and no trash record");
+await expectBytes(c.client,racingId,winningBytes,"restored concurrent import retains exact original bytes");
+
+// A foreign household cannot mint a signed URL, even knowing the exact key.
+// Previously issued signed links have a separate expiry/revocation risk and are
+// intentionally not asserted to be immediately revocable.
+const foreignSigned=await files(d.client).createSignedUrl("documents/"+racingId,30);
+check(foreignSigned.error!==null,"foreign household cannot create a signed download URL");
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
 await denyBytes(b.client,shared,"removed member loses byte access using same JWT");
 await denyBytes(b.client,member,"removed member loses shared original even if uploader");
+const removedSigned=await files(b.client).createSignedUrl("documents/"+racingId,30);
+check(removedSigned.error!==null,"removed member cannot mint a new signed download URL using old JWT");
+await denyBytes(b.client,racingId,"removed member loses access to concurrently restored original");
 check((await list(b.client,"library")).length===0,"removed member loses shared metadata");
 await expectBytes(a.client,member,memberBytes,"owner can still retrieve member's previously shared original");
 
 const all=ok(await db("documents").select("id,byte_size,sha256"),"verify all metadata");
-check(all.length===5,"all five original records preserved");
+check(all.length===6,"all six original records preserved");
 for(const doc of all) {
   const original=await readOriginal(service,doc.id);
   assert.ok(original && original.length===doc.byte_size && hash(original)===doc.sha256,"original integrity after scenarios");
