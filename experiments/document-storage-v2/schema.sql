@@ -375,4 +375,156 @@ REVOKE EXECUTE ON FUNCTION mg_doc_lab.valid_civil_date(text),mg_doc_lab.valid_co
 GRANT EXECUTE ON FUNCTION mg_doc_lab.valid_civil_date(text),mg_doc_lab.valid_commercial_term(jsonb),
   mg_doc_lab.save_commercial_terms(uuid,uuid,bigint,jsonb) TO service_role;
 
+
+-- LAB ONLY. Extend the same revision and journal to selected item fields.
+ALTER TABLE mg_doc_lab.warranty_records ADD COLUMN price numeric(12,2) CHECK(price>=0),
+  ADD COLUMN order_date date, ADD COLUMN order_number text,
+  ADD COLUMN repairs jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(repairs)='array');
+
+-- Lock the item and current membership before any privileged mutation. The
+-- caller is the trusted fixture which derives p_actor from the verified JWT.
+CREATE FUNCTION mg_doc_lab.lock_managed_active_item(p_actor uuid,p_item uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $itemfn$
+DECLARE i mg_doc_lab.items%ROWTYPE; role_name text;
+BEGIN
+  IF p_actor IS NULL THEN RETURN false; END IF;
+  SELECT * INTO i FROM mg_doc_lab.items WHERE id=p_item FOR SHARE;
+  IF NOT FOUND OR i.trashed_at IS NOT NULL THEN RETURN false; END IF;
+  IF i.household_id IS NULL THEN RETURN i.owner_id=p_actor; END IF;
+  SELECT m.role INTO role_name FROM mg_doc_lab.members m
+    WHERE m.household_id=i.household_id AND m.user_id=p_actor FOR SHARE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  RETURN role_name IN ('owner','admin') OR (role_name='member' AND i.owner_id=p_actor);
+END $itemfn$;
+
+CREATE FUNCTION mg_doc_lab.save_item_fields(p_actor uuid,p_item uuid,p_revision bigint,p_changes jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $itemfn$
+DECLARE
+  old_row mg_doc_lab.warranty_records%ROWTYPE;
+  new_row mg_doc_lab.warranty_records%ROWTYPE;
+  entry record; repair jsonb; repair_id text;
+  next_price numeric(12,2); next_purchase date; next_order date; next_number text; next_repairs jsonb;
+  journal jsonb := '[]'::jsonb;
+BEGIN
+  IF p_revision IS NULL OR p_revision<0 OR p_revision>=9007199254740991
+    OR jsonb_typeof(p_changes) IS DISTINCT FROM 'object' OR p_changes='{}'::jsonb
+    OR NOT mg_doc_lab.lock_managed_active_item(p_actor,p_item) THEN RETURN NULL; END IF;
+  SELECT * INTO old_row FROM mg_doc_lab.warranty_records WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR old_row.revision<>p_revision THEN RETURN NULL; END IF;
+  next_price:=old_row.price; next_purchase:=old_row.purchase_date;
+  next_order:=old_row.order_date; next_number:=old_row.order_number; next_repairs:=old_row.repairs;
+  FOR entry IN SELECT key,value FROM jsonb_each(p_changes) ORDER BY key LOOP
+    IF entry.key='price' THEN
+      IF entry.value='null'::jsonb THEN next_price:=NULL;
+      ELSIF jsonb_typeof(entry.value)='number' AND (entry.value#>>'{}') ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$'
+      THEN next_price:=(entry.value#>>'{}')::numeric;
+      ELSE RETURN NULL; END IF;
+      IF next_price IS DISTINCT FROM old_row.price THEN
+        journal:=journal||jsonb_build_array(jsonb_build_object('key','price','before',old_row.price,'after',next_price));
+      END IF;
+    ELSIF entry.key='purchase_date' THEN
+      IF jsonb_typeof(entry.value) IS DISTINCT FROM 'string' OR
+        NOT mg_doc_lab.valid_civil_date(entry.value#>>'{}') THEN RETURN NULL; END IF;
+      next_purchase:=(entry.value#>>'{}')::date;
+      IF next_purchase IS DISTINCT FROM old_row.purchase_date THEN
+        journal:=journal||jsonb_build_array(jsonb_build_object('key','purchase_date','before',old_row.purchase_date,'after',next_purchase));
+      END IF;
+    ELSIF entry.key='order_date' THEN
+      IF entry.value='null'::jsonb THEN next_order:=NULL;
+      ELSIF jsonb_typeof(entry.value)='string' AND mg_doc_lab.valid_civil_date(entry.value#>>'{}')
+      THEN next_order:=(entry.value#>>'{}')::date;
+      ELSE RETURN NULL; END IF;
+      IF next_order IS DISTINCT FROM old_row.order_date THEN
+        journal:=journal||jsonb_build_array(jsonb_build_object('key','order_date','before',old_row.order_date,'after',next_order));
+      END IF;
+    ELSIF entry.key='order_number' THEN
+      IF entry.value='null'::jsonb THEN next_number:=NULL;
+      ELSIF jsonb_typeof(entry.value)='string' AND length(btrim(entry.value#>>'{}')) BETWEEN 1 AND 200
+      THEN next_number:=btrim(entry.value#>>'{}');
+      ELSE RETURN NULL; END IF;
+      IF next_number IS DISTINCT FROM old_row.order_number THEN
+        -- Never duplicate private reference values in the permanent journal.
+        journal:=journal||jsonb_build_array(jsonb_build_object('key','order_number','changed',true));
+      END IF;
+    ELSIF entry.key='add_repair' THEN
+      repair:=entry.value;
+      IF jsonb_typeof(repair) IS DISTINCT FROM 'object' OR
+        repair-ARRAY['id','type','returnDate','amount']::text[]<>'{}'::jsonb OR
+        jsonb_typeof(repair->'id') IS DISTINCT FROM 'string' OR
+        jsonb_typeof(repair->'type') IS DISTINCT FROM 'string' OR
+        jsonb_typeof(repair->'returnDate') IS DISTINCT FROM 'string' THEN RETURN NULL; END IF;
+      repair_id:=repair->>'id';
+      IF repair_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' OR
+        repair->>'type' NOT IN ('legal','commercial','paid','replacement','other') OR
+        NOT mg_doc_lab.valid_civil_date(repair->>'returnDate') THEN RETURN NULL; END IF;
+      IF repair?'amount' THEN
+        IF jsonb_typeof(repair->'amount') IS DISTINCT FROM 'number' OR
+          (repair->>'amount') !~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' THEN RETURN NULL; END IF;
+      END IF;
+      IF jsonb_array_length(next_repairs)>=500 OR EXISTS
+        (SELECT 1 FROM jsonb_array_elements(next_repairs) r WHERE r->>'id'=repair_id) THEN RETURN NULL; END IF;
+      next_repairs:=next_repairs||jsonb_build_array(repair);
+      journal:=journal||jsonb_build_array(jsonb_build_object('key','repair_added','repairId',repair_id,'type',repair->>'type'));
+    ELSE RETURN NULL; END IF;
+  END LOOP;
+  IF journal='[]'::jsonb THEN RETURN NULL; END IF;
+  UPDATE mg_doc_lab.warranty_records SET revision=old_row.revision+1,
+    price=next_price,purchase_date=next_purchase,order_date=next_order,order_number=next_number,repairs=next_repairs
+    WHERE id=p_item AND revision=p_revision RETURNING * INTO new_row;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO mg_doc_lab.warranty_history(item_id,revision,actor_id,changes)
+    VALUES(p_item,new_row.revision,p_actor,journal);
+  RETURN to_jsonb(new_row);
+END $itemfn$;
+
+-- Document links are journaled without copying filenames, content, or paths.
+-- Existing untracked laboratory objects retain their previous test behavior.
+ALTER POLICY link_create ON mg_doc_lab.links WITH CHECK (
+  mg_doc_lab.can_manage_link(document_id,item_id,scope_key) AND
+  NOT EXISTS (SELECT 1 FROM mg_doc_lab.warranty_records w WHERE w.id=links.item_id));
+ALTER POLICY link_remove ON mg_doc_lab.links USING (
+  mg_doc_lab.can_manage_link(document_id,item_id,scope_key) AND
+  NOT EXISTS (SELECT 1 FROM mg_doc_lab.warranty_records w WHERE w.id=links.item_id));
+
+CREATE FUNCTION mg_doc_lab.save_item_document_link(p_actor uuid,p_item uuid,p_revision bigint,p_document uuid,p_attach boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $itemfn$
+DECLARE
+  old_row mg_doc_lab.warranty_records%ROWTYPE; new_row mg_doc_lab.warranty_records%ROWTYPE;
+  i mg_doc_lab.items%ROWTYPE; d mg_doc_lab.documents%ROWTYPE; role_name text;
+BEGIN
+  IF p_revision IS NULL OR p_revision<0 OR p_revision>=9007199254740991 OR p_attach IS NULL
+    OR NOT mg_doc_lab.lock_managed_active_item(p_actor,p_item) THEN RETURN NULL; END IF;
+  SELECT * INTO i FROM mg_doc_lab.items WHERE id=p_item;
+  SELECT * INTO d FROM mg_doc_lab.documents WHERE id=p_document FOR SHARE;
+  IF NOT FOUND OR d.trashed_at IS NOT NULL OR d.scope_key<>i.scope_key THEN RETURN NULL; END IF;
+  IF d.household_id IS NULL THEN
+    IF d.owner_id IS DISTINCT FROM p_actor THEN RETURN NULL; END IF;
+  ELSE
+    SELECT m.role INTO role_name FROM mg_doc_lab.members m
+      WHERE m.household_id=d.household_id AND m.user_id=p_actor FOR SHARE;
+    IF NOT FOUND OR NOT (role_name IN ('owner','admin') OR (role_name='member' AND d.owner_id=p_actor)) THEN RETURN NULL; END IF;
+  END IF;
+  SELECT * INTO old_row FROM mg_doc_lab.warranty_records WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR old_row.revision<>p_revision THEN RETURN NULL; END IF;
+  IF p_attach THEN
+    INSERT INTO mg_doc_lab.links(document_id,item_id,scope_key) VALUES(p_document,p_item,i.scope_key) ON CONFLICT DO NOTHING;
+  ELSE
+    DELETE FROM mg_doc_lab.links WHERE document_id=p_document AND item_id=p_item;
+  END IF;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  UPDATE mg_doc_lab.warranty_records SET revision=old_row.revision+1
+    WHERE id=p_item AND revision=p_revision RETURNING * INTO new_row;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Revision changed during locked link mutation'; END IF;
+  INSERT INTO mg_doc_lab.warranty_history(item_id,revision,actor_id,changes) VALUES
+    (p_item,new_row.revision,p_actor,jsonb_build_array(jsonb_build_object(
+      'key',CASE WHEN p_attach THEN 'document_attached' ELSE 'document_detached' END,'documentId',p_document)));
+  RETURN to_jsonb(new_row);
+END $itemfn$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.lock_managed_active_item(uuid,uuid),
+  mg_doc_lab.save_item_fields(uuid,uuid,bigint,jsonb),
+  mg_doc_lab.save_item_document_link(uuid,uuid,bigint,uuid,boolean) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_managed_active_item(uuid,uuid),
+  mg_doc_lab.save_item_fields(uuid,uuid,bigint,jsonb),
+  mg_doc_lab.save_item_document_link(uuid,uuid,bigint,uuid,boolean) TO service_role;
+
 NOTIFY pgrst, 'reload schema';

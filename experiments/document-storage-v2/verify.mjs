@@ -404,7 +404,62 @@ check((await saveCommercialChanges(termsGateway(b),memberBaseline,{constructor:s
 const memberAfter=await readWarranty(b.client,IB);
 check((await historyFor(a.client,IB))[0].actor_id===b.id,"journal attributes own shared item edit to its member");
 
+// Extend one shared revision across price, purchase information, warranty
+// edits, repair addition and links. Journal only the allowed fields.
+async function itemMutation(user,name,args){
+  const u=ok(await user.client.auth.getUser(),"verify local user for item change").user;
+  assert.equal(u?.id,user.id);
+  return ok(await rpc(service,name,{...args,p_actor:u.id}),"item mutation");
+}
+const fields=(user,id,revision,changes)=>itemMutation(user,"save_item_fields",{p_item:id,p_revision:revision,p_changes:changes});
+const linkChange=(user,id,revision,document,attach)=>itemMutation(user,"save_item_document_link",{p_item:id,p_revision:revision,p_document:document,p_attach:attach});
+const rev2=await readWarranty(a.client,I1);
+const directFieldRpc=await rpc(b.client,"save_item_fields",{p_actor:a.id,p_item:I1,p_revision:2,p_changes:{price:1}});
+check(directFieldRpc.error!==null,"untrusted client cannot call privileged item mutation");
+check(await fields(b,I1,2,{price:1})===null&&await fields(c,I1,2,{price:1})===null&&await fields(d,I1,2,{price:1})===null,"item edits follow current owner, admin and household role");
+check(await fields(a,I1,2,{price:-1})===null&&await fields(a,I1,2,{price:1.234})===null&&await fields(a,I1,2,{purchase_date:"2026-02-31"})===null,"server rejects invalid price and dates");
+check(await fields(a,I1,2,{price:50,warranty_months:99})===null,"unknown field rejects entire mixed edit");
+check((await readWarranty(a.client,I1)).revision===2&&(await historyFor(a.client,I1)).length===2,"invalid and unauthorized edits create no history");
+const info=await fields(a,I1,2,{price:149.90,purchase_date:"2026-01-03",order_date:"2026-01-02",order_number:"SYNTHETIC-PRIVATE-REFERENCE"});
+check(info?.revision===3&&Number(info.price)===149.9&&info.purchase_date==="2026-01-03"&&info.order_date==="2026-01-02","purchase fields and price save atomically");
+check(info.warranty_months===24&&info.warranty_details.commercial_terms_v1.store.months===6,"item edit preserves recorded warranty terms");
+let audit=await historyFor(a.client,I1);
+const infoEvent=audit[2];
+check(infoEvent.actor_id===a.id&&infoEvent.revision===3&&infoEvent.changes.some(x=>x.key==="price"&&x.before===null&&Number(x.after)===149.9),"price history records actor and exact previous and new amount");
+check(infoEvent.changes.some(x=>x.key==="purchase_date"&&x.before==="2026-01-01"&&x.after==="2026-01-03")&&infoEvent.changes.some(x=>x.key==="order_number"&&x.changed===true)&&!JSON.stringify(infoEvent).includes("SYNTHETIC-PRIVATE-REFERENCE"),"purchase history records dates but not private order reference");
+check(await fields(a,I1,3,{price:149.90})===null&&(await historyFor(a.client,I1)).length===3,"unchanged values do not create misleading history");
+check((await saveCommercialChanges(termsGateway(a),rev2,{repair:sixMonths},signal())).status==="conflict","stale warranty editor cannot overwrite later item edit");
+const raceBase=await readWarranty(a.client,I1);
+const fieldRace=await Promise.all([fields(a,I1,3,{price:175}),saveCommercialChanges(termsGateway(e),raceBase,{extension:sixMonths},signal())]);
+check(Number(fieldRace[0]!==null)+Number(fieldRace[1].status==="saved")===1&&(await readWarranty(a.client,I1)).revision===4,"item edit and warranty edit share one concurrency lock");
+const repairId=randomUUID();
+const repairEntry={id:repairId,type:"paid",returnDate:"2026-10-01",amount:25};
+check(await fields(a,I1,4,{add_repair:{...repairEntry,returnDate:"2026-02-30"}})===null,"invalid repair date rejected");
+const repairSave=await fields(e,I1,4,{add_repair:repairEntry});
+check(repairSave?.revision===5&&repairSave.repairs.length===1&&repairSave.repairs[0].id===repairId,"repair addition saved with same revision");
+audit=await historyFor(a.client,I1);
+check(audit[4].actor_id===e.id&&audit[4].changes[0].key==="repair_added"&&audit[4].changes[0].repairId===repairId,"repair history records event and authenticated author");
+check(await fields(a,I1,5,{add_repair:repairEntry})===null,"duplicate repair addition does not create second event");
+const rawLink=await table(a.client,"links").insert({document_id:shared,item_id:I1,scope_key:"h:"+H});
+check(rawLink.error!==null,"tracked item cannot bypass journal through direct link creation");
+check(await linkChange(a,I1,5,personal,true)===null&&await linkChange(d,I1,5,shared,true)===null,"link update refuses private or unauthorized document scope");
+const attached=await linkChange(a,I1,5,shared,true);
+check(attached?.revision===6&&(await list(a.client,"links")).some(x=>x.document_id===shared&&x.item_id===I1),"document link and history commit together");
+audit=await historyFor(a.client,I1);
+check(audit[5].changes[0].key==="document_attached"&&audit[5].changes[0].documentId===shared&&!JSON.stringify(audit[5]).includes("facture-commune.pdf"),"attachment history stores opaque ID, not filename");
+await table(a.client,"links").delete().eq("document_id",shared).eq("item_id",I1);
+check((await list(a.client,"links")).some(x=>x.document_id===shared&&x.item_id===I1),"direct unlink cannot bypass tracked journal");
+check(await linkChange(a,I1,5,shared,false)===null,"stale unlink refused");
+check((await linkChange(e,I1,6,shared,false))?.revision===7,"admin can unlink with current revision");
+await expectBytes(a.client,shared,sharedBytes,"journaled unlink preserves exact original PDF");
+audit=await historyFor(a.client,I1);
+check(audit.length===7&&audit[6].changes[0].key==="document_detached"&&audit[6].actor_id===e.id,"unlink history and prior events remain intact");
+check((await historyFor(d.client,I1)).length===0,"extended journal remains private across households");
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check(await fields(b,IB,memberAfter.revision,{price:10})===null,"removed member cannot mutate item fields using previous session");
+check(await linkChange(b,IB,memberAfter.revision,member,true)===null,"removed member cannot attach documents");
+
 check((await saveCommercialChanges(termsGateway(b),memberAfter,{store:sixMonths},signal())).status==="conflict","membership revocation denies warranty mutation using old JWT");
 check((await historyFor(b.client,IB)).length===0,"revoked member loses history access");
 check((await historyFor(a.client,IB)).length===1,"revoked attempt adds no history and keeps previous event");
