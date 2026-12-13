@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
+import { createLabItemHistoryGateway } from "./history-gateway.ts";
+import { projectHistoryPage } from "../../src/lib/item-history.ts";
 import { createLabDocumentReuse } from "./duplicate-gateway.mjs";
 import { saveCommercialChanges } from "../../src/lib/commercial-warranty-save.ts";
 import { runWithReceiptBudget } from "../../src/lib/receipt-budget-gate.server.ts";
@@ -292,7 +294,20 @@ const signal=()=>new AbortController().signal;
 async function gatewayFor(user,extra={}){
   const session=ok(await user.client.auth.getSession(),"local user session").session;
   assert.ok(session?.access_token);
-  return createLabTrashGateway({api,anonKey:config.ANON_KEY,accessToken:session.access_token,expectedUserId:user.id,...extra});
+  // Server-only fixture: authenticate the supplied fixed JWT independently;
+  // never derive the actor from the entry or from a caller-selected user ID.
+  const restoreTrackedItem=async(entry,accessToken,signal)=>{
+    signal.throwIfAborted();
+    const verified=ok(await service.auth.getUser(accessToken),"verify restoration JWT").user;
+    signal.throwIfAborted();
+    if(!verified?.id)return null;
+    const saved=ok(await rpc(service,"save_tracked_item_trash",{
+      p_actor:verified.id,p_item:entry.id,p_revision:entry.revision,p_trash:false,p_expected_trash:entry.trashedAt
+    }),"restore tracked item");
+    signal.throwIfAborted();
+    return saved;
+  };
+  return createLabTrashGateway({api,anonKey:config.ANON_KEY,accessToken:session.access_token,expectedUserId:user.id,restoreTrackedItem,...extra});
 }
 const [ownerGateway,memberGateway,readerGateway,outsideGateway,adminGateway]=await Promise.all([a,b,c,d,e].map(u=>gatewayFor(u)));
 const itemTrash=await setTrash(a.client,"items",I1,"2000-01-01T00:00:00Z");
@@ -483,11 +498,65 @@ await expectBytes(b.client,shared,sharedBytes,"tracked item trash does not erase
 check(await fields(a,I1,11,{price:1})===null,"trashed item cannot be edited");
 check((await setTrash(a.client,"items",I1,null)).length===0,"direct tracked item restore cannot bypass journal");
 check(await trashItem(a,I1,10,false,journalTrash.trashed_at)===null&&await trashItem(a,I1,11,false,"2000-01-01T00:00:00Z")===null,"stale revision or timestamp prevents tracked restoration");
-const restorationRace=await Promise.all([trashItem(a,I1,11,false,journalTrash.trashed_at),trashItem(e,I1,11,false,journalTrash.trashed_at)]);
-check(restorationRace.filter(Boolean).length===1&&restorationRace.find(Boolean).revision===12,"only one concurrent tracked restoration succeeds");
+const trackedEntry=(await ownerGateway.list(signal())).entries.find(x=>x.id===I1&&x.kind==="item");
+assert.ok(trackedEntry);
+check(trackedEntry.revision===11&&trackedEntry.trashedAt===journalTrash.trashed_at,"UI gateway lists exact tracked revision and timestamp");
+check((await adminGateway.list(signal())).entries.some(x=>x.id===I1&&x.revision===11),"authorized admin sees same tracked trash revision");
+check(!(await readerGateway.list(signal())).entries.some(x=>x.id===I1),"tracked trash listing excludes unauthorized reader");
+check((await ownerGateway.restore({id:I1,kind:"item",trashedAt:trackedEntry.trashedAt},signal())).status==="not_available","missing revision cannot downgrade a tracked item to legacy restore");
+check((await ownerGateway.restore({...trackedEntry,revision:10},signal())).status==="not_available","UI gateway rejects stale tracked revision");
+check((await ownerGateway.restore({...trackedEntry,trashedAt:"2000-01-01T00:00:00Z"},signal())).status==="not_available","UI gateway rejects stale tracked timestamp");
+for(const g of [memberGateway,readerGateway,outsideGateway]){
+  check((await g.restore(trackedEntry,signal())).status==="not_available","journaled restoration independently denies unauthorized actor");
+}
+const restorationRace=await Promise.all([ownerGateway.restore(trackedEntry,signal()),adminGateway.restore(trackedEntry,signal())]);
+check(restorationRace.filter(x=>x.status==="restored").length===1&&restorationRace.find(x=>x.status==="restored").revision===12,"only one concurrent UI tracked restoration succeeds");
+check((await ownerGateway.restore(trackedEntry,signal())).status==="not_available","already restored tracked confirmation cannot replay");
 check((await historyFor(a.client,I1)).length===12&&(await historyFor(a.client,I1))[11].changes[0].key==="item_restored","restoration adds exactly one journal event");
 check((await list(a.client,"links")).some(x=>x.document_id===shared&&x.item_id===I1),"tracked restore revives original association");
 await expectBytes(a.client,shared,sharedBytes,"tracked item restore preserves identical PDF bytes");
+
+// The real read-only history adapter consumes the same journal as the
+// restoration transaction; only a fixed end-user token is used for reads.
+async function historyGatewayFor(user,extra={}){
+  const session=ok(await user.client.auth.getSession(),"local history session").session;
+  assert.ok(session?.access_token);
+  return createLabItemHistoryGateway({api,anonKey:config.ANON_KEY,accessToken:session.access_token,expectedUserId:user.id,...extra});
+}
+const [ownerHistory,memberHistory,readerHistory,outsideHistory]=await Promise.all([a,b,c,d].map(u=>historyGatewayFor(u)));
+const timeline=await ownerHistory.list(I1,signal());
+const projected=projectHistoryPage(timeline.rows,I1,timeline.complete);
+check(projected.complete&&projected.events.length===12&&projected.events[0].revision===12&&projected.events[0].changes[0].key==="item_restored","UI history gateway loads newest journaled restoration and all prior events");
+check(projected.events[0].actorId===((await historyFor(a.client,I1))[11].actor_id),"history display projection preserves authenticated restoration actor");
+check(!JSON.stringify(projected).includes("SYNTHETIC-PRIVATE-REFERENCE")&&!JSON.stringify(projected).includes(shared),"history projection does not expose private reference or document ID");
+const partialHistory=await historyGatewayFor(a,{limit:3});
+const partialTimeline=await partialHistory.list(I1,signal());
+check(!partialTimeline.complete&&partialTimeline.rows.length===3&&partialTimeline.rows[0].revision===12,"UI history gateway indicates truncated newest-first history");
+await assert.rejects(outsideHistory.list(I1,signal()));
+check(true,"foreign household cannot obtain item history even with exact ID");
+await assert.rejects(memberHistory.list(IP,signal()));
+check(true,"history gateway refuses personal item from another account");
+const zeroHistory=await ownerHistory.list(IP,signal());
+check(zeroHistory.complete&&zeroHistory.rows.length===0,"zero revision is a verified empty history");
+await assert.rejects(readerHistory.list(I2,signal()));
+check(true,"untracked item is not presented as verified empty history");
+const cancelledHistory=new AbortController();cancelledHistory.abort();
+await assert.rejects(ownerHistory.list(I1,cancelledHistory.signal));
+check(true,"history gateway rejects cancelled read");
+
+// Additional isolated tracked item to exercise a stale confirmation across
+// membership revocation without changing existing history test fixtures.
+const revokedTrackedItem=randomUUID();
+await insert("items",[{id:revokedTrackedItem,owner_id:b.id,household_id:H,name:"Objet membre suivi"}]);
+await insert("warranty_records",[warrantySeed(revokedTrackedItem)]);
+const beforeRevocationTrash=await trashItem(b,revokedTrackedItem,0,true,null);
+assert.equal(beforeRevocationTrash?.revision,1);
+const revokedTrackedEntry=(await memberGateway.list(signal())).entries.find(x=>x.id===revokedTrackedItem);
+assert.ok(revokedTrackedEntry);
+check(revokedTrackedEntry.revision===1&&(await memberHistory.list(revokedTrackedItem,signal())).rows.length===1,"current member reads own tracked trash and history");
+await assert.rejects(readerHistory.list(revokedTrackedItem,signal()));
+check(true,"reader cannot obtain tracked trashed item history");
+
 
 // Explicit, byte-verified invoice reuse. A shared receipt for five items
 // should remain one physical original, without linking across access scopes.
@@ -655,6 +724,13 @@ check((await simulatedBudgetCall(a,budgetRequest(a,H,"summary"))).status==="comp
 const priorMemberBudgetRequest=budgetRequest(b,H,"summary");
 
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check((await memberGateway.restore(revokedTrackedEntry,signal())).status==="not_available","revoked member cannot restore tracked item from old UI confirmation");
+await assert.rejects(memberHistory.list(revokedTrackedItem,signal()));
+check(true,"revoked member cannot reload previously accessible tracked history");
+check((await ownerGateway.restore(revokedTrackedEntry,signal())).status==="restored","current owner restores tracked former member item");
+const restoredFormerMemberHistory=await ownerHistory.list(revokedTrackedItem,signal());
+check(restoredFormerMemberHistory.rows.length===2&&restoredFormerMemberHistory.rows[0].actor_id===a.id,"former member item journal confirms restoration by current owner");
+
 check((await simulatedBudgetCall(b,priorMemberBudgetRequest)).status==="denied","removed member cannot spend household budget with old JWT");
 
 check((await duplicateMember.search(IB,memberBytes,signal())).matches.length===0,"revoked member loses duplicate search access");

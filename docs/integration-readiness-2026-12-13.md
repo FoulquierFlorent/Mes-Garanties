@@ -54,3 +54,7 @@ Le diff GitHub contre le candidat Apple contient 92 fichiers modifiés ou ajout�
 - Soumettre le lot d'intégration à une validation distincte, sans fusion globale du chantier ni publication automatique.
 
 Les prochaines tâches concrètes sont de réparer le raccordement de la corbeille journalisée et de préparer une matrice des dépendances d'intégration de A et B. Tous les contrôles de cette révision sont limités à des fichiers du dépôt, des tests et des données fictives.
+
+## Incrément de raccordement suivant
+
+Run 49171390643 : le contrôle des 196 fichiers protégés et l'absence de référence au laboratoire dans 204 fichiers runtime sont validés ; TypeScript réussit, mais la configuration globale des tests appelle `window` en environnement Node, empêchant l'exécution des tests de résumé. Le setup est désormais conditionné à un environnement avec navigateur, sans changer les tests jsdom. Le raccordement corbeille/historique candidat ajoute la lecture du timestamp/révision via RLS, la transaction journalisée vérifiant le JWT, le refus de révision absente, et un adaptateur de consultation en lecture seule. La recette couvre les confirmations périmées, la concurrence et le retrait d'adhésion. Les composants et leurs adaptateurs restent non déployés et les données de laboratoire fictives. Les finances « analyse et scan etc » restent à reprendre séparément avec Florent. La nouvelle recette doit réussir avant de déclarer cet incrément validé.

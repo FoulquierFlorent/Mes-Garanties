@@ -47,6 +47,29 @@ describe("candidate document trash interface", () => {
     expect(api.restore).toHaveBeenCalledTimes(1);
     expect(api.restore).toHaveBeenCalledWith({ id: doc.id, kind: "document", trashedAt: doc.trashedAt }, expect.any(AbortSignal));
   });
+  it("sends the exact tracked item revision and checks the next revision in the confirmation", async () => {
+    const tracked: TrashEntry = { ...item, revision: 12 };
+    const api = gateway([tracked,doc]);
+    api.list.mockResolvedValueOnce({entries:[tracked,doc],complete:true}).mockResolvedValueOnce({entries:[doc],complete:true});
+    api.restore.mockResolvedValue({status:"restored",id:tracked.id,kind:"item",trashedAt:null,revision:13});
+    render(<DocumentTrashPanel gateway={api} sessionKey="a" />);
+    fireEvent.click(await screen.findByRole("button",{name:"Restaurer Téléviseur"}));
+    confirm();
+    await screen.findByText("Objet restauré.");
+    expect(api.restore).toHaveBeenCalledWith({id:tracked.id,kind:"item",trashedAt:tracked.trashedAt,revision:12},expect.any(AbortSignal));
+    await waitFor(()=>expect(screen.queryByText(tracked.name)).toBeNull());
+  });
+  it("does not confirm a tracked restoration without the expected next revision", async () => {
+    const tracked: TrashEntry = {...item,revision:12};
+    const api=gateway([tracked]);
+    api.restore.mockResolvedValue({status:"restored",id:tracked.id,kind:"item",trashedAt:null,revision:12});
+    render(<DocumentTrashPanel gateway={api} sessionKey="a" />);
+    fireEvent.click(await screen.findByRole("button",{name:"Restaurer Téléviseur"}));
+    confirm();
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Objet restauré.")).toBeNull();
+    expect(api.list).toHaveBeenCalledTimes(1);
+  });
   it("does not claim success when access or state changed", async () => {
     const api = gateway();
     api.restore.mockResolvedValue({ status: "not_available" });

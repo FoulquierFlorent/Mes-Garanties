@@ -731,4 +731,14 @@ END $budget$;
 REVOKE EXECUTE ON FUNCTION mg_doc_lab.reserve_ai_budget(uuid,uuid,uuid,text,integer) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_doc_lab.reserve_ai_budget(uuid,uuid,uuid,text,integer) TO service_role;
 
+
+-- LAB ONLY: expose the exact item revision to authorized trash readers.
+-- security_invoker applies both item and warranty-record RLS to the join.
+CREATE VIEW mg_doc_lab.item_trash_revision WITH (security_invoker = true) AS
+  SELECT i.id,i.name,i.household_id,i.trashed_at,i.journaled,w.revision
+  FROM mg_doc_lab.items i LEFT JOIN mg_doc_lab.warranty_records w ON w.id=i.id
+  WHERE i.trashed_at IS NOT NULL;
+REVOKE ALL ON mg_doc_lab.item_trash_revision FROM PUBLIC,anon,authenticated;
+GRANT SELECT ON mg_doc_lab.item_trash_revision TO authenticated;
+
 NOTIFY pgrst, 'reload schema';

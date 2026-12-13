@@ -5,6 +5,8 @@ import type { TrashEntry, TrashGateway } from "../../src/components/DocumentTras
 type LabOptions = {
   api: string; anonKey: string; accessToken: string; expectedUserId: string;
   pageSize?: number; maxPages?: number;
+  /** Trusted local server fixture: derives actor from the verified JWT. */
+  restoreTrackedItem?: (entry: {id:string;trashedAt:string;revision:number}, accessToken:string, signal:AbortSignal)=>Promise<unknown>;
 };
 
 export function createLabTrashGateway(options: LabOptions): TrashGateway {
@@ -32,13 +34,14 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
   }
 
   async function loadKind(kind: TrashEntry["kind"], signal: AbortSignal) {
-    const view = kind === "item" ? "item_trash" : "document_trash";
+    const view = kind === "item" ? "item_trash_revision" : "document_trash";
     const nameColumn = kind === "item" ? "name" : "original_name";
     const entries: TrashEntry[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < maxPages; page++) {
       signal.throwIfAborted();
-      let query = schema.from(view).select("id," + nameColumn + ",household_id,trashed_at").order("id").limit(pageSize + 1);
+      const columns = "id," + nameColumn + ",household_id,trashed_at" + (kind === "item" ? ",journaled,revision" : "");
+      let query = schema.from(view).select(columns).order("id").limit(pageSize + 1);
       if (cursor !== null) query = query.gt("id", cursor);
       const { data, error } = await query.abortSignal(signal);
       signal.throwIfAborted();
@@ -50,7 +53,17 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
             typeof row.trashed_at !== "string" ||
             (row.household_id !== null && typeof row.household_id !== "string") ||
             (cursor !== null && row.id <= cursor)) throw Error("Invalid trash row");
-        entries.push({ id: row.id, kind, name, shared: row.household_id !== null, trashedAt: row.trashed_at });
+        let revision: number | undefined;
+        if (kind === "item") {
+          if (row["journaled"] === true && typeof row["revision"] === "number" &&
+              Number.isSafeInteger(row["revision"]) && row["revision"] >= 0 && row["revision"] < Number.MAX_SAFE_INTEGER) {
+            revision = row["revision"];
+          } else if (row["journaled"] !== false || row["revision"] !== null) {
+            throw Error("Inconsistent tracked trash state");
+          }
+        }
+        entries.push({ id: row.id, kind, name, shared: row.household_id !== null, trashedAt: row.trashed_at,
+          ...(revision === undefined ? {} : {revision}) });
         cursor = row.id;
       }
       if (rows.length <= pageSize) return { entries, complete: true };
@@ -71,13 +84,27 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
       await checkUser(signal);
       if (entry.kind !== "item" && entry.kind !== "document") return { status: "not_available" };
       if (!entry.id || !entry.trashedAt || Number.isNaN(Date.parse(entry.trashedAt))) return { status: "not_available" };
+      // Journaled items are restored only through the trusted transaction.
+      // Never downgrade to a direct UPDATE on missing, stale or denied receipts.
+      if (entry.revision !== undefined) {
+        if (entry.kind !== "item" || !Number.isSafeInteger(entry.revision) || entry.revision < 0 ||
+            entry.revision >= Number.MAX_SAFE_INTEGER || !options.restoreTrackedItem) return {status:"not_available"};
+        const result = await options.restoreTrackedItem(
+          {id:entry.id,trashedAt:entry.trashedAt,revision:entry.revision},options.accessToken,signal);
+        signal.throwIfAborted();
+        await checkUser(signal);
+        if (!result || typeof result !== "object") return {status:"not_available"};
+        const row = result as Record<string,unknown>;
+        if(row["id"] !== entry.id || row["trashed_at"] !== null || row["revision"] !== entry.revision+1) return {status:"not_available"};
+        return {status:"restored",id:entry.id,kind:"item",trashedAt:null,revision:entry.revision+1};
+      }
       const table = entry.kind === "item" ? "items" : "documents";
       // One conditional UPDATE under existing RLS. Keep the exact server
       // timestamp rather than rounding it to JS milliseconds. An old dialog,
       // revoked rights, or a concurrent restore returns no updated row.
-      const { data, error } = await schema.from(table).update({ trashed_at: null })
-        .eq("id", entry.id).eq("trashed_at", entry.trashedAt)
-        .select("id,trashed_at").abortSignal(signal);
+      let update = schema.from(table).update({ trashed_at: null }).eq("id", entry.id).eq("trashed_at", entry.trashedAt);
+      if(entry.kind === "item") update=update.eq("journaled",false);
+      const { data, error } = await update.select("id,trashed_at").abortSignal(signal);
       signal.throwIfAborted();
       if (error || !Array.isArray(data)) throw Error("Restoration unavailable");
       await checkUser(signal);

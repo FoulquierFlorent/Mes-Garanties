@@ -5,6 +5,7 @@ class ResizeObserverStub {
   unobserve() {}
   disconnect() {}
 }
+if (typeof window !== "undefined") {
 if (!("ResizeObserver" in window)) {
   Object.defineProperty(window, "ResizeObserver", { writable: true, value: ResizeObserverStub });
 }
@@ -27,3 +28,5 @@ Object.defineProperty(window, "matchMedia", {
     dispatchEvent: () => {},
   }),
 });
+
+}

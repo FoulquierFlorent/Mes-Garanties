@@ -8,16 +8,19 @@ export type TrashEntry = {
   name: string;
   shared: boolean;
   trashedAt: string;
+  /** Present for items whose transitions are journaled by the server. */
+  revision?: number;
 };
 export type TrashPage = { entries: TrashEntry[]; complete: boolean };
 export type RestoreReceipt =
-  | { status: "restored"; id: string; kind: TrashEntry["kind"]; trashedAt: null }
+  | { status: "restored"; id: string; kind: TrashEntry["kind"]; trashedAt: null; revision?: number }
   | { status: "not_available" };
 /** A future trusted adapter must recheck the session, scope and expected
- * trash timestamp on the server. Abort alone is not authorization. */
+ * trash timestamp and, when journaled, the exact revision on the server.
+ * Abort alone is not authorization. */
 export type TrashGateway = {
   list: (signal: AbortSignal) => Promise<TrashPage>;
-  restore: (entry: Pick<TrashEntry, "id" | "kind" | "trashedAt">, signal: AbortSignal) => Promise<RestoreReceipt>;
+  restore: (entry: Pick<TrashEntry, "id" | "kind" | "trashedAt" | "revision">, signal: AbortSignal) => Promise<RestoreReceipt>;
 };
 const entryKey = (entry: TrashEntry) => entry.kind + ":" + entry.id;
 const dateLabel = (value: string) => {
@@ -72,9 +75,10 @@ function TrashSession({ gateway }: { gateway: TrashGateway }) {
     operation.current = controller;
     setBusy(true); setSelected(null); setNotice(""); setError("");
     try {
-      const result = await gateway.restore({ id: entry.id, kind: entry.kind, trashedAt: entry.trashedAt }, controller.signal);
+      const result = await gateway.restore({ id: entry.id, kind: entry.kind, trashedAt: entry.trashedAt, ...(entry.revision === undefined ? {} : { revision: entry.revision }) }, controller.signal);
       if (controller.signal.aborted || !mounted.current) return;
-      const confirmed = result.status === "restored" && result.id === entry.id && result.kind === entry.kind && result.trashedAt === null;
+      const confirmed = result.status === "restored" && result.id === entry.id && result.kind === entry.kind && result.trashedAt === null &&
+        (entry.revision === undefined || (Number.isSafeInteger(entry.revision) && entry.revision >= 0 && result.revision === entry.revision + 1));
       // Never retain potentially stale records if authorization or state changed.
       setPage(null);
       if (!confirmed) {
