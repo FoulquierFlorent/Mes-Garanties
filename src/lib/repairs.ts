@@ -48,3 +48,18 @@ export function adjustedLegalEnd(baseEnd: string | null, repairs: Repair[]): str
 export function partsWarrantyEnd(r: Repair): string | null {
   return r.type === "paid" && r.returnDate && r.partsWarrantyMonths ? addMonths(r.returnDate, r.partsWarrantyMonths) : null;
 }
+
+/** Validate new/edited entries without changing existing legal calculations or history. */
+export function repairInputError(repair: Repair): string | null {
+  const dates = [repair.failureDate, repair.requestDate, repair.dropDate, repair.returnDate];
+  for (const value of dates) {
+    if (!value) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
+      return "Vérifiez les dates de l’intervention.";
+    }
+  }
+  if (repair.returnDate && dates.slice(0, 3).some((value) => value && value > repair.returnDate!)) return "La restitution ne peut pas précéder la panne, la demande ou le dépôt.";
+  if (repair.amount !== undefined && (!Number.isFinite(repair.amount) || repair.amount < 0)) return "Le montant payé doit être positif ou nul.";
+  if (repair.partsWarrantyMonths !== undefined && (!Number.isSafeInteger(repair.partsWarrantyMonths) || repair.partsWarrantyMonths <= 0)) return "Indiquez une durée de réparation en mois entiers positifs.";
+  return null;
+}

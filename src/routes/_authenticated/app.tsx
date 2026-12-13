@@ -15,7 +15,7 @@ import { deleteItemWithFiles } from "@/lib/item-deletion";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
 import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ALERT_OPTIONS, ALERT_PRESETS, type AlertMode, alertDate, warrantyEnd, firstYearReminder, daysLeft, status, itemWarranties, type AlertKey } from "@/lib/warranty";
+import { ALERT_OPTIONS, ALERT_PRESETS, type AlertMode, alertDate, warrantyEnd, firstYearReminderForItem, selectedAlertKeys, daysLeft, status, itemWarranties, type AlertKey } from "@/lib/warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { itemCoverage, StatusBadge } from "@/components/HouseholdUi";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useUserId } from "@/hooks/useUserId";
 import { memberBorderClass } from "@/lib/members";
@@ -36,6 +37,8 @@ import { categoryImage } from "@/lib/category-images";
 import { ReceiptScanner } from "@/components/ReceiptScanner";
 import type { ScanFields } from "@/lib/scan";
 import { InsuranceExport } from "@/components/InsuranceExport";
+import { DocumentBackup } from "@/components/DocumentBackup";
+import { DocumentLibrary } from "@/components/DocumentLibrary";
 import { TitaneExports } from "@/components/TitaneExports";
 import { uploadReceipt } from "@/lib/receipt-upload";
 import { CategoryPicker } from "@/components/CategoryPicker";
@@ -363,7 +366,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 <div className="space-y-2">
                   <Label>Alertes</Label>
                   <div role="radiogroup" aria-label="Mode d'alertes" className="grid grid-cols-2 gap-2">
-                    {([["standard", "Standard", "1 mois et 1 semaine avant"], ["renforcees", "Renforcées", "6 mois, 3 mois, 1 mois, 1 semaine"], ["personnalisees", "Personnalisées", "À choisir"], ["aucune", "Aucune", "Pas d’alerte pour cet objet"]] as const).map(([k, l, d]) => (
+                    {([["standard", "Standard", "1 mois et 1 semaine avant"], ["renforcees", "Renforcées", "6 mois, 3 mois, 1 mois, 1 semaine"], ["personnalisees", "Personnalisées", "À choisir"], ["aucune", "Aucune", "Aucun rappel ni e-mail pour cet objet"]] as const).map(([k, l, d]) => (
                       <button key={k} type="button" role="radio" aria-checked={alertMode === k} onClick={() => { setAlertMode(k); if (k !== "personnalisees") setAlerts(ALERT_PRESETS[k]); }}
                         className={`rounded-lg border p-2.5 text-left text-sm transition-colors ${alertMode === k ? "border-primary bg-secondary" : "bg-background"}`}>
                         <span className="block font-medium">{l}{k === "standard" && <span className="block text-xs font-normal text-muted-foreground">Recommandé</span>}</span>
@@ -377,7 +380,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                       {o.label}
                     </label>
                   ))}
-                  <p className="text-xs text-muted-foreground">Un rappel de fin de première année est toujours affiché. Les alertes sont calculées à partir de la date de fin de chaque garantie.</p>
+                  <p className="text-xs text-muted-foreground">Le rappel de première année apparaît si les alertes sont activées et que la garantie légale dure plus d’un an. Les autres rappels suivent les échéances. Le délai des e-mails se règle dans Foyer.</p>
                 </div>
               </fieldset>
               {!photos.length && !savedItemId && <ProductPhotoSuggestion
@@ -405,6 +408,7 @@ function AppPage() {
   const [query, setQuery] = useState("");
   const [quick, setQuick] = useState<QuickFilter>("tous");
   const [sortDeadline, setSortDeadline] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const today0 = todayISO();
   const filtered = applyQuickFilter(allItems.filter((i) => (!cat || i.category === cat) && matchesSearch(i, query)), quick, today0);
   const items = sortDeadline ? sortByDeadline(filtered, today0) : filtered;
@@ -412,22 +416,29 @@ function AppPage() {
   const usedCats = [...CATEGORIES.filter((c) => allItems.some((i) => i.category === c)), ...Array.from(new Set(allItems.map((i) => i.category))).filter((c) => !CATEGORIES.includes(c))];
   const qc = useQueryClient();
   const today = todayISO();
-  const firstYearItems = items.filter((i) => firstYearReminder(i.purchase_date) === today);
+  const firstYearItems = items.filter((i) => firstYearReminderForItem(i) === today);
   const del = async (id: string) => {
-    const res = await deleteItemWithFiles(id);
-    if (!res.deleted) {
-      toast.error("Impossible de supprimer cet objet.");
-      return;
+    if (deletingId) return;
+    setDeletingId(id);
+    try {
+      const res = await deleteItemWithFiles(id);
+      if (!res.deleted) {
+        const messages = {
+          attachments: "Fiche conservée : elle contient des justificatifs ou photos. Téléchargez-les et gérez-les séparément avant de supprimer la fiche.",
+          storage_unavailable: "Fiche conservée : impossible de vérifier les documents. Réessayez plus tard.",
+          delete_failed: "Impossible de confirmer la suppression de cet objet.",
+        } as const;
+        toast.error(messages[res.reason]);
+        return;
+      }
+      toast.success("Fiche vide supprimée");
+      await qc.invalidateQueries({ queryKey: ["items"] });
+    } finally {
+      setDeletingId(null);
     }
-    if (res.fileCleanupWarning) {
-      toast.message("Objet supprimé. Certains fichiers n’ont pas pu être nettoyés immédiatement.");
-    } else {
-      toast.success("Objet et fichiers associés supprimés");
-    }
-    qc.invalidateQueries({ queryKey: ["items"] });
   };
   const upcoming = items.flatMap((i) => {
-    return itemWarranties(i).flatMap((w) => (i.alerts as AlertKey[]).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
+    return itemWarranties(i).flatMap((w) => selectedAlertKeys(i.alerts).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
       .filter((x) => x.date <= today && x.end >= today);
   });
 
@@ -447,7 +458,16 @@ function AppPage() {
                     </p>
                   </div>
                   {(() => { const c = itemCoverage(i, today); return c.status && <StatusBadge value={c.status} />; })()}
-                  <Button variant="ghost" size="icon" aria-label="Supprimer" onClick={() => del(i.id)}><Trash2 className="h-4 w-4" /></Button>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Supprimer" disabled={deletingId !== null}><Trash2 className="h-4 w-4" /></Button></AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Supprimer cette fiche ?</AlertDialogTitle>
+                        <AlertDialogDescription>La fiche « {i.name} » ne sera supprimée que si aucun justificatif ni photo n'est associé. Les documents ne sont jamais effacés automatiquement par cette action.</AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => void del(i.id)}>Supprimer la fiche vide</AlertDialogAction></AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
                 </div>
                 <div className="mt-2 space-y-1 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2">
                   {itemWarranties(i).map((w) => {
@@ -481,15 +501,15 @@ function AppPage() {
         </div>
         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
       </div>
-      {allItems.length > 0 && <div className="mt-4 space-y-3"><InsuranceExport items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports plan={household?.plan ?? "gratuit"} /></div>}
+      {allItems.length > 0 && <div className="mt-4 space-y-3"><DocumentLibrary /><DocumentBackup items={allItems} /><InsuranceExport items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports plan={household?.plan ?? "gratuit"} /></div>}
       {allItems.length > 0 && (
         <div className="mt-4 rounded-lg border bg-card p-4">
-          <p className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground"><ShieldCheck className="size-4 text-primary" aria-hidden /> Valeur de vos biens enregistrés</p>
+          <p className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground"><ShieldCheck className="size-4 text-primary" aria-hidden /> Valeur d’achat des biens sous garantie active</p>
           {value.priced > 0 ? (
             <>
               <p className="mt-1 text-3xl tabular-nums">{formatPrice(value.total)}</p>
               <p className="text-xs text-muted-foreground">{value.priced} objet(s) sous garantie active{value.unpriced > 0 ? ` · ${value.unpriced} sans prix renseigné` : ""}</p>
-              <p className="mt-2 text-xs text-muted-foreground">Retrouvez les justificatifs de vos biens pour faciliter vos démarches en cas de sinistre.</p>
+              <p className="mt-2 text-xs text-muted-foreground">Retrouvez vos justificatifs pour faciliter vos démarches. Cette somme est un prix d’achat renseigné, pas une estimation d’indemnisation.</p>
             </>
           ) : (
             <p className="mt-1 text-sm text-muted-foreground">{value.active === 0 ? "Aucun objet n’a de garantie active pour le moment." : "Aucun prix renseigné sur vos objets sous garantie : ajoutez-le depuis la fiche de l’objet pour voir la valeur protégée."}</p>
@@ -506,7 +526,7 @@ function AppPage() {
       {allItems.length > 0 && (
         <div className="relative mt-6">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input type="search" aria-label="Rechercher un objet" placeholder="Rechercher : nom, marque, magasin, catégorie…" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-9" />
+          <Input type="search" aria-label="Rechercher un objet" placeholder="Nom, marque, magasin, référence…" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-9" />
         </div>
       )}
       {allItems.length > 0 && (
@@ -564,7 +584,8 @@ function AppPage() {
       ) : (
         <>
           <ul className="mt-5 space-y-2">{activeItems.map(renderItem)}</ul>
-          {activeItems.length === 0 && <p className="mt-8 text-center text-sm text-muted-foreground">Tous ces objets sont classés.</p>}
+          {query.trim() && archivedItems.length > 0 && <section className="mt-6"><h2 className="text-xl">Garanties expirées — documents conservés</h2><ul className="mt-3 space-y-2">{archivedItems.map(renderItem)}</ul></section>}
+          {activeItems.length === 0 && !query.trim() && <p className="mt-8 text-center text-sm text-muted-foreground">Les garanties de ces objets sont expirées. Leurs documents restent accessibles.</p>}
           {archivedItems.length > 0 && (
             <div className="mt-10 text-center"><Button asChild variant="outline"><Link to="/affaires-classees">Affaires classées ({archivedItems.length})</Link></Button> <Button asChild variant="outline"><Link to="/carnet" search={{}}>Carnet d’entretien</Link></Button></div>
           )}

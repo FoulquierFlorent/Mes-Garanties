@@ -21,7 +21,7 @@ export const Route = createFileRoute("/")({
 const features = [
   { icon: ShieldCheck, title: "Tous vos objets", text: "Date d'achat, durée de garantie, magasin : tout au même endroit." },
   { icon: CalendarDays, title: "Un calendrier clair", text: "Visualisez d'un coup d'œil quand chaque garantie prend fin." },
-  { icon: Bell, title: "Des alertes au choix", text: "3 mois, 1 mois ou 1 semaine avant — combinez-les librement." },
+  { icon: Bell, title: "Des alertes au choix", text: "6 mois, 3 mois, 1 mois ou 1 semaine : choisissez vos rappels." },
 ];
 
 function Index() {
@@ -41,21 +41,19 @@ function Index() {
           <Button asChild size="lg"><Link to="/auth">Commencer gratuitement</Link></Button>
           <Button asChild size="lg" variant="outline"><Link to="/tarifs">Voir les tarifs</Link></Button>
         </div>
-        <RightBanner text="La garantie légale de conformité couvre vos achats pendant 2 ans : réparation ou remplacement gratuit." className="mt-10 max-w-xl" />
+        <RightBanner text="En France, la garantie légale de conformité protège en principe les achats des consommateurs auprès d’un vendeur professionnel pendant deux ans, sous conditions." className="mt-10 max-w-xl" />
       </section>
       <section className="border-t bg-muted/40">
         <div className="mx-auto max-w-3xl px-5 py-14">
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Côté client</p>
           <h2 className="mt-4 text-3xl sm:text-4xl">Une garantie, pour vous, c’est quoi&nbsp;?</h2>
           <p className="mt-5 text-lg">
-            C’est le droit de ne pas payer deux fois le même objet. Quand un achat tombe en panne,
-            se casse ou ne fonctionne plus, vous n’avez pas à racheter ni à payer la réparation :
-            vous demandez au vendeur, à la marque ou au fabricant de réparer, de remplacer ou de rembourser.
+            Les garanties peuvent vous permettre de demander une réparation, un remplacement ou, dans certains cas, un remboursement. Leur portée dépend de votre achat, du défaut et des conditions applicables. Pour la garantie légale de conformité, adressez-vous au vendeur professionnel.
           </p>
           <p className="mt-4 text-muted-foreground">
             Ce droit a une date de fin, et une preuve d’achat. C’est exactement ce que nous suivons pour vous :
             garantie légale de conformité, garantie magasin, garantie de marque, garantie constructeur, extension ou réparation.
-            Tant que vous avez la date et la preuve, vous pouvez le faire valoir.
+            Une date et une preuve d’achat facilitent vos démarches ; elles ne suffisent pas à établir qu’un dommage est couvert.
           </p>
           <RightBanner variant="whisper" offset={5} className="mt-6" />
         </div>

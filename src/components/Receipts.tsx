@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { FileText, Trash2, Camera, Image as ImageIcon, ScanText } from "lucide-react";
+import { FileText, Trash2, Camera, Image as ImageIcon, ScanText, Download } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
+import { uploadReceipt, receiptDisplayName } from "@/lib/receipt-upload";
+import { saveOrShareBlob } from "@/lib/authenticated-download";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 
 export function Receipts({ itemId }: { itemId: string }) {
@@ -16,31 +18,42 @@ export function Receipts({ itemId }: { itemId: string }) {
   const [progress, setProgress] = useState(0);
   const [preview, setPreview] = useState<{ name: string; text: string } | null>(null);
   const key = ["receipts", itemId];
-  const { data: files = [] } = useQuery({
+  const { data: files = [], isError, isLoading, refetch } = useQuery({
     queryKey: key,
     queryFn: async () => {
-      const { data, error } = await supabase.storage.from("receipts").list(itemId);
-      if (error) throw error;
-      return data.filter((f) => f.name !== ".emptyFolderPlaceholder" && !f.name.endsWith(".ocr.txt"));
+      // List all pages, including older documents beyond the storage API's default page.
+      const all: { name: string }[] = [];
+      const pageSize = 100;
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await supabase.storage.from("receipts").list(itemId, { limit: pageSize, offset, sortBy: { column: "name", order: "asc" } });
+        if (error || !data) throw error ?? new Error("receipts_unavailable");
+        all.push(...data.filter((f) => f.id !== null && f.name !== ".emptyFolderPlaceholder" && !f.name.endsWith(".ocr.txt")));
+        if (data.length < pageSize) return all;
+      }
     },
   });
 
   async function upload(list: FileList | null) {
     if (!list?.length) return;
     setBusy(true);
-    for (const f of Array.from(list)) {
-      const safe = f.name.replace(/[^\w.\-]/g, "_");
-      const name = `${Date.now()}-${safe}`;
-      const { error } = await supabase.storage.from("receipts").upload(`${itemId}/${name}`, f);
-      if (error) toast.error(`Échec : ${f.name}`);
-      else if (f.type.startsWith("image/")) await readPhoto(name, f);
+    try {
+      for (const f of Array.from(list)) {
+        try {
+          const name = await uploadReceipt(itemId, f);
+          if (f.type.startsWith("image/")) await readPhoto(name, f);
+        } catch {
+          toast.error(`Échec : ${f.name}. Le fichier n’a pas été confirmé comme enregistré.`);
+        }
+      }
+    } finally {
+      setBusy(false);
+      void qc.invalidateQueries({ queryKey: key });
+      if (input.current) input.current.value = "";
+      if (galleryInput.current) galleryInput.current.value = "";
+      if (pdfInput.current) pdfInput.current.value = "";
     }
-    setBusy(false);
-    qc.invalidateQueries({ queryKey: key });
-    if (input.current) input.current.value = "";
-    if (galleryInput.current) galleryInput.current.value = "";
-    if (pdfInput.current) pdfInput.current.value = "";
   }
+
   async function readPhoto(name: string, photo?: Blob) {
     setReading(name);
     setProgress(0);
@@ -66,8 +79,22 @@ export function Receipts({ itemId }: { itemId: string }) {
     }
   }
   async function open(name: string) {
-    const { data } = await supabase.storage.from("receipts").createSignedUrl(`${itemId}/${name}`, 300);
-    if (data) window.open(data.signedUrl, "_blank");
+    try {
+      const { data, error } = await supabase.storage.from("receipts").createSignedUrl(`${itemId}/${name}`, 300);
+      if (error || !data?.signedUrl) throw error ?? new Error("receipt_unavailable");
+      window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+    } catch {
+      toast.error("Impossible d’ouvrir ce justificatif. Réessayez ou utilisez le téléchargement.");
+    }
+  }
+  async function download(name: string) {
+    try {
+      const { data, error } = await supabase.storage.from("receipts").download(`${itemId}/${name}`);
+      if (error || !data) throw error ?? new Error("receipt_unavailable");
+      await saveOrShareBlob(data, receiptDisplayName(name), { title: "Enregistrer mon justificatif" });
+    } catch {
+      toast.error("Impossible de télécharger ce justificatif. Réessayez plus tard.");
+    }
   }
   async function remove(name: string) {
     const { error } = await supabase.storage.from("receipts").remove([`${itemId}/${name}`, `${itemId}/${name}.ocr.txt`]);
@@ -90,21 +117,22 @@ export function Receipts({ itemId }: { itemId: string }) {
         <input ref={galleryInput} type="file" accept="image/*" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Choisir dans la galerie" />
         <input ref={pdfInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} aria-label="Ajouter une facture PDF" />
       </div>
-      {files.length === 0 ? (
+      {isError ? <div role="alert" className="mt-4 space-y-2 text-sm"><p>Impossible de vérifier vos justificatifs. Cela ne signifie pas qu’ils ont disparu.</p><Button variant="outline" size="sm" onClick={() => void refetch()}>Réessayer</Button></div> : isLoading ? <p role="status" className="mt-4 text-sm text-muted-foreground">Chargement des justificatifs…</p> : files.length === 0 ? (
         <p className="mt-4 text-sm text-muted-foreground">Prenez en photo votre ticket, ajoutez une facture PDF ou choisissez une capture d'écran dans votre galerie.</p>
       ) : (
         <ul className="mt-4 divide-y">
           {files.map((f) => (
             <li key={f.name} className="flex items-center gap-3 py-2 text-sm">
               <FileText className="h-4 w-4 text-accent" />
-              <Button variant="link" className="min-w-0 flex-1 justify-start p-0" onClick={() => open(f.name)}><span className="truncate">{f.name.replace(/^\d+-/, "")}</span></Button>
-              {/\.(jpe?g|png|webp|bmp)$/i.test(f.name) && <Button variant="ghost" size="icon" title="Lire le ticket" aria-label={`Lire le ticket ${f.name.replace(/^\d+-/, "")}`} disabled={busy || reading !== null} onClick={() => readPhoto(f.name)}><ScanText /></Button>}
+              <Button variant="link" className="min-w-0 flex-1 justify-start p-0" onClick={() => open(f.name)}><span className="truncate">{receiptDisplayName(f.name)}</span></Button>
+              {/\.(jpe?g|png|webp|bmp)$/i.test(f.name) && <Button variant="ghost" size="icon" title="Lire le ticket" aria-label={`Lire le ticket ${receiptDisplayName(f.name)}`} disabled={busy || reading !== null} onClick={() => readPhoto(f.name)}><ScanText /></Button>}
+              <Button variant="ghost" size="icon" title="Télécharger l’original" aria-label={`Télécharger ${receiptDisplayName(f.name)}`} disabled={busy || reading !== null} onClick={() => void download(f.name)}><Download className="h-4 w-4" /></Button>
               <AlertDialog>
                 <AlertDialogTrigger asChild><Button variant="ghost" size="icon" aria-label="Supprimer" disabled={busy || reading !== null}><Trash2 className="h-4 w-4" /></Button></AlertDialogTrigger>
                 <AlertDialogContent>
                   <AlertDialogHeader>
                     <AlertDialogTitle>Supprimer ce justificatif ?</AlertDialogTitle>
-                    <AlertDialogDescription>Le fichier « {f.name.replace(/^\d+-/, "")} » et son texte extrait seront définitivement supprimés du stockage. La fiche de l’objet sera conservée.</AlertDialogDescription>
+                    <AlertDialogDescription>Le fichier « {receiptDisplayName(f.name)} » et son texte extrait seront définitivement supprimés du stockage. La fiche de l’objet sera conservée. Téléchargez d’abord l’original si vous souhaitez en garder une copie.</AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Annuler</AlertDialogCancel>
@@ -117,7 +145,7 @@ export function Receipts({ itemId }: { itemId: string }) {
         </ul>
       )}
       {reading && <p role="status" className="mt-4 text-sm text-muted-foreground">Lecture du ticket… {progress} %</p>}
-      {preview && <div className="mt-5 border-t pt-4"><div className="flex items-center justify-between gap-2"><h3 className="text-xl">Texte du ticket</h3><Button size="sm" variant="ghost" onClick={() => setPreview(null)}>Fermer</Button></div><p className="mt-1 break-words text-xs text-muted-foreground">{preview.name.replace(/^\d+-/, "")}</p><pre className="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm">{preview.text}</pre></div>}
+      {preview && <div className="mt-5 border-t pt-4"><div className="flex items-center justify-between gap-2"><h3 className="text-xl">Texte du ticket</h3><Button size="sm" variant="ghost" onClick={() => setPreview(null)}>Fermer</Button></div><p className="mt-1 break-words text-xs text-muted-foreground">{receiptDisplayName(preview.name)}</p><pre className="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm">{preview.text}</pre></div>}
     </section>
   );
 }

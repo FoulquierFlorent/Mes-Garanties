@@ -4,9 +4,9 @@ import { RightBanner } from "@/components/RightBanner";
 import { WARRANTY_PHRASES, daySeed, phraseOfDay } from "@/lib/phrases";
 
 describe("phrases rappelant que les garanties sont un droit", () => {
-  it("la liste contient la phrase sur la garantie légale de 2 ans", () => {
+  it("la liste précise que la garantie légale a des conditions", () => {
     expect(WARRANTY_PHRASES).toContain(
-      "La garantie légale de conformité couvre vos achats pendant 2 ans : réparation ou remplacement gratuit.",
+      "La garantie légale de conformité protège les achats concernés auprès d’un vendeur professionnel, sous conditions.",
     );
   });
 

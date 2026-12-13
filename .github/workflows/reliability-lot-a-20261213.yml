@@ -1,0 +1,29 @@
+name: Lot A - integration isolee sans surcout
+on:
+  push:
+    branches: [work/fiabilite-lot-a-20261213]
+permissions:
+  contents: read
+concurrency:
+  group: mg-fiabilite-lot-a-20261213
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/fiabilite-lot-a-20261213' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Verify protected staging baseline and lab isolation
+        run: bun experiments/integration-audit/check.mjs
+      - run: bun install --frozen-lockfile
+      - name: Tests without remote database
+        run: bun run test
+      - name: TypeScript validation
+        if: success() || failure()
+        run: bunx --no-install tsc --noEmit
+      - name: Build without deployment
+        run: bun run build
