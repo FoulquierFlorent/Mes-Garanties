@@ -741,4 +741,119 @@ CREATE VIEW mg_doc_lab.item_trash_revision WITH (security_invoker = true) AS
 REVOKE ALL ON mg_doc_lab.item_trash_revision FROM PUBLIC,anon,authenticated;
 GRANT SELECT ON mg_doc_lab.item_trash_revision TO authenticated;
 
+
+-- LAB ONLY: immutable synthetic provenance and approval for a copy rehearsal.
+-- An external trusted operator must verify provenance and approval; the
+-- presence of a path or a matching SHA-256 is NOT proof of ownership.
+CREATE TABLE mg_doc_lab.legacy_copy_manifest (
+  id uuid PRIMARY KEY,
+  source_key text NOT NULL UNIQUE CHECK(source_key ~ '^originals/[a-f0-9-]{36}[.]pdf$'),
+  document_id uuid NOT NULL UNIQUE,
+  owner_id uuid NOT NULL,
+  household_id uuid REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
+  original_name text NOT NULL CHECK(length(trim(original_name)) BETWEEN 1 AND 255 AND original_name !~* '[.]ocr[.]txt$'),
+  byte_size bigint NOT NULL CHECK(byte_size BETWEEN 1 AND 8388608),
+  sha256 text NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),
+  evidence_id uuid NOT NULL,
+  approved boolean NOT NULL DEFAULT false,
+  -- Approval explicitly permits publication in the independent library.
+  -- If an optional target has changed, do not force or silently retry its link.
+  item_id uuid,
+  item_revision bigint,
+  CHECK((item_id IS NULL AND item_revision IS NULL) OR
+    (item_id IS NOT NULL AND item_revision IS NOT NULL AND item_revision BETWEEN 0 AND 9007199254740990))
+);
+CREATE TABLE mg_doc_lab.legacy_copy_receipts (
+  manifest_id uuid PRIMARY KEY REFERENCES mg_doc_lab.legacy_copy_manifest(id) ON DELETE RESTRICT,
+  token uuid NOT NULL UNIQUE,
+  actor_id uuid NOT NULL,
+  claimed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  published_at timestamptz,
+  outcome text CHECK(outcome IN ('linked','independent')),
+  CHECK((published_at IS NULL AND outcome IS NULL) OR (published_at IS NOT NULL AND outcome IS NOT NULL))
+);
+ALTER TABLE mg_doc_lab.legacy_copy_manifest ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mg_doc_lab.legacy_copy_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_doc_lab.legacy_copy_manifest,mg_doc_lab.legacy_copy_receipts FROM PUBLIC,anon,authenticated,service_role;
+-- Evidence/approval rows cannot be altered by the rehearsal worker. No deletes.
+GRANT SELECT,INSERT ON mg_doc_lab.legacy_copy_manifest TO service_role;
+GRANT SELECT,INSERT,UPDATE(published_at,outcome) ON mg_doc_lab.legacy_copy_receipts TO service_role;
+
+CREATE FUNCTION mg_doc_lab.lock_legacy_copy_scope(p_actor uuid,p_owner uuid,p_household uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $copy$
+DECLARE role_name text;
+BEGIN
+  IF p_actor IS NULL OR p_owner IS NULL THEN RETURN false; END IF;
+  IF p_household IS NULL THEN RETURN p_actor=p_owner; END IF;
+  SELECT m.role INTO role_name FROM mg_doc_lab.members m
+    WHERE m.household_id=p_household AND m.user_id=p_actor FOR SHARE;
+  RETURN FOUND AND (role_name IN ('owner','admin') OR (role_name='member' AND p_actor=p_owner));
+END $copy$;
+
+CREATE FUNCTION mg_doc_lab.claim_legacy_copy(p_actor uuid,p_manifest uuid,p_token uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $copy$
+DECLARE m mg_doc_lab.legacy_copy_manifest%ROWTYPE; r mg_doc_lab.legacy_copy_receipts%ROWTYPE;
+BEGIN
+  IF p_token IS NULL THEN RETURN NULL; END IF;
+  -- The manifest is immutable. Its lock serializes claims for one source.
+  -- The restricted service role cannot lock the manifest FOR UPDATE without
+  -- UPDATE privileges, so use an advisory xact lock keyed by the manifest UUID.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_manifest::text,0));
+  SELECT * INTO m FROM mg_doc_lab.legacy_copy_manifest WHERE id=p_manifest;
+  IF NOT FOUND OR NOT m.approved OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,m.owner_id,m.household_id) THEN RETURN NULL; END IF;
+  SELECT * INTO r FROM mg_doc_lab.legacy_copy_receipts WHERE manifest_id=p_manifest;
+  IF FOUND THEN
+    IF r.token IS DISTINCT FROM p_token OR r.actor_id IS DISTINCT FROM p_actor THEN RETURN NULL; END IF;
+  ELSE
+    IF EXISTS(SELECT 1 FROM mg_doc_lab.documents d WHERE d.id=m.document_id)
+       OR EXISTS(SELECT 1 FROM mg_doc_lab.upload_intents u WHERE u.id=m.document_id) THEN RETURN NULL; END IF;
+    INSERT INTO mg_doc_lab.legacy_copy_receipts(manifest_id,token,actor_id) VALUES(m.id,p_token,p_actor)
+      ON CONFLICT DO NOTHING RETURNING * INTO r;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+  END IF;
+  RETURN jsonb_build_object('documentId',m.document_id,'sourceKey',m.source_key,'byteSize',m.byte_size,'sha256',m.sha256,'outcome',r.outcome);
+END $copy$;
+
+-- Called only after the trusted server has re-read source and destination and
+-- verified exact bytes. Copy publication and any approved current link share
+-- one transaction. An outdated/trashed target stays unlinked, never reassigned.
+CREATE FUNCTION mg_doc_lab.finish_legacy_copy(p_actor uuid,p_manifest uuid,p_token uuid,p_size bigint,p_hash text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $copy$
+DECLARE m mg_doc_lab.legacy_copy_manifest%ROWTYPE; r mg_doc_lab.legacy_copy_receipts%ROWTYPE;
+  linked jsonb; outcome_name text; existing_doc mg_doc_lab.documents%ROWTYPE;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_manifest::text,0));
+  SELECT * INTO m FROM mg_doc_lab.legacy_copy_manifest WHERE id=p_manifest;
+  IF NOT FOUND OR NOT m.approved OR p_size IS DISTINCT FROM m.byte_size OR p_hash IS DISTINCT FROM m.sha256
+    OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,m.owner_id,m.household_id) THEN RETURN NULL; END IF;
+  SELECT * INTO r FROM mg_doc_lab.legacy_copy_receipts WHERE manifest_id=p_manifest FOR UPDATE;
+  IF NOT FOUND OR r.actor_id IS DISTINCT FROM p_actor OR r.token IS DISTINCT FROM p_token THEN RETURN NULL; END IF;
+  IF r.published_at IS NOT NULL THEN
+    SELECT * INTO existing_doc FROM mg_doc_lab.documents WHERE id=m.document_id;
+    IF NOT FOUND OR existing_doc.owner_id IS DISTINCT FROM m.owner_id OR existing_doc.household_id IS DISTINCT FROM m.household_id
+      OR existing_doc.sha256<>m.sha256 OR existing_doc.byte_size<>m.byte_size THEN RETURN NULL; END IF;
+    -- Return prior outcome, not a second link or a restoration.
+    RETURN jsonb_build_object('documentId',m.document_id,'outcome',r.outcome);
+  END IF;
+  IF EXISTS(SELECT 1 FROM mg_doc_lab.upload_intents u WHERE u.id=m.document_id) THEN RETURN NULL; END IF;
+  INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256)
+    VALUES(m.document_id,m.owner_id,m.household_id,m.original_name,m.byte_size,m.sha256)
+    ON CONFLICT(id) DO NOTHING;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  outcome_name:='independent';
+  IF m.item_id IS NOT NULL AND EXISTS(
+    SELECT 1 FROM mg_doc_lab.items i WHERE i.id=m.item_id
+      AND i.owner_id=m.owner_id AND i.household_id IS NOT DISTINCT FROM m.household_id
+  ) THEN
+    linked:=mg_doc_lab.save_item_document_link(p_actor,m.item_id,m.item_revision,m.document_id,true);
+    IF linked IS NOT NULL THEN outcome_name:='linked'; END IF;
+  END IF;
+  UPDATE mg_doc_lab.legacy_copy_receipts SET published_at=statement_timestamp(),outcome=outcome_name WHERE manifest_id=m.id;
+  RETURN jsonb_build_object('documentId',m.document_id,'outcome',outcome_name);
+END $copy$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
+  mg_doc_lab.claim_legacy_copy(uuid,uuid,uuid),mg_doc_lab.finish_legacy_copy(uuid,uuid,uuid,bigint,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
+  mg_doc_lab.claim_legacy_copy(uuid,uuid,uuid),mg_doc_lab.finish_legacy_copy(uuid,uuid,uuid,bigint,text) TO service_role;
+
 NOTIFY pgrst, 'reload schema';

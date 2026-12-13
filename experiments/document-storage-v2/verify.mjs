@@ -8,6 +8,7 @@ import { createLabTrashGateway } from "./trash-gateway.ts";
 import { createLabItemHistoryGateway } from "./history-gateway.ts";
 import { projectHistoryPage } from "../../src/lib/item-history.ts";
 import { createLabDocumentReuse } from "./duplicate-gateway.mjs";
+import { createLabLegacyCopy } from "./legacy-copy-gateway.mjs";
 import { saveCommercialChanges } from "../../src/lib/commercial-warranty-save.ts";
 import { runWithReceiptBudget } from "../../src/lib/receipt-budget-gate.server.ts";
 
@@ -768,4 +769,94 @@ for(const doc of all) {
   assert.ok(original && original.length===doc.byte_size && hash(original)===doc.sha256,"original integrity after scenarios");
 }
 check(true,"SHA-256 and exact sizes verified for every stored original");
+// Frozen legacy source rehearsal. Only local synthetic files. All original
+// bytes remain at their source. No source path, provenance or approval is
+// inferred from a filename or furnished by a browser.
+const legacyBucket="mg-legacy-copy-lab";
+ok(await service.storage.createBucket(legacyBucket,{public:false,fileSizeLimit:"8MB",allowedMimeTypes:["application/pdf"]}),"create frozen private legacy fixture bucket");
+const legacy=service.storage.from(legacyBucket);
+const copyAdapter=user=>createLabLegacyCopy({api,client:user.client,service});
+const ownerCopy=copyAdapter(a), adminCopy=copyAdapter(e), outsideCopy=copyAdapter(d), memberCopy=copyAdapter(b);
+const copyTarget=randomUUID(), trashedCopyTarget=randomUUID();
+await insert("items",[
+  {id:copyTarget,owner_id:a.id,household_id:H,name:"Source fictive vérifiée"},
+  {id:trashedCopyTarget,owner_id:a.id,household_id:H,name:"Cible fictive modifiée"}
+]);
+await insert("warranty_records",[warrantySeed(copyTarget),warrantySeed(trashedCopyTarget)]);
+async function legacyFixture(bytes,{approved=true,itemId=null,revision=null,expected=bytes}={}){
+  const sourceKey="originals/"+randomUUID()+".pdf";
+  ok(await legacy.upload(sourceKey,bytes,{contentType:"application/pdf",upsert:false}),"store synthetic legacy original");
+  const m={id:randomUUID(),source_key:sourceKey,document_id:randomUUID(),owner_id:a.id,household_id:H,
+    original_name:"facture-fictive.pdf",byte_size:expected.length,sha256:hash(expected),evidence_id:randomUUID(),approved,
+    item_id:itemId,item_revision:revision};
+  await insert("legacy_copy_manifest",[m]);
+  return m;
+}
+const copiedBytes=await pdf("reprise source");
+const good=await legacyFixture(copiedBytes,{itemId:copyTarget,revision:0});
+const refused=await legacyFixture(copiedBytes,{approved:false});
+const changedSource=await legacyFixture(personalBytes,{expected:copiedBytes});
+const staleTarget=await legacyFixture(copiedBytes,{itemId:trashedCopyTarget,revision:0});
+const conflictingTarget=await legacyFixture(copiedBytes);
+const copyArgs=(m,token=randomUUID(),confirmed=true)=>({manifestId:m.id,token,confirmed});
+const goodArgs=copyArgs(good);
+check((await table(a.client,"legacy_copy_manifest").select("*")).error!==null,"legacy source manifest not readable by end users");
+check((await table(a.client,"legacy_copy_receipts").select("*")).error!==null,"legacy copy receipt ledger not readable by end users");
+check((await rpc(a.client,"claim_legacy_copy",{p_actor:a.id,p_manifest:good.id,p_token:goodArgs.token})).error!==null,"client cannot claim privileged legacy copy");
+check((await a.client.storage.from(legacyBucket).download(good.source_key)).error!==null,"frozen source not exposed through direct user access");
+check((await ownerCopy.copy({...goodArgs,confirmed:false},signal())).status==="denied","copy requires explicit confirmation");
+check((await ownerCopy.copy(copyArgs(refused),signal())).status==="denied","unapproved source cannot be copied despite identical bytes");
+check((await outsideCopy.copy(goodArgs,signal())).status==="denied"&&(await memberCopy.copy(goodArgs,signal())).status==="denied","foreign and revoked users cannot claim approved source");
+check((await ownerCopy.copy(copyArgs({id:randomUUID()}),signal())).status==="denied","unknown source cannot be attributed by request");
+const raceArgs=copyArgs(good);
+const copying=await Promise.all([
+  ownerCopy.copy({...goodArgs,interruptAfterCopy:true},signal()),
+  adminCopy.copy({...raceArgs,interruptAfterCopy:true},signal())
+]);
+check(copying.filter(x=>x.status==="interrupted").length===1&&copying.filter(x=>x.status==="denied").length===1,"one actor and token reserve a source even with concurrent requests");
+const winnerIsOwner=copying[0].status==="interrupted";
+const winningAdapter=winnerIsOwner?ownerCopy:adminCopy;
+const winningArgs=winnerIsOwner?goodArgs:raceArgs;
+check((await list(a.client,"library",good.document_id)).length===0,"interrupted copy is invisible until verified publication");
+await denyBytes(a.client,good.document_id,"unpublished destination remains private");
+const resumedCopy=await winningAdapter.copy(winningArgs,signal());
+check(resumedCopy.status==="published"&&resumedCopy.outcome==="linked"&&resumedCopy.documentId===good.document_id,"interrupted copy resumes and publishes the approved current association");
+await expectBytes(a.client,good.document_id,copiedBytes,"published migration copy is byte-identical");
+check((await historyFor(a.client,copyTarget)).length===1&&(await list(a.client,"links")).some(x=>x.item_id===copyTarget&&x.document_id===good.document_id),"copy publication and current link journal committed together");
+check((await winningAdapter.copy(winningArgs,signal())).status==="published"&&(await historyFor(a.client,copyTarget)).length===1,"replaying successful copy does not duplicate association or history");
+check((await ownerCopy.copy(copyArgs(good),signal())).status==="denied","same source cannot acquire another reservation");
+check((await ownerCopy.copy(copyArgs(changedSource),signal())).status==="quarantined"&&(await list(a.client,"library",changedSource.document_id)).length===0,"source bytes that no longer match approval are quarantined");
+const staleArgs=copyArgs(staleTarget);
+check((await ownerCopy.copy({...staleArgs,interruptAfterCopy:true},signal())).status==="interrupted","copy can pause before publication");
+const trashedDuringCopy=await trashItem(a,trashedCopyTarget,0,true,null);
+assert.equal(trashedDuringCopy?.revision,1);
+const staleOutcome=await ownerCopy.copy(staleArgs,signal());
+check(staleOutcome.status==="published"&&staleOutcome.outcome==="independent","explicitly approved original remains independent when item is trashed during copy");
+check(!(await list(a.client,"links")).some(x=>x.document_id===staleTarget.document_id),"outdated target is not linked or silently reassigned");
+await expectBytes(a.client,staleTarget.document_id,copiedBytes,"independent invoice accessible after target trash");
+check((await trashItem(a,trashedCopyTarget,1,false,trashedDuringCopy.trashed_at))?.revision===2,"target can be restored separately");
+check((await ownerCopy.copy(staleArgs,signal())).outcome==="independent"&&!(await list(a.client,"links")).some(x=>x.document_id===staleTarget.document_id),"replay cannot silently link restored target");
+ok(await files(service).upload("documents/"+conflictingTarget.document_id,personalBytes,{contentType:"application/pdf",upsert:false}),"fixture conflicting destination");
+check((await ownerCopy.copy(copyArgs(conflictingTarget),signal())).status==="quarantined","existing nonmatching destination is not overwritten or published");
+await expectBytes(service,conflictingTarget.document_id,personalBytes,"conflicting destination bytes remain intact");
+check((await list(a.client,"library",conflictingTarget.document_id)).length===0,"unverified conflicting destination stays invisible");
+await denyBytes(d.client,good.document_id,"foreign household cannot download migrated original");
+const copyRows=ok(await db("legacy_copy_receipts").select("*"),"inspect private copy ledger");
+check(copyRows.filter(x=>x.published_at!==null).length===2,"only approved verified copy destinations published");
+check((await db("legacy_copy_manifest").update({approved:true}).eq("id",refused.id)).error!==null,"copy worker cannot rewrite prior approval");
+const legacyFiles=ok(await legacy.list("originals",{limit:100}),"frozen source file inventory");
+check(legacyFiles.length===5,"all five frozen source originals remain present");
+for(const [m,expected] of [[good,copiedBytes],[refused,copiedBytes],[changedSource,personalBytes],[staleTarget,copiedBytes],[conflictingTarget,copiedBytes]]){
+  const original=ok(await legacy.download(m.source_key),"verify retained legacy source");
+  assert.ok(Buffer.from(await original.arrayBuffer()).equals(expected));
+}
+check(true,"every frozen source remains byte-identical after migration rehearsal");
+const finalCopies=ok(await db("documents").select("id,byte_size,sha256"),"all published originals after copy");
+check(finalCopies.length===9,"original seven plus two explicitly approved copies, no extra records");
+for(const doc of finalCopies){
+  const original=await readOriginal(service,doc.id);
+  assert.ok(original&&original.length===doc.byte_size&&hash(original)===doc.sha256);
+}
+check(true,"all published originals retain verified size and SHA-256 after copy");
+
 console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs only");
