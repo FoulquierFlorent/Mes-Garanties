@@ -222,6 +222,39 @@ check(ok(await rpc(service,"claim_upload",claims[loser]),"reclaim published path
   "published path cannot be claimed again");
 await expectBytes(a.client,racingId,winningBytes,"published original has intact bytes");
 
+// Simulate a process stopping after upload but before publication. A restarted
+// trusted worker with the original reservation can verify and publish existing
+// bytes without uploading again. An absent/incorrect object remains private.
+const resumeId=randomUUID(), resumeToken=randomUUID();
+const resumeBytes=await pdf("reprise apres interruption");
+const resumeArgs=claimArgs(resumeId,resumeToken,a.id,H,resumeBytes);
+check(ok(await rpc(service,"claim_upload",resumeArgs),"reserve interrupted import")===true,"interrupted import reserves one identifier");
+check(await readOriginal(service,resumeId)===null,"reservation alone creates no bytes");
+async function recoverExisting(id,token,expected){
+  const stored=await readOriginal(service,id);
+  if(!stored||stored.length!==expected.length||hash(stored)!==hash(expected))return false;
+  return ok(await rpc(service,"publish_upload",{p_id:id,p_token:token,p_size:stored.length,p_hash:hash(stored)}),"recover original");
+}
+check(!(await recoverExisting(resumeId,resumeToken,resumeBytes)),"missing bytes cannot be published during recovery");
+check(ok(await rpc(service,"claim_upload",{...resumeArgs,p_token:randomUUID()}),"competing recovery")===false,"new worker cannot take over an unresolved reservation");
+ok(await files(service).upload("documents/"+resumeId,resumeBytes,{contentType:"application/pdf",upsert:false}),"original worker uploads once");
+await denyBytes(a.client,resumeId,"uploaded but unpublished original remains private after interruption");
+check(!(await recoverExisting(resumeId,resumeToken,personalBytes)),"recovery rejects mismatching content");
+check(await recoverExisting(resumeId,resumeToken,resumeBytes),"restarted worker publishes previously uploaded original");
+check(await recoverExisting(resumeId,resumeToken,resumeBytes),"retry after lost publish response is idempotent");
+await expectBytes(a.client,resumeId,resumeBytes,"recovery preserves exact bytes without a second upload");
+check((await list(a.client,"library",resumeId)).length===1,"recovered document appears exactly once");
+
+// Verify rights at reservation and again at publication. Bytes from an
+// interrupted import by a removed member stay quarantined, never reassigned.
+const readerId=randomUUID();
+check(ok(await rpc(service,"claim_upload",claimArgs(readerId,randomUUID(),c.id,H,resumeBytes)),"reader reservation")===false,"reader cannot reserve an import");
+const revokedId=randomUUID(), revokedToken=randomUUID();
+const revokedBytes=await pdf("membre retire avant publication");
+check(ok(await rpc(service,"claim_upload",claimArgs(revokedId,revokedToken,b.id,H,revokedBytes)),"member reservation")===true,"active member can reserve import before removal");
+ok(await files(service).upload("documents/"+revokedId,revokedBytes,{contentType:"application/pdf",upsert:false}),"member uploads pending bytes");
+await denyBytes(b.client,revokedId,"pending member upload is not yet visible");
+
 // Repeated trash requests must not reset the retention clock. Repeated restores
 // must not duplicate metadata, links or physical files.
 const trashRace=await Promise.all([
@@ -251,6 +284,12 @@ const foreignSigned=await files(d.client).createSignedUrl("documents/"+racingId,
 check(foreignSigned.error!==null,"foreign household cannot create a signed download URL");
 
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check(!(await recoverExisting(revokedId,revokedToken,revokedBytes)),"member removed before publication cannot publish reserved original");
+check((await list(a.client,"library",revokedId)).length===0,"revoked import does not enter household library");
+await denyBytes(b.client,revokedId,"removed member cannot download pending original");
+await expectBytes(service,revokedId,revokedBytes,"revoked import remains quarantined intact");
+check(ok(await rpc(service,"claim_upload",claimArgs(randomUUID(),randomUUID(),b.id,H,revokedBytes)),"removed member reservation")===false,"removed member cannot reserve another household import");
+
 await denyBytes(b.client,shared,"removed member loses byte access using same JWT");
 await denyBytes(b.client,member,"removed member loses shared original even if uploader");
 const removedSigned=await files(b.client).createSignedUrl("documents/"+racingId,30);
@@ -260,7 +299,7 @@ check((await list(b.client,"library")).length===0,"removed member loses shared m
 await expectBytes(a.client,member,memberBytes,"owner can still retrieve member's previously shared original");
 
 const all=ok(await db("documents").select("id,byte_size,sha256"),"verify all metadata");
-check(all.length===6,"all six original records preserved");
+check(all.length===7,"all seven published original records preserved");
 for(const doc of all) {
   const original=await readOriginal(service,doc.id);
   assert.ok(original && original.length===doc.byte_size && hash(original)===doc.sha256,"original integrity after scenarios");

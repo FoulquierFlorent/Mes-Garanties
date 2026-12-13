@@ -189,8 +189,7 @@ CREATE TABLE mg_doc_lab.upload_intents (
   household_id uuid REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
   original_name text NOT NULL CHECK (length(trim(original_name)) BETWEEN 1 AND 255),
   byte_size bigint NOT NULL CHECK (byte_size BETWEEN 1 AND 8388608),
-  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}
-),
+  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   published_at timestamptz
 );
 ALTER TABLE mg_doc_lab.upload_intents ENABLE ROW LEVEL SECURITY;
@@ -200,7 +199,7 @@ GRANT SELECT, INSERT, UPDATE ON mg_doc_lab.upload_intents TO service_role;
 CREATE FUNCTION mg_doc_lab.claim_upload(p_id uuid, p_token uuid, p_owner uuid,
   p_household uuid, p_name text, p_size bigint, p_hash text) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
-AS $
+AS $$
 BEGIN
   IF p_household IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM mg_doc_lab.members m WHERE m.household_id=p_household
@@ -212,7 +211,7 @@ BEGIN
     VALUES(p_id,p_token,p_owner,p_household,p_name,p_size,p_hash)
     ON CONFLICT (id) DO NOTHING;
   RETURN FOUND;
-END $;
+END $$;
 
 -- Only the trusted server may call this, after reading and verifying stored
 -- bytes against the reservation. Row lock and a transaction make publication
@@ -220,7 +219,7 @@ END $;
 CREATE FUNCTION mg_doc_lab.publish_upload(p_id uuid, p_token uuid,
   p_size bigint, p_hash text) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
-AS $
+AS $$
 DECLARE intent mg_doc_lab.upload_intents%ROWTYPE;
 BEGIN
   SELECT * INTO intent FROM mg_doc_lab.upload_intents u WHERE u.id=p_id FOR UPDATE;
@@ -241,7 +240,7 @@ BEGIN
     VALUES(intent.id,intent.owner_id,intent.household_id,intent.original_name,intent.byte_size,intent.sha256);
   UPDATE mg_doc_lab.upload_intents SET published_at=statement_timestamp() WHERE id=p_id;
   RETURN true;
-END $;
+END $$;
 REVOKE EXECUTE ON FUNCTION mg_doc_lab.claim_upload(uuid,uuid,uuid,uuid,text,bigint,text),
   mg_doc_lab.publish_upload(uuid,uuid,bigint,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION mg_doc_lab.claim_upload(uuid,uuid,uuid,uuid,text,bigint,text),
