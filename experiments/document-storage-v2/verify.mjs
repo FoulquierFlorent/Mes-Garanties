@@ -1,0 +1,194 @@
+// LOCAL LAB ONLY. This is not application code or a production upload service.
+import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import assert from "node:assert/strict";
+import { createClient } from "@supabase/supabase-js";
+import { PDFDocument } from "pdf-lib";
+
+if (process.env.GITHUB_ACTIONS !== "true" || process.env.MG_LOCAL_STORAGE_LAB !== "1" || !process.env.LAB_STATUS_PATH) {
+  throw new Error("Run only in the isolated GitHub Actions laboratory");
+}
+const config = Object.fromEntries(readFileSync(process.env.LAB_STATUS_PATH, "utf8").split(/\r?\n/).flatMap(line => {
+  const m = /^([A-Z_]+)=(?:"([^"]*)"|([^\r\n]*))$/.exec(line);
+  return m ? [[m[1], m[2] ?? m[3]]] : [];
+}));
+const api = config.API_URL;
+if (!api || !/^http:\/\/(?:127\.0\.0\.1|localhost):54321\/?$/.test(api)) throw new Error("Only the disposable loopback API is permitted");
+if (!config.ANON_KEY || !config.SERVICE_ROLE_KEY) throw new Error("Local keys unavailable");
+const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+const service = createClient(api, config.SERVICE_ROLE_KEY, opts);
+const bucket = "mg-documents-lab";
+const table = (client, name) => client.schema("mg_doc_lab").from(name);
+const db = name => table(service, name);
+const files = client => client.storage.from(bucket);
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+let count = 0;
+function check(condition, label) {
+  assert.ok(condition, label);
+  console.log("OK " + String(++count).padStart(2, "0") + " " + label);
+}
+function ok(response, label) {
+  if (response.error) throw new Error(label + ": " + response.error.message);
+  return response.data;
+}
+async function account(label) {
+  const email = label + "-" + randomUUID() + "@example.test";
+  const password = "Lab-only-" + randomUUID();
+  const created = ok(await service.auth.admin.createUser({ email, password, email_confirm: true }), "create synthetic user");
+  const client = createClient(api, config.ANON_KEY, opts);
+  const signed = ok(await client.auth.signInWithPassword({ email, password }), "authenticate synthetic user");
+  assert.equal(signed.user.id, created.user.id);
+  return { client, id: created.user.id };
+}
+async function pdf(label) {
+  const document = await PDFDocument.create();
+  const page = document.addPage([300, 180]);
+  page.drawText("TEST FICTIF - " + label, { x: 20, y: 120, size: 12 });
+  return Buffer.from(await document.save());
+}
+async function readOriginal(client, id) {
+  const r = await files(client).download("documents/" + id);
+  if (r.error || !r.data) return null;
+  return Buffer.from(await r.data.arrayBuffer());
+}
+async function expectBytes(client, id, expected, label) {
+  const actual = await readOriginal(client, id);
+  check(actual !== null && actual.equals(expected) && hash(actual) === hash(expected), label);
+}
+async function denyBytes(client, id, label) {
+  check(await readOriginal(client, id) === null, label);
+}
+async function insert(name, rows) {
+  ok(await db(name).insert(rows), "fixture insert " + name);
+}
+async function list(client, view, id) {
+  let q = table(client, view).select("*");
+  if (id) q = q.eq("id", id);
+  return ok(await q, "query " + view);
+}
+async function setTrash(client, name, id, value) {
+  return ok(await table(client, name).update({ trashed_at: value }).eq("id", id).select("id,trashed_at"), "trash state");
+}
+
+// Trusted importer fixture: bytes are uploaded without overwrite, read back,
+// checked against their expected SHA-256 and length, and only then registered.
+// This deliberately models the trust boundary, not a public upload endpoint.
+async function registerVerified(id, owner, household, original, expected) {
+  const stored = await readOriginal(service, id);
+  if (!stored || stored.length !== expected.length || hash(stored) !== hash(expected)) return false;
+  const r = await db("documents").insert({
+    id, owner_id: owner, household_id: household, original_name: original,
+    byte_size: stored.length, sha256: hash(stored),
+  });
+  return !r.error;
+}
+async function store(id, owner, household, original, bytes) {
+  ok(await files(service).upload("documents/" + id, bytes, { contentType: "application/pdf", upsert: false }), "upload fixture PDF");
+  assert.equal(await registerVerified(id, owner, household, original, bytes), true);
+}
+
+const [a,b,c,d,e] = await Promise.all(["owner","member","reader","outside","admin"].map(account));
+check([a,b,c,d,e].every(u => u.id), "five accounts authenticated through real local Supabase Auth");
+const H = randomUUID(), K = randomUUID();
+await insert("households", [{ id:H },{ id:K }]);
+await insert("members", [
+  { household_id:H,user_id:a.id,role:"owner" },{ household_id:H,user_id:b.id,role:"member" },
+  { household_id:H,user_id:c.id,role:"reader" },{ household_id:H,user_id:e.id,role:"admin" },
+  { household_id:K,user_id:d.id,role:"owner" },
+]);
+const I1=randomUUID(), I2=randomUUID(), IP=randomUUID(), IK=randomUUID(), IB=randomUUID();
+await insert("items", [
+  { id:I1,owner_id:a.id,household_id:H,name:"Objet 1" },{ id:I2,owner_id:a.id,household_id:H,name:"Objet 2" },
+  { id:IP,owner_id:a.id,household_id:null,name:"Personnel" },{ id:IK,owner_id:d.id,household_id:K,name:"Exterieur" },
+  { id:IB,owner_id:b.id,household_id:H,name:"Membre" },
+]);
+ok(await service.storage.createBucket(bucket,{ public:false, fileSizeLimit: "8MB", allowedMimeTypes:["application/pdf"] }), "create private bucket");
+const bucketInfo=ok(await service.storage.getBucket(bucket),"bucket inspection");
+check(bucketInfo.public === false,"bucket is private");
+
+const shared=randomUUID(), personal=randomUUID(), other=randomUUID(), member=randomUUID(), pending=randomUUID();
+const sharedBytes=await pdf("facture commune"), personalBytes=await pdf("personnel"), memberBytes=await pdf("membre"), pendingBytes=await pdf("en attente");
+await store(shared,a.id,H,"facture-commune.pdf",sharedBytes);
+await store(personal,a.id,null,"facture-personnelle.pdf",personalBytes);
+await store(other,d.id,K,"meme-empreinte.pdf",sharedBytes);
+await store(member,b.id,H,"membre.pdf",memberBytes);
+check((await list(a.client,"library")).length===3,"owner lists only personal and current household originals");
+check((await list(d.client,"library")).length===1,"other household cannot enumerate original metadata");
+check((await list(c.client,"library",personal)).length===0,"reader cannot list personal document");
+const anonymous=createClient(api,config.ANON_KEY,opts);
+await denyBytes(anonymous,shared,"anonymous direct byte access denied");
+const publicUrl=files(service).getPublicUrl("documents/"+shared).data.publicUrl;
+const publicResponse=await fetch(publicUrl);
+check(!publicResponse.ok,"public URL does not expose the private original");
+
+await expectBytes(a.client,shared,sharedBytes,"owner receives identical PDF bytes");
+await expectBytes(b.client,shared,sharedBytes,"member receives authorized shared PDF");
+await expectBytes(c.client,shared,sharedBytes,"reader may read active shared PDF");
+await denyBytes(d.client,shared,"foreign household cannot download even with exact path");
+await denyBytes(b.client,personal,"personal original inaccessible to other member");
+await denyBytes(a.client,other,"identical hash in another household grants no access");
+await expectBytes(d.client,other,sharedBytes,"other household retains its own identical original");
+await expectBytes(a.client,personal,personalBytes,"personal document accessible to its owner");
+check((await table(a.client,"documents").insert({ id:randomUUID(),owner_id:a.id,original_name:"forged.pdf",byte_size:1,sha256:"a".repeat(64) })).error!==null,"client cannot forge verified document metadata");
+const forbiddenUpload=await files(b.client).upload("documents/"+randomUUID(),sharedBytes,{contentType:"application/pdf",upsert:false});
+check(forbiddenUpload.error!==null,"member cannot bypass the trusted upload protocol");
+const overwrite=await files(b.client).upload("documents/"+shared,personalBytes,{contentType:"application/pdf",upsert:true});
+check(overwrite.error!==null,"member cannot overwrite shared original");
+await files(b.client).remove(["documents/"+shared]); // RLS may return empty result rather than an error.
+await expectBytes(service,shared,sharedBytes,"direct client deletion did not remove the bytes");
+
+const scope="h:"+H;
+ok(await table(a.client,"links").insert([{document_id:shared,item_id:I1,scope_key:scope},{document_id:shared,item_id:I2,scope_key:scope}]),"link one invoice");
+check((await list(a.client,"links")).length===2,"one document linked to two objects");
+check((await files(service).list("documents",{limit:100})).data.length===4,"two links do not create a second physical file");
+check((await table(a.client,"links").insert({document_id:personal,item_id:I1,scope_key:scope})).error!==null,"private invoice cannot be linked into household");
+check((await table(a.client,"links").insert({document_id:shared,item_id:IK,scope_key:scope})).error!==null,"cross-household link refused");
+check((await table(c.client,"links").insert({document_id:shared,item_id:IB,scope_key:scope})).error!==null,"reader cannot create a link");
+check((await setTrash(c.client,"documents",shared,new Date().toISOString())).length===0,"reader cannot trash invoice");
+check((await setTrash(b.client,"documents",shared,new Date().toISOString())).length===0,"member cannot trash another member's invoice");
+
+check((await setTrash(e.client,"items",I1,"2000-01-01T00:00:00Z")).length===1,"admin puts item into trash");
+await expectBytes(b.client,shared,sharedBytes,"trashing one object preserves shared original");
+check((await list(a.client,"links")).length===1,"link to trashed object is hidden");
+check((await setTrash(e.client,"items",I1,null)).length===1,"admin restores item");
+check((await list(a.client,"links")).length===2,"item restoration revives the link");
+const trashed=await setTrash(e.client,"documents",shared,"2000-01-01T00:00:00Z");
+check(trashed.length===1 && Date.parse(trashed[0].trashed_at)>Date.parse("2026-01-01"),"trash timestamp is generated on server");
+check((await list(a.client,"document_trash",shared)).length===1,"manager sees document in trash");
+check((await list(c.client,"document_trash",shared)).length===0,"reader cannot see trash metadata");
+await denyBytes(c.client,shared,"reader cannot fetch trashed bytes");
+await denyBytes(a.client,shared,"normal owner download requires restoration first");
+await expectBytes(service,shared,sharedBytes,"original bytes remain intact while in trash");
+check((await setTrash(e.client,"documents",shared,null)).length===1,"admin restores invoice");
+await expectBytes(c.client,shared,sharedBytes,"restored PDF byte-for-byte identical for reader");
+check((await list(a.client,"links")).length===2,"document restoration revives both links");
+ok(await table(a.client,"links").delete().eq("document_id",shared).eq("item_id",I1),"unlink first item");
+ok(await db("items").delete().eq("id",I2),"privileged removal of last linked item in test");
+check((await list(a.client,"links")).length===0,"last link removed");
+await expectBytes(a.client,shared,sharedBytes,"unclassified invoice survives last object deletion");
+
+ok(await files(service).upload("documents/"+pending,pendingBytes,{contentType:"application/pdf",upsert:false}),"interrupted upload fixture");
+await denyBytes(a.client,pending,"unregistered bytes remain inaccessible");
+check(!(await registerVerified(pending,a.id,H,"pending.pdf",sharedBytes)),"incorrect hash/size prevents metadata publication");
+check((await list(a.client,"library",pending)).length===0,"failed verification does not create visible document");
+check(await registerVerified(pending,a.id,H,"pending.pdf",pendingBytes),"retry registers original after successful integrity verification");
+await expectBytes(a.client,pending,pendingBytes,"retried import preserves original bytes");
+check(!(await registerVerified(pending,a.id,H,"pending.pdf",pendingBytes)),"duplicate registration cannot create second row");
+const duplicate=await files(service).upload("documents/"+pending,sharedBytes,{contentType:"application/pdf",upsert:false});
+check(duplicate.error!==null,"second upload cannot overwrite existing original");
+await expectBytes(a.client,pending,pendingBytes,"duplicate upload leaves first verified bytes intact");
+
+ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+await denyBytes(b.client,shared,"removed member loses byte access using same JWT");
+await denyBytes(b.client,member,"removed member loses shared original even if uploader");
+check((await list(b.client,"library")).length===0,"removed member loses shared metadata");
+await expectBytes(a.client,member,memberBytes,"owner can still retrieve member's previously shared original");
+
+const all=ok(await db("documents").select("id,byte_size,sha256"),"verify all metadata");
+check(all.length===5,"all five original records preserved");
+for(const doc of all) {
+  const original=await readOriginal(service,doc.id);
+  assert.ok(original && original.length===doc.byte_size && hash(original)===doc.sha256,"original integrity after scenarios");
+}
+check(true,"SHA-256 and exact sizes verified for every stored original");
+console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs only");

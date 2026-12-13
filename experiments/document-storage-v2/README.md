@@ -1,0 +1,9 @@
+# Independent private document storage — local laboratory only
+
+This experiment derives the relational model from the previously tested PostgreSQL prototype, substituting **actual Supabase Auth** (auth.uid()) and private Storage for simulated actors. It executes against a new local stack on a public-repository standard Linux runner, not any hosted project. No source production files, real accounts, project keys or migrations are used.
+
+The test produces synthetic valid PDFs with pdf-lib, uses five temporary user logins, and checks downloads through their real local JWTs. It tests original byte equality and SHA-256, multiple links, trash/restore, household isolation, reader restrictions, direct client storage write/delete attempts, membership removal, and an interrupted upload fixture where bytes remain inaccessible until the trusted test importer verifies and registers them.
+
+Important: the trusted importer is a **fixture**, not a production upload endpoint. This does not yet solve concurrency with simultaneous uploads and purge, auth-session revocation beyond household membership, permanent erasure, quotas, storage migration of real documents, or the UI. A document in the trash has no ordinary byte download until restoration. Private bucket SELECT also potentially allows creation of short-lived signed URLs; the lab uses authenticated downloads only and does not claim that previously issued signed links or exported copies can be revoked. Before production, restrict/test signed-link creation and caching, and integrate real household roles and storage policies. The local lab must not be copied as-is to production.
+
+The existing Drizzle journal and seven pending release migrations are unchanged. The separate lab schema is only installed as a seed in an ephemeral project and the stack is destroyed after the test. This is not a new numbered migration.
