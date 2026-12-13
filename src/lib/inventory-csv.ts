@@ -1,7 +1,12 @@
 import { itemWarranties, status, type WarrantyItem } from "@/lib/warranty";
 
 type InvItem = WarrantyItem & { name: string; category: string; brand?: string | null; store?: string | null; price?: number | null };
-const cell = (v: string | number | null | undefined) => `"${(v == null ? "" : String(v)).replace(/"/g, '""')}"`;
+// Quoting a CSV field does not prevent spreadsheet formula execution.
+const cell = (v: string | number | null | undefined) => {
+  const raw = v == null ? "" : String(v);
+  const safe = typeof v === "string" && (/^[\s\uFEFF]*[=+@-]/.test(raw) || /^[\t\r\n]/.test(raw)) ? "'" + raw : raw;
+  return '"' + safe.replace(/"/g, '""') + '"';
+};
 const STATUS = { active: "Active", soon: "Bientôt expirée", expired: "Expirée" } as const;
 
 /** Inventaire : une ligne par garantie de chaque objet ; séparateur « ; » et BOM pour les tableurs français. */
