@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe,expect,it } from "vitest";
 describe("Lot A item list removal boundary",()=>{
   it("uses the non-destructive notice, with no legacy delete action",()=>{
-    const source=readFileSync(new URL("../routes/_authenticated/app.tsx",import.meta.url),"utf8");
+    const source=readFileSync("src/routes/_authenticated/app.tsx","utf8");
     expect(source).toContain("<ItemRemovalNotice name={i.name} />");
     expect(source).not.toContain("deleteItemWithFiles");
     expect(source).not.toMatch(/\.delete\s*\(/);
