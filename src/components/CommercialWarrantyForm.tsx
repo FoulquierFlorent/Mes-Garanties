@@ -18,13 +18,14 @@ export function CommercialWarrantyForm({ item, onConfirm }: { item: WarrantyItem
     setSelected(null); setReview(false); setError("");
   }
   const state = selected ? readCommercialTerm(item,selected) : null;
-  const initial = selected ? drafts[selected] ?? (state?.state==="recorded"?state.term:null) : null;
+  const ownDraft = (key: CommercialKey) => Object.prototype.hasOwnProperty.call(drafts,key) ? drafts[key] : undefined;
+  const initial = selected ? ownDraft(selected) ?? (state?.state==="recorded"?state.term:null) : null;
   return <section aria-label="Garanties commerciales personnalisées" className="space-y-3">
     <p className="text-sm text-muted-foreground">Préparez vos garanties commerciales sans modifier la garantie légale. Les changements ne sont transmis qu'après confirmation.</p>
     {OPTIONAL_WARRANTY_KEYS.map(key=><div key={key} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2">
-      <span className="text-sm">{WARRANTY_LABELS[key]}{drafts[key] ? " · Modification préparée" : ""}</span>
+      <span className="text-sm">{WARRANTY_LABELS[key]}{ownDraft(key) ? " · Modification préparée" : ""}</span>
       <Button type="button" variant="outline" aria-label={"Configurer "+WARRANTY_LABELS[key]} onClick={()=>{setSelected(key);setReview(false);setError("");}}>Configurer</Button>
-      {drafts[key]&&<Button type="button" variant="ghost" aria-label={"Annuler "+WARRANTY_LABELS[key]} onClick={()=>{setDrafts(prev=>{const next={...prev};delete next[key];return next;});setSelected(null);setReview(false);}}>Annuler</Button>}
+      {ownDraft(key)&&<Button type="button" variant="ghost" aria-label={"Annuler "+WARRANTY_LABELS[key]} onClick={()=>{setDrafts(prev=>{const next={...prev};delete next[key];return next;});setSelected(null);setReview(false);}}>Annuler</Button>}
     </div>)}
     {selected&&<div className="space-y-2"><h3 className="font-medium">{WARRANTY_LABELS[selected]}</h3>
       <CommercialWarrantyTermEditor key={selected} initial={initial} suggestedStart={item.purchase_date} onConfirm={confirmTerm}/>

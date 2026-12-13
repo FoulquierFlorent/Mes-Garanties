@@ -6,7 +6,9 @@ export type CommercialSnapshot = WarrantyItem & { id: string; revision: number }
 export type CommercialPatch = {
   warranty_details: Record<string, unknown>;
 } & Partial<Record<LegacyYearKey, null>>;
-export type CommercialChanges = Partial<Record<CommercialKey, CommercialTerm>>;
+// The runtime whitelist below is authoritative. A string index avoids the
+// implicit Object.constructor member of a literal mapped type.
+export type CommercialChanges = Partial<Record<string, CommercialTerm>>;
 export type SaveResult =
   | { status: "saved"; snapshot: CommercialSnapshot }
   | { status: "conflict" | "unconfirmed" };

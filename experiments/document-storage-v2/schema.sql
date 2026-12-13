@@ -245,4 +245,134 @@ REVOKE EXECUTE ON FUNCTION mg_doc_lab.claim_upload(uuid,uuid,uuid,uuid,text,bigi
   mg_doc_lab.publish_upload(uuid,uuid,bigint,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION mg_doc_lab.claim_upload(uuid,uuid,uuid,uuid,text,bigint,text),
   mg_doc_lab.publish_upload(uuid,uuid,bigint,text) TO service_role;
+
+-- Separate synthetic warranty record and append-only change journal.
+-- No public.items changes. These are local-only laboratory objects.
+CREATE TABLE mg_doc_lab.warranty_records (
+  id uuid PRIMARY KEY REFERENCES mg_doc_lab.items(id) ON DELETE RESTRICT,
+  revision bigint NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991),
+  purchase_date date NOT NULL,
+  warranty_months integer NOT NULL,
+  warranty_details jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(warranty_details)='object'),
+  store_warranty_years integer,
+  brand_warranty_years integer,
+  constructor_warranty_years integer,
+  extension_warranty_years integer,
+  repair_warranty_years integer
+);
+CREATE TABLE mg_doc_lab.warranty_history (
+  item_id uuid NOT NULL REFERENCES mg_doc_lab.warranty_records(id) ON DELETE RESTRICT,
+  revision bigint NOT NULL,
+  actor_id uuid NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  changes jsonb NOT NULL CHECK (jsonb_typeof(changes)='array'),
+  PRIMARY KEY (item_id,revision)
+);
+ALTER TABLE mg_doc_lab.warranty_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mg_doc_lab.warranty_history ENABLE ROW LEVEL SECURITY;
+CREATE POLICY warranty_record_read ON mg_doc_lab.warranty_records FOR SELECT TO authenticated
+  USING (EXISTS (SELECT 1 FROM mg_doc_lab.items i WHERE i.id=warranty_records.id AND i.trashed_at IS NULL));
+CREATE POLICY warranty_history_read ON mg_doc_lab.warranty_history FOR SELECT TO authenticated
+  USING (EXISTS (SELECT 1 FROM mg_doc_lab.items i WHERE i.id=warranty_history.item_id AND i.trashed_at IS NULL));
+REVOKE ALL ON mg_doc_lab.warranty_records, mg_doc_lab.warranty_history FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON mg_doc_lab.warranty_records, mg_doc_lab.warranty_history TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON mg_doc_lab.warranty_records TO service_role;
+GRANT SELECT, INSERT ON mg_doc_lab.warranty_history TO service_role;
+
+CREATE FUNCTION mg_doc_lab.valid_civil_date(p_text text) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+BEGIN
+  RETURN p_text IS NOT NULL AND p_text ~ '^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$'
+    AND to_char(p_text::date,'YYYY-MM-DD')=p_text;
+EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN RETURN false;
+END $fn$;
+
+CREATE FUNCTION mg_doc_lab.valid_commercial_term(p_term jsonb) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+DECLARE mode text; start_date date; months integer;
+BEGIN
+  IF jsonb_typeof(p_term) IS DISTINCT FROM 'object' THEN RETURN false; END IF;
+  IF jsonb_typeof(p_term->'mode') IS DISTINCT FROM 'string' THEN RETURN false; END IF;
+  mode := p_term->>'mode';
+  IF mode='unknown' THEN
+    RETURN p_term-ARRAY['mode','startDate']::text[]='{}'::jsonb AND
+      (NOT (p_term?'startDate') OR (jsonb_typeof(p_term->'startDate')='string' AND mg_doc_lab.valid_civil_date(p_term->>'startDate')));
+  END IF;
+  IF jsonb_typeof(p_term->'startDate') IS DISTINCT FROM 'string' OR NOT mg_doc_lab.valid_civil_date(p_term->>'startDate') THEN RETURN false; END IF;
+  start_date := (p_term->>'startDate')::date;
+  IF mode='lifetime' THEN RETURN p_term-ARRAY['mode','startDate']::text[]='{}'::jsonb; END IF;
+  IF mode='date' THEN
+    RETURN p_term-ARRAY['mode','startDate','endDate']::text[]='{}'::jsonb AND
+      jsonb_typeof(p_term->'endDate')='string' AND mg_doc_lab.valid_civil_date(p_term->>'endDate')
+      AND (p_term->>'endDate')::date>=start_date;
+  END IF;
+  IF mode='months' THEN
+    IF p_term-ARRAY['mode','startDate','months']::text[]<>'{}'::jsonb OR
+       jsonb_typeof(p_term->'months') IS DISTINCT FROM 'number' OR
+       (p_term->>'months') !~ '^[1-9][0-9]{0,3}$' THEN RETURN false; END IF;
+    months := (p_term->>'months')::integer;
+    RETURN months BETWEEN 1 AND 1200 AND start_date+make_interval(months=>months)<=date '9999-12-31';
+  END IF;
+  RETURN false;
+EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow OR numeric_value_out_of_range THEN RETURN false;
+END $fn$;
+
+-- Server-only function: p_actor is obtained by a trusted server from getUser,
+-- never from the browser request. No privileged key or RPC grant for clients.
+CREATE FUNCTION mg_doc_lab.save_commercial_terms(p_actor uuid,p_item uuid,p_revision bigint,p_changes jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+DECLARE
+  item_row mg_doc_lab.items%ROWTYPE;
+  old_row mg_doc_lab.warranty_records%ROWTYPE;
+  new_row mg_doc_lab.warranty_records%ROWTYPE;
+  role_name text;
+  terms jsonb;
+  entry record;
+  journal jsonb := '[]'::jsonb;
+  previous jsonb;
+BEGIN
+  IF p_actor IS NULL OR p_revision IS NULL OR p_revision<0 OR
+     p_revision>=9007199254740991 OR jsonb_typeof(p_changes) IS DISTINCT FROM 'object' OR p_changes='{}'::jsonb
+  THEN RETURN NULL; END IF;
+  -- Locks serialize scope changes and membership removals with this mutation.
+  SELECT * INTO item_row FROM mg_doc_lab.items i WHERE i.id=p_item FOR SHARE;
+  IF NOT FOUND OR item_row.trashed_at IS NOT NULL THEN RETURN NULL; END IF;
+  IF item_row.household_id IS NULL THEN
+    IF item_row.owner_id IS DISTINCT FROM p_actor THEN RETURN NULL; END IF;
+  ELSE
+    SELECT m.role INTO role_name FROM mg_doc_lab.members m
+      WHERE m.household_id=item_row.household_id AND m.user_id=p_actor FOR SHARE;
+    IF NOT FOUND OR NOT (role_name IN ('owner','admin') OR (role_name='member' AND item_row.owner_id=p_actor)) THEN RETURN NULL; END IF;
+  END IF;
+  SELECT * INTO old_row FROM mg_doc_lab.warranty_records w WHERE w.id=p_item FOR UPDATE;
+  IF NOT FOUND OR old_row.revision<>p_revision THEN RETURN NULL; END IF;
+  terms := coalesce(old_row.warranty_details->'commercial_terms_v1','{}'::jsonb);
+  IF jsonb_typeof(terms) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  FOR entry IN SELECT key,value FROM jsonb_each(p_changes) ORDER BY key LOOP
+    IF entry.key NOT IN ('store','brand','constructor','extension','repair') OR
+       mg_doc_lab.valid_commercial_term(entry.value) IS DISTINCT FROM true THEN RETURN NULL; END IF;
+    previous := CASE WHEN terms?entry.key THEN terms->entry.key
+      ELSE jsonb_build_object('legacyYears',to_jsonb(old_row)->(entry.key||'_warranty_years'),
+        'startDate',coalesce(nullif(old_row.warranty_details->entry.key->>'start_date',''),old_row.purchase_date::text)) END;
+    journal := journal||jsonb_build_array(jsonb_build_object('key',entry.key,'before',previous,'after',entry.value));
+  END LOOP;
+  UPDATE mg_doc_lab.warranty_records SET
+    revision=old_row.revision+1,
+    warranty_details=jsonb_set(old_row.warranty_details,ARRAY['commercial_terms_v1'],terms||p_changes,true),
+    store_warranty_years=CASE WHEN p_changes?'store' THEN NULL ELSE old_row.store_warranty_years END,
+    brand_warranty_years=CASE WHEN p_changes?'brand' THEN NULL ELSE old_row.brand_warranty_years END,
+    constructor_warranty_years=CASE WHEN p_changes?'constructor' THEN NULL ELSE old_row.constructor_warranty_years END,
+    extension_warranty_years=CASE WHEN p_changes?'extension' THEN NULL ELSE old_row.extension_warranty_years END,
+    repair_warranty_years=CASE WHEN p_changes?'repair' THEN NULL ELSE old_row.repair_warranty_years END
+  WHERE id=p_item AND revision=p_revision RETURNING * INTO new_row;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO mg_doc_lab.warranty_history(item_id,revision,actor_id,changes)
+    VALUES(p_item,new_row.revision,p_actor,journal);
+  RETURN to_jsonb(new_row);
+END $fn$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.valid_civil_date(text),mg_doc_lab.valid_commercial_term(jsonb),
+  mg_doc_lab.save_commercial_terms(uuid,uuid,bigint,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.valid_civil_date(text),mg_doc_lab.valid_commercial_term(jsonb),
+  mg_doc_lab.save_commercial_terms(uuid,uuid,bigint,jsonb) TO service_role;
+
 NOTIFY pgrst, 'reload schema';

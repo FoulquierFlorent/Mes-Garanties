@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
+import { saveCommercialChanges } from "../../src/lib/commercial-warranty-save.ts";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.MG_LOCAL_STORAGE_LAB !== "1" || !process.env.LAB_STATUS_PATH) {
   throw new Error("Run only in the isolated GitHub Actions laboratory");
@@ -336,7 +337,78 @@ const cancelled=new AbortController(); cancelled.abort();
 await assert.rejects(ownerGateway.list(cancelled.signal));
 check(true,"UI gateway rejects already cancelled listing");
 
+// Real JWT / transactional warranty persistence and history. No hosted database.
+const warrantyDetails={store:{provider:"Vendeur fictif",contract_file:"synthetic.pdf"},base:{start_date:"2026-01-01"},damage_theft_insurance:{contract_number:"fixture"}};
+const warrantySeed=id=>({id,revision:0,purchase_date:"2026-01-01",warranty_months:24,store_warranty_years:2,brand_warranty_years:3,warranty_details:warrantyDetails});
+await insert("warranty_records",[warrantySeed(I1),warrantySeed(IP),warrantySeed(IB)]);
+const readWarranty=async (client,id)=>ok(await table(client,"warranty_records").select("*").eq("id",id).maybeSingle(),"read warranty");
+const historyFor=async (client,id)=>ok(await table(client,"warranty_history").select("*").eq("item_id",id).order("revision"),"read journal");
+const ownKey=(obj,key)=>Object.prototype.hasOwnProperty.call(obj,key);
+const termsGateway=user=>({
+  async compareAndSet(id,revision,patch,signal){
+    signal.throwIfAborted();
+    const verified=ok(await user.client.auth.getUser(),"verify local JWT");
+    signal.throwIfAborted();
+    assert.ok(verified.user?.id===user.id);
+    // Translate the selected keys only. Never accept full details or actor from a request.
+    const allTerms=patch.warranty_details.commercial_terms_v1;
+    const changes=Object.fromEntries(["store","brand","constructor","extension","repair"].flatMap(key=>
+      ownKey(patch,key+"_warranty_years")&&patch[key+"_warranty_years"]===null&&ownKey(allTerms,key)?[[key,allTerms[key]]]:[]));
+    const result=ok(await rpc(service,"save_commercial_terms",{p_actor:verified.user.id,p_item:id,p_revision:revision,p_changes:changes}),"server warranty save");
+    signal.throwIfAborted();
+    return result;
+  }
+});
+const baseline=await readWarranty(a.client,I1);
+assert.ok(baseline);
+const sixMonths={mode:"months",startDate:"2026-01-01",months:6};
+const lifetimeTerm={mode:"lifetime",startDate:"2026-01-01"};
+const deniedRpc=await rpc(b.client,"save_commercial_terms",{p_actor:a.id,p_item:I1,p_revision:0,p_changes:{store:sixMonths}});
+check(deniedRpc.error!==null,"untrusted client cannot impersonate another actor through save RPC");
+const directEdit=await table(a.client,"warranty_records").update({revision:1}).eq("id",I1);
+check(directEdit.error!==null,"direct client cannot bypass revision protocol");
+for(const user of [b,c,d]){
+  const result=await saveCommercialChanges(termsGateway(user),baseline,{store:sixMonths},signal());
+  check(result.status==="conflict","unauthorized warranty update is rejected by current scope");
+}
+check((await readWarranty(a.client,I1)).revision===0&&(await historyFor(a.client,I1)).length===0,"denied mutations never change state or create history");
+const invalidSave=ok(await rpc(service,"save_commercial_terms",{p_actor:a.id,p_item:I1,p_revision:0,p_changes:{store:{mode:"date",startDate:"2026-02-01",endDate:"2026-01-01"}}}),"invalid term");
+check(invalidSave===null,"server rejects invalid contract date independently of UI");
+const legalSave=ok(await rpc(service,"save_commercial_terms",{p_actor:a.id,p_item:I1,p_revision:0,p_changes:{base:sixMonths}}),"legal change");
+check(legalSave===null,"server rejects changes to legal warranty through commercial RPC");
+const competingWarrantySaves=await Promise.all([
+  saveCommercialChanges(termsGateway(a),baseline,{store:sixMonths},signal()),
+  saveCommercialChanges(termsGateway(e),baseline,{brand:lifetimeTerm},signal())
+]);
+check(competingWarrantySaves.filter(r=>r.status==="saved").length===1&&competingWarrantySaves.filter(r=>r.status==="conflict").length===1,"exactly one concurrent warranty mutation wins the revision");
+let after=await readWarranty(a.client,I1);
+const firstHistory=await historyFor(a.client,I1);
+check(after.revision===1&&firstHistory.length===1&&firstHistory[0].revision===1,"warranty update and single history event commit together");
+const winnerKey=competingWarrantySaves[0].status==="saved"?"store":"brand";
+check(firstHistory[0].actor_id===(winnerKey==="store"?a.id:e.id)&&firstHistory[0].changes[0].key===winnerKey,"history stores verified actor and exact changed category");
+check(JSON.stringify(firstHistory[0].changes[0].before).includes("legacyYears")&&Date.parse(firstHistory[0].changed_at)>0,"history records prior duration and server time");
+check(after.warranty_months===24&&after.warranty_details.store.contract_file==="synthetic.pdf"&&after.warranty_details.damage_theft_insurance.contract_number==="fixture","warranty edit preserves legal coverage, contract and insurance");
+const loserKey=winnerKey==="store"?"brand":"store";
+const loserTerm=loserKey==="store"?sixMonths:lifetimeTerm;
+check((await saveCommercialChanges(termsGateway(e),baseline,{[loserKey]:loserTerm},signal())).status==="conflict","stale form cannot overwrite saved warranty");
+check((await saveCommercialChanges(termsGateway(e),after,{[loserKey]:loserTerm},signal())).status==="saved","fresh explicit confirmation preserves both independent changes");
+after=await readWarranty(a.client,I1);
+check(after.revision===2&&after.store_warranty_years===null&&after.brand_warranty_years===null&&after.warranty_details.commercial_terms_v1.store.months===6&&after.warranty_details.commercial_terms_v1.brand.mode==="lifetime","both custom terms saved and obsolete legacy deadlines retired");
+check((await historyFor(a.client,I1)).length===2,"each confirmed revision produces one journal row");
+check((await historyFor(d.client,I1)).length===0&&(await historyFor(e.client,IP)).length===0,"history cannot expose foreign or personal items");
+const tamper=await table(a.client,"warranty_history").update({actor_id:d.id}).eq("item_id",I1);
+const erase=await table(a.client,"warranty_history").delete().eq("item_id",I1);
+check(tamper.error!==null&&erase.error!==null&&(await historyFor(a.client,I1)).length===2,"client cannot edit or erase journal");
+const memberBaseline=await readWarranty(b.client,IB);
+check((await saveCommercialChanges(termsGateway(b),memberBaseline,{constructor:sixMonths},signal())).status==="saved","member can modify own shared warranty including constructor key");
+const memberAfter=await readWarranty(b.client,IB);
+check((await historyFor(a.client,IB))[0].actor_id===b.id,"journal attributes own shared item edit to its member");
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check((await saveCommercialChanges(termsGateway(b),memberAfter,{store:sixMonths},signal())).status==="conflict","membership revocation denies warranty mutation using old JWT");
+check((await historyFor(b.client,IB)).length===0,"revoked member loses history access");
+check((await historyFor(a.client,IB)).length===1,"revoked attempt adds no history and keeps previous event");
+
 check((await memberGateway.restore(memberEntry,signal())).status==="not_available","UI gateway rechecks membership after removal");
 check((await memberGateway.list(signal())).entries.length===0,"UI gateway old JWT cannot list revoked household trash");
 check((await ownerGateway.restore(memberEntry,signal())).status==="restored","current owner can restore formerly shared member document");
