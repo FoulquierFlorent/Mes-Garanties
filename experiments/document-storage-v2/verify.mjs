@@ -6,6 +6,7 @@ import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
 import { createLabOriginalUpload } from "./original-upload-gateway.mjs";
+import { createLabOriginalOcr } from "./original-ocr-gateway.mjs";
 import { createLabItemHistoryGateway } from "./history-gateway.ts";
 import { projectHistoryPage } from "../../src/lib/item-history.ts";
 import { createLabDocumentReuse } from "./duplicate-gateway.mjs";
@@ -110,7 +111,7 @@ await insert("items", [
   { id:IP,owner_id:a.id,household_id:null,name:"Personnel" },{ id:IK,owner_id:d.id,household_id:K,name:"Exterieur" },
   { id:IB,owner_id:b.id,household_id:H,name:"Membre" },
 ]);
-ok(await service.storage.createBucket(bucket,{ public:false, fileSizeLimit: "8MB", allowedMimeTypes:["application/pdf"] }), "create private bucket");
+ok(await service.storage.createBucket(bucket,{ public:false, fileSizeLimit: "8MB", allowedMimeTypes:["application/pdf","image/jpeg","image/png","image/webp"] }), "create private bucket");
 const bucketInfo=ok(await service.storage.getBucket(bucket),"bucket inspection");
 check(bucketInfo.public === false,"bucket is private");
 
@@ -911,8 +912,8 @@ check((await uploadOwner.importOriginal(fallbackArgs,signal())).outcome==="indep
 const pendingArgs=uploadArgs(targetPending);
 assert.equal((await uploadOwner.importOriginal({...pendingArgs,interruptAfterUpload:true},signal())).status,"interrupted");
 assert.equal((await fields(a,targetPending,0,{price:15}))?.revision,1);
-const pending=await uploadOwner.importOriginal(pendingArgs,signal());
-check(pending.status==="needs_review"&&(await list(a.client,"library",pendingArgs.id)).length===0,"changed target without fallback approval remains pending for review");
+const pendingUploadResult=await uploadOwner.importOriginal(pendingArgs,signal());
+check(pendingUploadResult.status==="needs_review"&&(await list(a.client,"library",pendingArgs.id)).length===0,"changed target without fallback approval remains pending for review");
 await expectBytes(service,pendingArgs.id,newBytes,"pending original is preserved intact");
 await denyBytes(a.client,pendingArgs.id,"unconfirmed pending original is not exposed");
 check((await uploadOwner.importOriginal({...pendingArgs,revision:1},signal())).status==="denied","resume cannot rewrite confirmed target revision");
@@ -950,4 +951,52 @@ for(const row of finalNewDocs){
 }
 check(true,"every published original remains intact after upload and trash races");
 
-console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs only");
+
+// Synthetic actual PNG, not a renamed PDF. Preserve source bytes and type.
+const photoBytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII=","base64");
+const photoTarget=randomUUID();
+await insert("items",[{id:photoTarget,owner_id:a.id,household_id:H,name:"Photo fictive"}]);
+await insert("warranty_records",[warrantySeed(photoTarget)]);
+const photoArgs={...uploadArgs(photoTarget),name:"ticket.png",bytes:photoBytes,declaredType:"image/png"};
+check((await uploadOwner.importOriginal({...photoArgs,name:"ticket.pdf"},signal())).status==="denied","image cannot be passed as a renamed PDF");
+check((await uploadOwner.importOriginal({...photoArgs,declaredType:"image/jpeg"},signal())).status==="denied","declared MIME cannot override original signature");
+check((await uploadOwner.importOriginal({...photoArgs,bytes:Buffer.from(photoBytes.subarray(0,20))},signal())).status==="denied","truncated image header rejected");
+check((await uploadOwner.importOriginal({...photoArgs,interruptAfterUpload:true},signal())).status==="interrupted","photo upload can pause before verified publication");
+check((await list(a.client,"library",photoArgs.id)).length===0,"pending image stays private");
+const imageOutcome=await uploadOwner.importOriginal(photoArgs,signal());
+check(imageOutcome.status==="published"&&imageOutcome.outcome==="linked"&&imageOutcome.linkedRevision===1,"original photo uses same revision-aware publication");
+const imageRecord=(await list(a.client,"library",photoArgs.id))[0];
+check(imageRecord?.media_type==="image/png"&&imageRecord.sha256===hash(photoBytes)&&imageRecord.byte_size===photoBytes.length,"trusted original image type and fingerprint persisted");
+await expectBytes(a.client,photoArgs.id,photoBytes,"stored image retains exact source bytes");
+await denyBytes(d.client,photoArgs.id,"foreign account cannot download new photo");
+check((await uploadOwner.importOriginal({...photoArgs,name:"renamed.png"},signal())).status==="denied","resume cannot rewrite original image metadata");
+
+// OCR is deliberately a separate derivative, not a document row or file.
+const ocrAdapter=user=>createLabOriginalOcr({api,client:user.client,service});
+const ownerOcr=ocrAdapter(a),adminOcr=ocrAdapter(e),readerOcr=ocrAdapter(c),foreignOcr=ocrAdapter(d);
+const ocrArgs={documentId:photoArgs.id,confirmed:true,text:"TICKET FICTIF\nTOTAL 12,00 EUR"};
+const originalCount=ok(await db("documents").select("id"),"originals before OCR").length;
+check((await ownerOcr.attach({...ocrArgs,confirmed:false},signal())).status==="denied","derived text requires explicit confirmation");
+check((await ownerOcr.attach({...ocrArgs,text:"é".repeat(12001)},signal())).status==="denied","OCR input bounded in UTF-8 bytes");
+check((await ownerOcr.attach({...ocrArgs,documentId:pendingArgs.id},signal())).status==="denied","pending original cannot acquire a visible OCR derivative");
+check((await foreignOcr.attach(ocrArgs,signal())).status==="denied"&&(await readerOcr.attach(ocrArgs,signal())).status==="denied","foreign and read-only accounts cannot attach OCR");
+check((await rpc(a.client,"save_document_ocr",{p_actor:a.id,p_document:photoArgs.id,p_hash:hash(photoBytes),p_body:"fictif"})).error!==null,"client cannot bypass trusted OCR attachment");
+check(ok(await rpc(service,"save_document_ocr",{p_actor:a.id,p_document:photoArgs.id,p_hash:hash(newBytes),p_body:"fictif"}),"wrong OCR original hash")===null,"OCR must refer to exact source fingerprint");
+const ocrRace=await Promise.all([ownerOcr.attach(ocrArgs,signal()),adminOcr.attach(ocrArgs,signal())]);
+check(ocrRace.every(x=>x.status==="stored"),"concurrent identical OCR attachments are idempotent");
+check((await list(a.client,"document_ocr")).length===1,"only one derived text row created");
+check((await ownerOcr.attach({...ocrArgs,text:"different synthetic text"},signal())).status==="denied","different OCR cannot silently replace existing derivative");
+check((await list(d.client,"document_ocr")).length===0,"foreign account cannot read OCR content");
+check((await list(c.client,"document_ocr")).length===1,"authorized read-only member can read active OCR");
+check(ok(await db("documents").select("id"),"originals after OCR").length===originalCount,"OCR does not create an additional original document");
+const photoTrash=await setTrash(a.client,"documents",photoArgs.id,"2000-01-01T00:00:00Z");
+assert.equal(photoTrash.length,1);
+check((await list(a.client,"document_ocr")).length===0&&(await list(c.client,"document_ocr")).length===0,"trashed original hides its derived text");
+check((await ownerOcr.attach(ocrArgs,signal())).status==="denied","trashed original cannot acquire OCR");
+const restorePhoto=(await ownerGateway.list(signal())).entries.find(x=>x.id===photoArgs.id&&x.kind==="document");
+assert.ok(restorePhoto);
+check((await ownerGateway.restore(restorePhoto,signal())).status==="restored","original photo restores independently");
+check((await list(a.client,"document_ocr")).length===1,"restored original reveals same authorized derivative");
+await expectBytes(a.client,photoArgs.id,photoBytes,"OCR and restoration never modify image bytes");
+
+console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs and images only");

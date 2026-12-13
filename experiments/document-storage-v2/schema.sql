@@ -860,11 +860,16 @@ GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
   mg_doc_lab.claim_legacy_copy(uuid,uuid,uuid),mg_doc_lab.finish_legacy_copy(uuid,uuid,uuid,bigint,text) TO service_role;
 
 
+-- LAB ONLY. Media type is immutable metadata determined by the trusted worker.
+ALTER TABLE mg_doc_lab.documents ADD COLUMN media_type text NOT NULL DEFAULT 'application/pdf'
+  CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp'));
+
 -- LAB ONLY. New original upload and optional association with one revision.
 -- The old fixture protocol remains separately testable and cannot publish
 -- these intents. No actual application schema or storage bucket is changed.
 ALTER TABLE mg_doc_lab.upload_intents
   ADD COLUMN protocol text NOT NULL DEFAULT 'classic' CHECK(protocol IN ('classic','v2')),
+  ADD COLUMN media_type text NOT NULL DEFAULT 'application/pdf' CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp')),
   ADD COLUMN target_item uuid,
   ADD COLUMN target_revision bigint CHECK(target_revision BETWEEN 0 AND 9007199254740990),
   ADD COLUMN allow_independent boolean NOT NULL DEFAULT false,
@@ -872,7 +877,7 @@ ALTER TABLE mg_doc_lab.upload_intents
   ADD COLUMN linked_revision bigint CHECK(linked_revision BETWEEN 1 AND 9007199254740991),
   ADD CONSTRAINT v2_target_pair CHECK((target_item IS NULL)=(target_revision IS NULL)),
   ADD CONSTRAINT v2_receipt_state CHECK(
-    (protocol='classic' AND target_item IS NULL AND NOT allow_independent AND outcome IS NULL AND linked_revision IS NULL)
+    (protocol='classic' AND media_type='application/pdf' AND target_item IS NULL AND NOT allow_independent AND outcome IS NULL AND linked_revision IS NULL)
     OR
     (protocol='v2' AND (target_item IS NOT NULL OR allow_independent)
       AND ((published_at IS NULL AND outcome IS NULL AND linked_revision IS NULL)
@@ -886,13 +891,19 @@ GRANT UPDATE(published_at,outcome,linked_revision) ON mg_doc_lab.upload_intents 
 
 CREATE FUNCTION mg_doc_lab.claim_upload_v2(
   p_actor uuid,p_id uuid,p_token uuid,p_household uuid,p_name text,
-  p_size bigint,p_hash text,p_item uuid,p_revision bigint,p_allow_independent boolean
+  p_size bigint,p_hash text,p_item uuid,p_revision bigint,p_allow_independent boolean,
+  p_media text DEFAULT 'application/pdf'
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $newupload$
 DECLARE intent mg_doc_lab.upload_intents%ROWTYPE; i mg_doc_lab.items%ROWTYPE; rev bigint;
 BEGIN
   IF p_actor IS NULL OR p_id IS NULL OR p_token IS NULL OR p_name IS NULL
-    OR length(trim(p_name)) NOT BETWEEN 1 AND 255 OR p_name !~* '[.]pdf$'
+    OR length(trim(p_name)) NOT BETWEEN 1 AND 255
+    OR p_media IS NULL OR NOT (
+      (p_media='application/pdf' AND p_name ~* '[.]pdf$') OR
+      (p_media='image/jpeg' AND p_name ~* '[.]jpe?g$') OR
+      (p_media='image/png' AND p_name ~* '[.]png$') OR
+      (p_media='image/webp' AND p_name ~* '[.]webp$'))
     OR p_name ~ '[[:cntrl:]]' OR position('/' IN p_name)>0 OR position(chr(92) IN p_name)>0
     OR p_size IS NULL OR p_size NOT BETWEEN 1 AND 8388608
     OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$'
@@ -908,7 +919,7 @@ BEGIN
   IF FOUND THEN
     IF intent.protocol<>'v2' OR intent.owner_id IS DISTINCT FROM p_actor
       OR intent.token IS DISTINCT FROM p_token OR intent.household_id IS DISTINCT FROM p_household
-      OR intent.original_name IS DISTINCT FROM p_name OR intent.byte_size IS DISTINCT FROM p_size
+      OR intent.original_name IS DISTINCT FROM p_name OR intent.media_type IS DISTINCT FROM p_media OR intent.byte_size IS DISTINCT FROM p_size
       OR intent.sha256 IS DISTINCT FROM p_hash OR intent.target_item IS DISTINCT FROM p_item
       OR intent.target_revision IS DISTINCT FROM p_revision OR intent.allow_independent IS DISTINCT FROM p_allow_independent
       THEN RETURN NULL; END IF;
@@ -925,8 +936,8 @@ BEGIN
     SELECT revision INTO rev FROM mg_doc_lab.warranty_records WHERE id=p_item FOR SHARE;
     IF NOT FOUND OR rev IS DISTINCT FROM p_revision THEN RETURN NULL; END IF;
   END IF;
-  INSERT INTO mg_doc_lab.upload_intents(id,token,owner_id,household_id,original_name,byte_size,sha256,protocol,target_item,target_revision,allow_independent)
-    VALUES(p_id,p_token,p_actor,p_household,p_name,p_size,p_hash,'v2',p_item,p_revision,p_allow_independent)
+  INSERT INTO mg_doc_lab.upload_intents(id,token,owner_id,household_id,original_name,byte_size,sha256,protocol,target_item,target_revision,allow_independent,media_type)
+    VALUES(p_id,p_token,p_actor,p_household,p_name,p_size,p_hash,'v2',p_item,p_revision,p_allow_independent,p_media)
     ON CONFLICT DO NOTHING RETURNING * INTO intent;
   IF NOT FOUND THEN RETURN NULL; END IF;
   RETURN jsonb_build_object('documentId',intent.id,'outcome',NULL);
@@ -955,7 +966,7 @@ BEGIN
     IF NOT FOUND OR existing_doc.owner_id IS DISTINCT FROM intent.owner_id
       OR existing_doc.household_id IS DISTINCT FROM intent.household_id
       OR existing_doc.sha256<>intent.sha256 OR existing_doc.byte_size<>intent.byte_size
-      OR existing_doc.original_name<>intent.original_name THEN RETURN NULL; END IF;
+      OR existing_doc.original_name<>intent.original_name OR existing_doc.media_type<>intent.media_type THEN RETURN NULL; END IF;
     -- Historical publication receipt only, not a guarantee of current link
     -- or active status. Never relink or restore on retry.
     RETURN jsonb_build_object('status','published','documentId',intent.id,'outcome',intent.outcome,'linkedRevision',intent.linked_revision);
@@ -971,8 +982,8 @@ BEGIN
   IF NOT can_link AND NOT intent.allow_independent THEN
     RETURN jsonb_build_object('status','needs_review','documentId',intent.id);
   END IF;
-  INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256)
-    VALUES(intent.id,intent.owner_id,intent.household_id,intent.original_name,intent.byte_size,intent.sha256)
+  INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256,media_type)
+    VALUES(intent.id,intent.owner_id,intent.household_id,intent.original_name,intent.byte_size,intent.sha256,intent.media_type)
     ON CONFLICT(id) DO NOTHING;
   IF NOT FOUND THEN RETURN NULL; END IF;
   outcome_name:='independent';
@@ -988,9 +999,51 @@ BEGIN
   RETURN jsonb_build_object('status','published','documentId',intent.id,'outcome',outcome_name,
     'linkedRevision',CASE WHEN can_link THEN intent.target_revision+1 ELSE NULL END);
 END $newupload$;
-REVOKE EXECUTE ON FUNCTION mg_doc_lab.claim_upload_v2(uuid,uuid,uuid,uuid,text,bigint,text,uuid,bigint,boolean),
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.claim_upload_v2(uuid,uuid,uuid,uuid,text,bigint,text,uuid,bigint,boolean,text),
   mg_doc_lab.finish_upload_v2(uuid,uuid,uuid,bigint,text) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION mg_doc_lab.claim_upload_v2(uuid,uuid,uuid,uuid,text,bigint,text,uuid,bigint,boolean),
+GRANT EXECUTE ON FUNCTION mg_doc_lab.claim_upload_v2(uuid,uuid,uuid,uuid,text,bigint,text,uuid,bigint,boolean,text),
   mg_doc_lab.finish_upload_v2(uuid,uuid,uuid,bigint,text) TO service_role;
+
+
+-- LAB ONLY. OCR is a private, unverified derivative of a published original,
+-- not an independent invoice or proof of its provenance. No paid AI is used.
+CREATE TABLE mg_doc_lab.document_ocr (
+  document_id uuid PRIMARY KEY REFERENCES mg_doc_lab.documents(id) ON DELETE RESTRICT,
+  original_sha256 text NOT NULL CHECK(original_sha256 ~ '^[0-9a-f]{64}$'),
+  body text NOT NULL CHECK(octet_length(body) BETWEEN 1 AND 24000 AND length(btrim(body))>0),
+  actor_id uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+ALTER TABLE mg_doc_lab.document_ocr ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ocr_read ON mg_doc_lab.document_ocr FOR SELECT TO authenticated
+  USING(EXISTS(SELECT 1 FROM mg_doc_lab.documents d WHERE d.id=document_ocr.document_id
+      AND d.sha256=document_ocr.original_sha256 AND d.trashed_at IS NULL));
+REVOKE ALL ON mg_doc_lab.document_ocr FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON mg_doc_lab.document_ocr TO authenticated;
+GRANT SELECT,INSERT ON mg_doc_lab.document_ocr TO service_role;
+
+CREATE FUNCTION mg_doc_lab.save_document_ocr(p_actor uuid,p_document uuid,p_hash text,p_body text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $ocr$
+DECLARE d mg_doc_lab.documents%ROWTYPE; old mg_doc_lab.document_ocr%ROWTYPE;
+BEGIN
+  IF p_actor IS NULL OR p_document IS NULL OR p_hash IS NULL OR p_body IS NULL
+    OR octet_length(p_body) NOT BETWEEN 1 AND 24000 OR length(btrim(p_body))=0
+    THEN RETURN NULL; END IF;
+  -- The document lock serializes OCR creation and document trash. Current
+  -- scope membership is verified again inside the same transaction.
+  SELECT * INTO d FROM mg_doc_lab.documents WHERE id=p_document FOR UPDATE;
+  IF NOT FOUND OR d.trashed_at IS NOT NULL OR d.sha256 IS DISTINCT FROM p_hash
+    OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,d.owner_id,d.household_id) THEN RETURN NULL; END IF;
+  SELECT * INTO old FROM mg_doc_lab.document_ocr WHERE document_id=p_document;
+  IF FOUND THEN
+    IF old.original_sha256 IS DISTINCT FROM p_hash OR old.body IS DISTINCT FROM p_body THEN RETURN NULL; END IF;
+    RETURN jsonb_build_object('documentId',p_document,'status','stored');
+  END IF;
+  INSERT INTO mg_doc_lab.document_ocr(document_id,original_sha256,body,actor_id)
+    VALUES(p_document,p_hash,p_body,p_actor);
+  RETURN jsonb_build_object('documentId',p_document,'status','stored');
+END $ocr$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.save_document_ocr(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.save_document_ocr(uuid,uuid,text,text) TO service_role;
 
 NOTIFY pgrst, 'reload schema';

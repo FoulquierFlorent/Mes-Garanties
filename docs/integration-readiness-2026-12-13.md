@@ -66,3 +66,7 @@ Le run 49171829521 valide 563 tests, TypeScript et build, et 49171829437 valide 
 ## Nouvel import et protection des originaux
 
 Le run 49175620341 confirme la recette du lot A après suspension de la suppression (428 tests, 192 fichiers protégés). Les runs 49175792580 et 49175792594 confirment 563 tests et 315 contrôles du laboratoire. Le nouveau protocole d'upload v2 traite les nouveaux PDF, la concurrence avec la corbeille, le rattachement journalisé et la conservation indépendante sous approbation explicite, ainsi que l'attente de revue si la cible a changé sans autorisation de fallback. Voir docs/document-library-v2.md. Le raccordement au schéma et aux accès réels, les autres formats, l'interface d'import et la reprise supervisée restent à faire. Les 7 pièces historiques réelles restent hors de ce test. Les finances « analyse et scan etc » restent à reprendre séparément.
+
+## Incrément formats et OCR
+
+Correction de l'erreur de déclaration du fixture d'import v2 (49177271209). Nouveau support candidat PDF/JPEG/PNG/WebP avec type lié à l'intention et à la publication, et dérivé OCR privé borné, lié à l'empreinte d'un original actif. Le scénario vérifie une véritable image PNG fictive, la concurrence et les droits. Les essais ne font aucun appel IA. La reprise supervisée, l'interface d'import et la prise en charge HEIC restent à préparer ; aucune migration ou publication. Le lot A et les finances restent indépendants.
