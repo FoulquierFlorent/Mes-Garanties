@@ -180,4 +180,70 @@ USING (
     WHERE d.storage_key = storage.objects.name AND d.trashed_at IS NULL
   )
 );
+-- Private server-only import reservations. A primary-key claim MUST be won
+-- before writing bytes; a storage conflict response is not a concurrency lock.
+CREATE TABLE mg_doc_lab.upload_intents (
+  id uuid PRIMARY KEY,
+  token uuid NOT NULL UNIQUE,
+  owner_id uuid NOT NULL,
+  household_id uuid REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
+  original_name text NOT NULL CHECK (length(trim(original_name)) BETWEEN 1 AND 255),
+  byte_size bigint NOT NULL CHECK (byte_size BETWEEN 1 AND 8388608),
+  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}
+),
+  published_at timestamptz
+);
+ALTER TABLE mg_doc_lab.upload_intents ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_doc_lab.upload_intents FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON mg_doc_lab.upload_intents TO service_role;
+
+CREATE FUNCTION mg_doc_lab.claim_upload(p_id uuid, p_token uuid, p_owner uuid,
+  p_household uuid, p_name text, p_size bigint, p_hash text) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+AS $
+BEGIN
+  IF p_household IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM mg_doc_lab.members m WHERE m.household_id=p_household
+      AND m.user_id=p_owner AND m.role IN ('owner','admin','member')
+  ) THEN RETURN false; END IF;
+  IF EXISTS (SELECT 1 FROM mg_doc_lab.documents d WHERE d.id=p_id)
+    THEN RETURN false; END IF;
+  INSERT INTO mg_doc_lab.upload_intents(id,token,owner_id,household_id,original_name,byte_size,sha256)
+    VALUES(p_id,p_token,p_owner,p_household,p_name,p_size,p_hash)
+    ON CONFLICT (id) DO NOTHING;
+  RETURN FOUND;
+END $;
+
+-- Only the trusted server may call this, after reading and verifying stored
+-- bytes against the reservation. Row lock and a transaction make publication
+-- idempotent. No overwrite, no purge, no takeover of an uncertain reservation.
+CREATE FUNCTION mg_doc_lab.publish_upload(p_id uuid, p_token uuid,
+  p_size bigint, p_hash text) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+AS $
+DECLARE intent mg_doc_lab.upload_intents%ROWTYPE;
+BEGIN
+  SELECT * INTO intent FROM mg_doc_lab.upload_intents u WHERE u.id=p_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF intent.token IS DISTINCT FROM p_token OR intent.byte_size IS DISTINCT FROM p_size
+    OR intent.sha256 IS DISTINCT FROM p_hash THEN RETURN false; END IF;
+  IF intent.household_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM mg_doc_lab.members m WHERE m.household_id=intent.household_id
+      AND m.user_id=intent.owner_id AND m.role IN ('owner','admin','member')
+  ) THEN RETURN false; END IF;
+  IF intent.published_at IS NOT NULL THEN
+    RETURN EXISTS (SELECT 1 FROM mg_doc_lab.documents d
+      WHERE d.id=p_id AND d.owner_id=intent.owner_id
+        AND d.household_id IS NOT DISTINCT FROM intent.household_id
+        AND d.byte_size=intent.byte_size AND d.sha256=intent.sha256);
+  END IF;
+  INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256)
+    VALUES(intent.id,intent.owner_id,intent.household_id,intent.original_name,intent.byte_size,intent.sha256);
+  UPDATE mg_doc_lab.upload_intents SET published_at=statement_timestamp() WHERE id=p_id;
+  RETURN true;
+END $;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.claim_upload(uuid,uuid,uuid,uuid,text,bigint,text),
+  mg_doc_lab.publish_upload(uuid,uuid,bigint,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.claim_upload(uuid,uuid,uuid,uuid,text,bigint,text),
+  mg_doc_lab.publish_upload(uuid,uuid,bigint,text) TO service_role;
 NOTIFY pgrst, 'reload schema';

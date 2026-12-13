@@ -178,27 +178,49 @@ const duplicate=await files(service).upload("documents/"+pending,sharedBytes,{co
 check(duplicate.error!==null,"second upload cannot overwrite existing original");
 await expectBytes(a.client,pending,pendingBytes,"duplicate upload leaves first verified bytes intact");
 
-// Concurrent retries against the same reserved ID. The private storage API must
-// never overwrite the first successful upload, even if its competitor has different bytes.
+// Concurrent requests reserve one ID in PostgreSQL before either may write.
+// A failed reservation never touches Storage. This is a trusted lab service,
+// not a production endpoint; the client may not choose another user's owner ID.
 const racingId=randomUUID();
 const candidates=[await pdf("import concurrent A"),await pdf("import concurrent B")];
-const competingUploads=await Promise.all(candidates.map(bytes =>
-  files(service).upload("documents/"+racingId,bytes,{contentType:"application/pdf",upsert:false})
-));
-const winners=competingUploads.flatMap((result,index)=>result.error?[]:[index]);
-check(winners.length===1,"exactly one simultaneous upload wins the reserved path");
-const winningBytes=candidates[winners[0]];
-const losingBytes=candidates[1-winners[0]];
-await expectBytes(service,racingId,winningBytes,"concurrent upload cannot overwrite winning bytes");
-await denyBytes(a.client,racingId,"concurrent upload is private until registration");
-check(!(await registerVerified(racingId,a.id,H,"concurrent.pdf",losingBytes)),"losing bytes cannot be registered as the original");
+const tokens=[randomUUID(),randomUUID()];
+const rpc=(client,name,args)=>client.schema("mg_doc_lab").rpc(name,args);
+const claimArgs=(id,token,owner,household,bytes)=>({
+  p_id:id,p_token:token,p_owner:owner,p_household:household,
+  p_name:"concurrent.pdf",p_size:bytes.length,p_hash:hash(bytes)
+});
+const claims=candidates.map((bytes,index)=>claimArgs(racingId,tokens[index],a.id,H,bytes));
+check((await rpc(b.client,"claim_upload",claims[0])).error!==null,
+  "untrusted client cannot reserve privileged upload");
+check((await table(b.client,"upload_intents").select("*")).error!==null,
+  "untrusted client cannot enumerate reservations");
+const results=await Promise.all(claims.map(args=>rpc(service,"claim_upload",args)));
+const winners=results.flatMap((result,index)=>ok(result,"claim import")===true?[index]:[]);
+check(winners.length===1,"exactly one concurrent request reserves the path");
+const winner=winners[0], loser=1-winner;
+const winningBytes=candidates[winner], losingBytes=candidates[loser];
+ok(await files(service).upload("documents/"+racingId,winningBytes,{contentType:"application/pdf",upsert:false}),"only winner uploads");
+await expectBytes(service,racingId,winningBytes,"reserved path contains winning bytes");
+await denyBytes(a.client,racingId,"reserved bytes private until publication");
+const publishArgs=(token,bytes)=>({p_id:racingId,p_token:token,p_size:bytes.length,p_hash:hash(bytes)});
+const publish=async (token,expected)=>{
+  const stored=await readOriginal(service,racingId);
+  if(!stored||stored.length!==expected.length||hash(stored)!==hash(expected))return false;
+  return ok(await rpc(service,"publish_upload",publishArgs(token,stored)),"publish verified original");
+};
+check((await rpc(a.client,"publish_upload",publishArgs(tokens[winner],winningBytes))).error!==null,
+  "untrusted client cannot publish reserved bytes");
+check(!(await publish(tokens[loser],losingBytes)),"incorrect expected bytes cannot be published");
+check(!(await publish(tokens[loser],winningBytes)),"wrong reservation token cannot publish verified bytes");
+check((await list(a.client,"library",racingId)).length===0,"failed publication leaves document private");
 const competingRegistrations=await Promise.all([
-  registerVerified(racingId,a.id,H,"concurrent.pdf",winningBytes),
-  registerVerified(racingId,a.id,H,"concurrent.pdf",winningBytes)
+  publish(tokens[winner],winningBytes),publish(tokens[winner],winningBytes)
 ]);
-check(competingRegistrations.filter(Boolean).length===1,"concurrent verification creates exactly one metadata record");
-check((await list(a.client,"library",racingId)).length===1,"retry race exposes exactly one document");
-await expectBytes(a.client,racingId,winningBytes,"registered winner has intact bytes");
+check(competingRegistrations.every(Boolean),"concurrent verified publication is idempotent");
+check((await list(a.client,"library",racingId)).length===1,"concurrent publication creates exactly one document");
+check(ok(await rpc(service,"claim_upload",claims[loser]),"reclaim published path")===false,
+  "published path cannot be claimed again");
+await expectBytes(a.client,racingId,winningBytes,"published original has intact bytes");
 
 // Repeated trash requests must not reset the retention clock. Repeated restores
 // must not duplicate metadata, links or physical files.
