@@ -1,13 +1,24 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ReceiptScanner } from "@/components/ReceiptScanner";
+import type { ComponentProps } from "react";
 
-const scan = vi.hoisted(() => ({ ai: vi.fn(), ocr: vi.fn(), availability: vi.fn(), openai: vi.fn(), consent: vi.fn(), changeConsent: vi.fn(), parse: vi.fn(), parseItems: vi.fn() }));
+const scan = vi.hoisted(() => ({ ai: vi.fn(), ocr: vi.fn(), availability: vi.fn(), openai: vi.fn(), consent: vi.fn(), changeConsent: vi.fn(), parse: vi.fn(), parseItems: vi.fn(), getSession:vi.fn(), consentCheck:vi.fn(), authEvent:null as ((event:string)=>void)|null }));
 
 vi.mock("@/hooks/useReceiptAiConsent", () => ({
   useReceiptAiConsent: () => ({ granted: scan.consent(), ready: true, saving: false, failed: false, change: scan.changeConsent }),
 }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
+vi.mock("@/integrations/supabase/client",()=>({supabase:{auth:{
+  getSession:scan.getSession,
+  onAuthStateChange:(callback:(event:string)=>void)=>{scan.authEvent=callback;return {data:{subscription:{unsubscribe:()=>{scan.authEvent=null;}}}};}
+}}}));
+vi.mock("@/lib/receipt-ai-consent.functions",()=>({getReceiptAiConsent:scan.consentCheck}));
+vi.mock("@/lib/receipt-analysis-memory",async(importOriginal)=>{
+  const actual=await importOriginal<typeof import("@/lib/receipt-analysis-memory")>();
+  const {createHash}=await import("node:crypto");
+  return {...actual,fingerprintPreparedReceipt:async(value:string)=>createHash("sha256").update(value).digest("hex")};
+});
 vi.mock("@/lib/receipt-ai.functions", () => ({ extractReceiptWithAi: scan.ai })
 );
 vi.mock("@/lib/receipt-openai.functions", () => ({getOpenAiReceiptAvailability:scan.availability,analyzeReceiptWithOpenAi:scan.openai}));
@@ -157,8 +168,10 @@ describe("ordinary paid scanner: conservative local-first analysis",()=>{
     scan.parse.mockReturnValue(fields);
     scan.parseItems.mockReturnValue([]);
     scan.ai.mockResolvedValue({fields:null,error:null});
+    scan.getSession.mockResolvedValue({data:{session:{user:{id:"u1"},access_token:"test-session"}},error:null});
+    scan.consentCheck.mockResolvedValue(true);
   });
-  async function select(result:ReturnType<typeof vi.fn>,force=false){
+  async function select(result:ComponentProps<typeof ReceiptScanner>["onResult"],force=false){
     render(<ReceiptScanner scanPhotosLocally={false} onResult={result}/>);
     await waitFor(()=>expect(screen.getByRole("button",{name:"Galerie"})).toBeEnabled());
     if(force)fireEvent.click(screen.getByRole("checkbox",{name:/Demander une analyse approfondie/}));
@@ -201,4 +214,65 @@ describe("ordinary paid scanner: conservative local-first analysis",()=>{
     expect(result).toHaveBeenCalledWith(fields,file,text,[second]);
     expect(scan.ai).not.toHaveBeenCalled();
   });
+  it("reuses a successful ordinary analysis of identical prepared bytes within the same form",async()=>{
+    scan.parse.mockReturnValue({store:"Darty"});
+    scan.ai.mockResolvedValue({fields:{...fields},error:null});
+    const result=vi.fn();
+    await select(result);
+    expect(scan.ai).toHaveBeenCalledTimes(1);
+    // A rename alone does not affect the prepared media.
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["photo"],"copie.jpg",{type:"image/jpeg"})]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(2));
+    expect(scan.ai).toHaveBeenCalledTimes(1);
+    expect(scan.consentCheck).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Analyse précédente réutilisée/)).toBeVisible();
+  });
+  it("does not reuse when the prepared bytes differ or an explicit fresh analysis is requested",async()=>{
+    scan.parse.mockReturnValue({store:"Darty"});
+    scan.ai.mockResolvedValue({fields:{...fields},error:null});
+    const result=vi.fn();
+    await select(result);
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["other"],"ticket.jpg",{type:"image/jpeg"})]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(2));
+    expect(scan.ai).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("checkbox",{name:/Demander une analyse approfondie/}));
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["other"],"ticket.jpg",{type:"image/jpeg"})]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(3));
+    expect(scan.ai).toHaveBeenCalledTimes(3);
+  });
+  it("rechecks consent on a memory hit and does not send another paid request if revoked",async()=>{
+    scan.parse.mockReturnValue({store:"Darty"});
+    scan.ai.mockResolvedValue({fields:{...fields},error:null});
+    const result=vi.fn();
+    await select(result);
+    scan.consentCheck.mockResolvedValue(false);
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["photo"],"ticket.jpg",{type:"image/jpeg"})]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(2));
+    expect(result.mock.calls[1]?.[0]).toEqual({store:"Darty"});
+    expect(scan.ai).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Analyse précédente réutilisée/)).toBeNull();
+  });
+  it("clears previous remote analysis after a session change",async()=>{
+    scan.parse.mockReturnValue({store:"Darty"});
+    scan.ai.mockResolvedValue({fields:{...fields},error:null});
+    const result=vi.fn();
+    await select(result);
+    await act(async()=>{scan.authEvent?.("SIGNED_OUT");});
+    scan.getSession.mockResolvedValue({data:{session:{user:{id:"u2"},access_token:"new-session"}},error:null});
+    await act(async()=>{scan.authEvent?.("SIGNED_IN");});
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["photo"],"ticket.jpg",{type:"image/jpeg"})]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(2));
+    expect(scan.ai).toHaveBeenCalledTimes(2);
+    expect(scan.consentCheck).not.toHaveBeenCalled();
+  });
+  it("does not cache failed or empty analyses",async()=>{
+    scan.parse.mockReturnValue({store:"Darty"});
+    scan.ai.mockResolvedValue({fields:null,error:"indisponible"});
+    const result=vi.fn();
+    await select(result);
+    fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"),{target:{files:[new File(["photo"],"ticket.jpg",{type:"image/jpeg"})]}});
+    await waitFor(()=>expect(result).toHaveBeenCalledTimes(2));
+    expect(scan.ai).toHaveBeenCalledTimes(2);
+  });
+
 });

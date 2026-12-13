@@ -13,6 +13,9 @@ import { resolveReceiptCategory } from "@/lib/item-categories";
 import { mergeReceiptFields } from "@/lib/receipt-ai";
 import { MAX_RECEIPT_IMAGES, MAX_RECEIPT_DATA_LENGTH } from "@/lib/receipt-openai";
 import { decideReceiptRemote } from "@/lib/receipt-cost-policy";
+import { createReceiptAnalysisMemory, fingerprintPreparedReceipt } from "@/lib/receipt-analysis-memory";
+import { getReceiptAiConsent } from "@/lib/receipt-ai-consent.functions";
+import { supabase } from "@/integrations/supabase/client";
 
 type Props = {
   onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[], additionalFiles?: File[]) => void;
@@ -24,7 +27,12 @@ type Props = {
 export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props) {
   const active = useRef(true);
   const running = useRef(false);
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const memory = useRef(createReceiptAnalysisMemory());
+  const scanEpoch = useRef(0);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; scanEpoch.current++; memory.current.invalidate(); };
+  }, []);
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
   const pdf = useRef<HTMLInputElement>(null);
@@ -36,6 +44,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const extractAi = useServerFn(extractReceiptWithAi);
   const getOpenAi = useServerFn(getOpenAiReceiptAvailability);
   const analyzeOpenAi = useServerFn(analyzeReceiptWithOpenAi);
+  const verifyConsent = useServerFn(getReceiptAiConsent);
   const [openAiAvailable, setOpenAiAvailable] = useState<boolean | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [failedFiles, setFailedFiles] = useState<File[]>([]);
@@ -57,6 +66,22 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
   const [deepRead, setDeepRead] = useState(false);
   const remoteAllowed = useRef(ordinaryRemoteAllowed);
   remoteAllowed.current = ordinaryRemoteAllowed;
+  useEffect(() => {
+    if (!ordinaryRemoteAllowed) memory.current.invalidate();
+  }, [ordinaryRemoteAllowed]);
+  useEffect(() => {
+    // No network work inside the Supabase auth event callback. Clear prior
+    // account results synchronously; late responses cannot reach this form.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "INITIAL_SESSION") return;
+      memory.current.invalidate();
+      if (event === "TOKEN_REFRESHED") return;
+      scanEpoch.current++;
+      setDetected(null); setExtracted(null); setFilled(null);
+      setScanError(null); setFailedFiles([]); setDeepRead(false);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
   const inputDisabled = busy || disabled || openAiAvailable === null;
 
   function describe(fields: ScanFields): [string, string][] {
@@ -73,16 +98,40 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     ] as [string, string | undefined][]).filter((x): x is [string, string] => !!x[1]);
   }
 
-  async function tryAi(file: File): Promise<ScanFields | null> {
+  async function tryAi(file: File, force: boolean, current: () => boolean): Promise<{ fields: ScanFields; reused: boolean } | null> {
     try {
-      if (!active.current || !remoteAllowed.current) return null;
-      const dataUrl = isReceiptPdf(file) ? await toDataUrl(new Blob([file], { type: "application/pdf" })) : await shrinkImage(file);
-      if (dataUrl.length > 8_000_000 || !active.current || !remoteAllowed.current) return null;
-      const r = await extractAi({ data: { dataUrl, filename: file.name } });
-      return active.current && remoteAllowed.current && r.fields && Object.keys(r.fields).length ? r.fields : null;
-    } catch {
-      return null;
-    }
+      if (!current() || !remoteAllowed.current) return null;
+      const generation = memory.current.generation();
+      const session = await supabase.auth.getSession();
+      const original = session.data.session;
+      if (session.error || !original?.user.id || !original.access_token) return null;
+      const sameSession = async () => {
+        if (!current() || !remoteAllowed.current || memory.current.generation() !== generation) return false;
+        const latest = await supabase.auth.getSession();
+        return !latest.error && latest.data.session?.user.id === original.user.id &&
+          latest.data.session?.access_token === original.access_token &&
+          current() && remoteAllowed.current && memory.current.generation() === generation;
+      };
+      const pdfInput = isReceiptPdf(file);
+      const dataUrl = pdfInput ? await toDataUrl(new Blob([file], { type: "application/pdf" })) : await shrinkImage(file);
+      if (dataUrl.length > 8_000_000 || !await sameSession()) return null;
+      const key = await fingerprintPreparedReceipt(dataUrl);
+      if (!await sameSession()) return null;
+      if (key && force) memory.current.forget(original.user.id, key);
+      const previous = key && !force ? memory.current.get(original.user.id, key, generation) : null;
+      if (previous) {
+        // Fresh server consent is required even for the local memory hit.
+        if (await verifyConsent() !== true || !await sameSession()) {
+          memory.current.invalidate();
+          return null;
+        }
+        return { fields: previous, reused: true };
+      }
+      const r = await extractAi({ data: { dataUrl, filename: pdfInput ? "justificatif.pdf" : "justificatif" } });
+      if (!await sameSession() || !r.fields || !Object.keys(r.fields).length) return null;
+      if (key && !r.error) memory.current.put(original.user.id, key, generation, r.fields);
+      return { fields: r.fields, reused: false };
+    } catch { return null; }
   }
 
   function clearInputs() {
@@ -99,6 +148,8 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       clearInputs();
       return;
     }
+    const epoch = scanEpoch.current;
+    const current = () => active.current && scanEpoch.current === epoch;
     running.current = true;
     setBusy(true);
     setProgress(0);
@@ -116,14 +167,14 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           for (const source of files) {
             dataUrls.push(isPdf ? await toDataUrl(new Blob([source], {type:"application/pdf"})) : await prepareOpenAiImage(source, Math.floor(MAX_RECEIPT_DATA_LENGTH / files.length)));
           }
-          if(!active.current)return;
+          if(!current())return;
           if(dataUrls.reduce((sum,url)=>sum+url.length,0)>MAX_RECEIPT_DATA_LENGTH){
             setFailedFiles(files);
             setScanError("Les captures sont trop lourdes. Sélectionnez moins de pages ou des images plus légères.");
             return;
           }
           const result=await analyzeOpenAi({data:files.length===1?{dataUrl:dataUrls[0]!}:{dataUrls}});
-          if(!active.current)return;
+          if(!current())return;
           if(result.items.length && result.items[0]){
             const [first,...remaining]=result.items;
             if(files.length===1)onResult(first,file,"",remaining);
@@ -133,7 +184,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
             return;
           }
         } catch { /* The same recovery options apply to transport failures. */ }
-        if (active.current) {
+        if (current()) {
           setFailedFiles(files);
           setScanError("Impossible de lire ce justificatif automatiquement. Vous pouvez réessayer ou compléter la fiche à la main.");
         }
@@ -146,9 +197,9 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       }
       // Analyze locally first so a recognizable multi-item invoice never becomes one AI-selected article.
       if (!isPdf) {
-        try { text = await readReceiptText(file, setProgress); } catch { /* paid AI may still be available */ }
+        try { text = await readReceiptText(file, value => { if (current()) setProgress(value); }); } catch { /* paid AI may still be available */ }
       }
-      if (!active.current) return;
+      if (!current()) return;
       const multiple = text ? parseReceiptItems(text) : [];
       if (multiple.length > 1 && multiple[0]) {
         const [first, ...remaining] = multiple;
@@ -162,16 +213,16 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
       // The ordinary paid scanner uses a conservative local-first policy.
       // Keep the explicit OpenAI pilot and the recognized multi-item path above.
       const decision = decideReceiptRemote({ allowed: ordinaryRemoteAllowed && remoteAllowed.current, requested: deepRead, fields: localFields, text, partialPdf });
-      const ai = decision === "requested" || decision === "incomplete" ? await tryAi(file) : null;
-      if (!active.current) return;
+      const ai = decision === "requested" || decision === "incomplete" ? await tryAi(file, decision === "requested", current) : null;
+      if (!current()) return;
       if (ai) {
-        const combined = mergeReceiptFields(localFields, ai);
+        const combined = mergeReceiptFields(localFields, ai.fields);
         if (combined.name) combined.name = shortenProductTitle(combined.name);
         const aiCategory = resolveReceiptCategory(combined);
         const fields: ScanFields = aiCategory ? { ...combined, category: aiCategory } : { ...combined };
         onResult(fields, file, text);
         setDetected(describe(fields));
-        setFilled("Informations détectées — vérifiez-les avant l’enregistrement.");
+        setFilled(ai.reused ? "Analyse précédente réutilisée sur ce justificatif. Aucun nouvel appel à l’IA ; vérifiez les informations." : "Informations détectées — vérifiez-les avant l’enregistrement.");
         return;
       }
       const raw = localFields;
@@ -187,7 +238,7 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
           ? "PDF sélectionné : lecture automatique indisponible. Complétez la fiche ; le PDF sera joint lors de l’enregistrement."
           : "Photo sélectionnée : aucun texte reconnu. Complétez la fiche à la main.");
     } catch {
-      if (!active.current) return;
+      if (!current()) return;
       onResult({}, file, "");
       toast.error("Lecture impossible. Le justificatif reste sélectionné ; complétez la fiche.");
       setFilled("Lecture impossible : complétez la fiche à la main.");

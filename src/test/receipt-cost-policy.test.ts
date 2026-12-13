@@ -13,7 +13,7 @@ describe("conservative local receipt cost gate",()=>{
     expect(sufficientLocalReceipt({...fields,name:"ASPIRATEUR"},text,false)).toBe(true);
   });
   it("preserves fallback when essential metadata or category is missing",()=>{
-    for(const f of [{...fields,store:undefined},{...fields,name:undefined},{...fields,order_number:undefined},{...fields,purchase_date:"2026-02-31"},{...fields,name:"Produit",category:undefined},{...fields,price:undefined}]){
+    for(const f of [{...fields,store:""},{...fields,name:""},{...fields,order_number:""},{...fields,purchase_date:"2026-02-31"},{...fields,name:"Produit",category:""},{...fields,price:""}]){
       expect(sufficientLocalReceipt(f,text,false)).toBe(false);
     }
   });
