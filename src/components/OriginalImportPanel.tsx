@@ -46,8 +46,8 @@ function ImportSession({householdId,target,gateway}:Props){
     if(request.current||pending.current)return;
     setError("");setFile(null);
     if(!next)return;
-    if(next.size<1||next.size>ORIGINAL_MAX_BYTES||!/\.(?:pdf|jpe?g|png|webp)$/i.test(next.name)){
-      setError("Choisissez un PDF, une image JPEG, PNG ou WebP de 8 Mio maximum.");return;
+    if(next.size<1||next.size>ORIGINAL_MAX_BYTES||!/\.(?:pdf|jpe?g|png|webp|heic|heif)$/i.test(next.name)){
+      setError("Choisissez un PDF ou une image JPEG, PNG, WebP, HEIC ou HEIF compatible de 8 Mio maximum.");return;
     }
     setFile(next);
   }
@@ -92,9 +92,9 @@ function ImportSession({householdId,target,gateway}:Props){
   return <section aria-label="Importer un justificatif" className="space-y-3 rounded-lg border p-4">
     <h2 className="flex items-center gap-2 font-semibold"><Upload className="h-5 w-5" aria-hidden="true"/>Importer un justificatif</h2>
     <p className="text-sm">{householdId===null?"Espace personnel":"Espace du foyer"} · {target?"Objet : "+target.name:"Bibliothèque indépendante, sans objet associé"}</p>
-    <p className="text-xs text-muted-foreground">PDF, JPEG, PNG ou WebP, 8 Mio maximum. Les octets de l’original sont conservés sans recompression. Aucun scan IA distant n’est lancé ici.</p>
+    <p className="text-xs text-muted-foreground">PDF, JPEG, PNG, WebP, HEIC ou HEIF compatible, 8 Mio maximum. L’original est conservé sans recompression. L’aperçu ou la lecture OCR HEIC peut être indisponible. Aucun scan IA distant n’est lancé ici.</p>
     <label className="block text-sm">Sélectionner un original
-      <input type="file" className="mt-1 block w-full" aria-label="Sélectionner un original" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" disabled={locked} onChange={e=>selectFile(e.target.files?.[0]??null)}/>
+      <input type="file" className="mt-1 block w-full" aria-label="Sélectionner un original" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" disabled={locked} onChange={e=>selectFile(e.target.files?.[0]??null)}/>
     </label>
     {file&&<p className="break-all text-sm font-medium">{file.name}</p>}
     {target&&<label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={allowIndependent} disabled={locked} onChange={e=>setAllowIndependent(e.target.checked)}/>Conserver le justificatif sans association si la fiche a changé pendant l’import.</label>}

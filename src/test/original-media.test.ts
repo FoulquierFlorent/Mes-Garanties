@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {describe,expect,it} from "vitest";
 import {classifyOriginal,ORIGINAL_MAX_BYTES} from "@/lib/original-media";
+import {syntheticHevcContainer} from "../../experiments/document-storage-v2/synthetic-hevc.ts";
 const pdf=new TextEncoder().encode("%PDF-1.7\nsynthetic");
 const png=Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII=","base64"));
 const jpg=Uint8Array.from([255,216,255,224,0,10,74,70,73,70,0,1,1,255,217]);
@@ -11,6 +12,24 @@ describe("original media classification",()=>{
     expect(classifyOriginal("a.jpeg",jpg)).toBe("image/jpeg");
     expect(classifyOriginal("a.png",png)).toBe("image/png");
     expect(classifyOriginal("a.webp",webp)).toBe("image/webp");
+  });
+  it("accepts only a supported still HEVC container with a compatible extension",()=>{
+    const heic=syntheticHevcContainer();
+    expect(classifyOriginal("photo.HEIC",heic,"image/heic")).toBe("image/heic");
+    expect(classifyOriginal("photo.heif",heic,"image/heic")).toBe("image/heif");
+    expect(classifyOriginal("photo.heic",syntheticHevcContainer("mif1",["heic"]),"")).toBe("image/heic");
+    expect(classifyOriginal("photo.jpg",heic)).toBeNull();
+    expect(classifyOriginal("photo.heic",heic,"image/png")).toBeNull();
+  });
+  it("rejects AVIF, HEVC sequences, generic HEIF and truncated boxes",()=>{
+    for(const bytes of [
+      syntheticHevcContainer("avif",["mif1","heic"]),
+      syntheticHevcContainer("hevc",["heic"]),
+      syntheticHevcContainer("mif1",["mif1"]),
+      syntheticHevcContainer("heic",["msf1","heic"]),
+      syntheticHevcContainer().slice(0,-1),
+      syntheticHevcContainer().slice(0,24)
+    ])expect(classifyOriginal("a.heic",bytes)).toBeNull();
   });
   it("allows absent/generic MIME but not a conflicting claim",()=>{
     expect(classifyOriginal("a.png",png,"")).toBe("image/png");

@@ -52,10 +52,20 @@ describe("candidate original import UI",()=>{
   });
   it("rejects unsupported names without submitting",()=>{
     const api=gateway();renderPanel(api);
-    choose(new File(["x"],"photo.heic",{type:"image/heic"}));
+    choose(new File(["x"],"photo.svg",{type:"image/svg+xml"}));
     expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("button",{name:"Confirmer l’import"})).toBeDisabled();
     expect(api.submit).not.toHaveBeenCalled();
+  });
+  it("allows selecting an HEIC original without promising a preview",async()=>{
+    const api=gateway();
+    api.submit.mockImplementation(async r=>({status:"published",documentId:r.id,outcome:"linked",linkedRevision:5}));
+    renderPanel(api);
+    choose(new File(["header fixture"],"photo.HEIC",{type:"image/heic"}));
+    expect(screen.getByText(/aperçu ou la lecture OCR HEIC/)).toBeVisible();
+    confirm();
+    await screen.findByText(/Publication et association confirmées/);
+    expect(api.submit.mock.calls[0]?.[0].file.name).toBe("photo.HEIC");
   });
   it("ignores an old publication and discards local reservation when scope changes",async()=>{
     const api=gateway();

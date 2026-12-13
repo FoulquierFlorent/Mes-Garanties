@@ -70,3 +70,7 @@ Le run 49175620341 confirme la recette du lot A après suspension de la suppress
 ## Incrément formats et OCR
 
 Correction de l'erreur de déclaration du fixture d'import v2 (49177271209). Nouveau support candidat PDF/JPEG/PNG/WebP avec type lié à l'intention et à la publication, et dérivé OCR privé borné, lié à l'empreinte d'un original actif. Le scénario vérifie une véritable image PNG fictive, la concurrence et les droits. Les essais ne font aucun appel IA. La reprise supervisée, l'interface d'import et la prise en charge HEIC restent à préparer ; aucune migration ou publication. Le lot A et les finances restent indépendants.
+
+## Incrément HEIC et revue supervisée
+
+Les recettes 49178559220 (573 tests, TypeScript, build Web) et 49178559173 (379 contrôles) valident l'import PDF/images et OCR séparé. Le candidat étend la classification/stockage aux conteneurs HEIC/HEIF fixes compatibles et ajoute le registre de revue, liste privée et publication indépendante sur seconde confirmation de l'auteur. Les tests HEIC utilisent un conteneur synthétique non décodable : ne pas les présenter comme validation de l'aperçu ou OCR d'un iPhone. Les tests contrôlent la perte de droits, l'empreinte, la concurrence et le maintien des originaux. Les interfaces réelles et la récupération supervisée d'autres états restent à raccorder. Finances « analyse et scan etc » à reprendre séparément. Aucune migration distante ni publication.

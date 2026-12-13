@@ -862,7 +862,7 @@ GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
 
 -- LAB ONLY. Media type is immutable metadata determined by the trusted worker.
 ALTER TABLE mg_doc_lab.documents ADD COLUMN media_type text NOT NULL DEFAULT 'application/pdf'
-  CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp'));
+  CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp','image/heic','image/heif'));
 -- Existing SELECT * views have a fixed column list. Expose the appended
 -- media type explicitly without changing their security-invoker semantics.
 CREATE OR REPLACE VIEW mg_doc_lab.library WITH (security_invoker = true) AS
@@ -875,25 +875,28 @@ CREATE OR REPLACE VIEW mg_doc_lab.document_trash WITH (security_invoker = true) 
 -- these intents. No actual application schema or storage bucket is changed.
 ALTER TABLE mg_doc_lab.upload_intents
   ADD COLUMN protocol text NOT NULL DEFAULT 'classic' CHECK(protocol IN ('classic','v2')),
-  ADD COLUMN media_type text NOT NULL DEFAULT 'application/pdf' CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp')),
+  ADD COLUMN media_type text NOT NULL DEFAULT 'application/pdf' CHECK(media_type IN ('application/pdf','image/jpeg','image/png','image/webp','image/heic','image/heif')),
   ADD COLUMN target_item uuid,
   ADD COLUMN target_revision bigint CHECK(target_revision BETWEEN 0 AND 9007199254740990),
   ADD COLUMN allow_independent boolean NOT NULL DEFAULT false,
   ADD COLUMN outcome text CHECK(outcome IN ('linked','independent')),
   ADD COLUMN linked_revision bigint CHECK(linked_revision BETWEEN 1 AND 9007199254740991),
+  ADD COLUMN review_required_at timestamptz,
+  ADD COLUMN reviewed_at timestamptz,
   ADD CONSTRAINT v2_target_pair CHECK((target_item IS NULL)=(target_revision IS NULL)),
   ADD CONSTRAINT v2_receipt_state CHECK(
-    (protocol='classic' AND media_type='application/pdf' AND target_item IS NULL AND NOT allow_independent AND outcome IS NULL AND linked_revision IS NULL)
+    (protocol='classic' AND media_type='application/pdf' AND target_item IS NULL AND NOT allow_independent AND outcome IS NULL AND linked_revision IS NULL AND review_required_at IS NULL AND reviewed_at IS NULL)
     OR
     (protocol='v2' AND (target_item IS NOT NULL OR allow_independent)
-      AND ((published_at IS NULL AND outcome IS NULL AND linked_revision IS NULL)
+      AND (reviewed_at IS NULL OR (review_required_at IS NOT NULL AND reviewed_at>=review_required_at AND outcome='independent'))
+      AND ((published_at IS NULL AND outcome IS NULL AND linked_revision IS NULL AND reviewed_at IS NULL)
         OR (published_at IS NOT NULL AND outcome IS NOT NULL
           AND ((outcome='linked' AND linked_revision IS NOT NULL AND target_item IS NOT NULL)
-            OR (outcome='independent' AND linked_revision IS NULL AND allow_independent))))));
+            OR (outcome='independent' AND linked_revision IS NULL AND (allow_independent OR reviewed_at IS NOT NULL)))))));
 -- A trusted worker may create an intent and finalize its receipt; it cannot
 -- replace its owner, scope, fingerprint, target or initial fallback decision.
 REVOKE UPDATE ON mg_doc_lab.upload_intents FROM service_role;
-GRANT UPDATE(published_at,outcome,linked_revision) ON mg_doc_lab.upload_intents TO service_role;
+GRANT UPDATE(published_at,outcome,linked_revision,review_required_at,reviewed_at) ON mg_doc_lab.upload_intents TO service_role;
 
 CREATE FUNCTION mg_doc_lab.claim_upload_v2(
   p_actor uuid,p_id uuid,p_token uuid,p_household uuid,p_name text,
@@ -909,7 +912,9 @@ BEGIN
       (p_media='application/pdf' AND p_name ~* '[.]pdf$') OR
       (p_media='image/jpeg' AND p_name ~* '[.]jpe?g$') OR
       (p_media='image/png' AND p_name ~* '[.]png$') OR
-      (p_media='image/webp' AND p_name ~* '[.]webp$'))
+      (p_media='image/webp' AND p_name ~* '[.]webp$') OR
+      (p_media='image/heic' AND p_name ~* '[.]heic$') OR
+      (p_media='image/heif' AND p_name ~* '[.]heif$'))
     OR p_name ~ '[[:cntrl:]]' OR position('/' IN p_name)>0 OR position(chr(92) IN p_name)>0
     OR p_size IS NULL OR p_size NOT BETWEEN 1 AND 8388608
     OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$'
@@ -977,6 +982,9 @@ BEGIN
     -- or active status. Never relink or restore on retry.
     RETURN jsonb_build_object('status','published','documentId',intent.id,'outcome',intent.outcome,'linkedRevision',intent.linked_revision);
   END IF;
+  IF intent.review_required_at IS NOT NULL THEN
+    RETURN jsonb_build_object('status','needs_review','documentId',intent.id);
+  END IF;
   IF intent.target_item IS NOT NULL AND mg_doc_lab.lock_managed_active_item(p_actor,intent.target_item) THEN
     SELECT * INTO i FROM mg_doc_lab.items WHERE id=intent.target_item;
     IF i.journaled AND i.household_id IS NOT DISTINCT FROM intent.household_id
@@ -986,6 +994,7 @@ BEGIN
     END IF;
   END IF;
   IF NOT can_link AND NOT intent.allow_independent THEN
+    UPDATE mg_doc_lab.upload_intents SET review_required_at=coalesce(review_required_at,clock_timestamp()) WHERE id=intent.id;
     RETURN jsonb_build_object('status','needs_review','documentId',intent.id);
   END IF;
   INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256,media_type)
@@ -1051,5 +1060,95 @@ BEGIN
 END $ocr$;
 REVOKE EXECUTE ON FUNCTION mg_doc_lab.save_document_ocr(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_doc_lab.save_document_ocr(uuid,uuid,text,text) TO service_role;
+
+
+-- LAB ONLY. Explicit second confirmation for an uploaded original held
+-- for review. Keep the initial reservation and its fallback decision intact.
+CREATE TABLE mg_doc_lab.upload_review_approvals (
+  document_id uuid PRIMARY KEY REFERENCES mg_doc_lab.upload_intents(id) ON DELETE RESTRICT,
+  actor_id uuid NOT NULL,
+  review_required_at timestamptz NOT NULL,
+  approved_at timestamptz NOT NULL,
+  sha256 text NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),
+  decision text NOT NULL CHECK(decision='independent')
+);
+ALTER TABLE mg_doc_lab.upload_review_approvals ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_doc_lab.upload_review_approvals FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT,INSERT ON mg_doc_lab.upload_review_approvals TO service_role;
+
+-- The trusted endpoint derives p_actor from the actual authenticated JWT.
+-- Only the original uploader, still entitled in the exact original scope,
+-- may list pending approvals. No token, hash, path or text is returned.
+CREATE FUNCTION mg_doc_lab.list_upload_reviews(p_actor uuid,p_household uuid,p_limit integer)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $review$
+DECLARE result jsonb;
+BEGIN
+  IF p_actor IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100
+    OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,p_actor,p_household) THEN RETURN NULL; END IF;
+  SELECT coalesce(jsonb_agg(jsonb_build_object('id',r.id,'name',r.original_name,'byteSize',r.byte_size,
+    'mediaType',r.media_type,'reviewAt',r.review_required_at,'householdId',r.household_id)
+    ORDER BY r.review_required_at,r.id),'[]'::jsonb) INTO result
+  FROM (SELECT * FROM mg_doc_lab.upload_intents u WHERE u.protocol='v2'
+    AND u.owner_id=p_actor AND u.household_id IS NOT DISTINCT FROM p_household
+    AND u.review_required_at IS NOT NULL AND u.published_at IS NULL
+    ORDER BY u.review_required_at,u.id LIMIT p_limit+1) r;
+  RETURN result;
+END $review$;
+
+-- Internal inspection only: the worker needs the immutable fingerprint
+-- and type to re-read the stored bytes. Never return this to a browser.
+CREATE FUNCTION mg_doc_lab.inspect_upload_review(p_actor uuid,p_id uuid,p_review_at timestamptz)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $review$
+DECLARE r mg_doc_lab.upload_intents%ROWTYPE;
+BEGIN
+  IF p_actor IS NULL OR p_id IS NULL OR p_review_at IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO r FROM mg_doc_lab.upload_intents WHERE id=p_id;
+  IF NOT FOUND OR r.protocol<>'v2' OR r.owner_id IS DISTINCT FROM p_actor
+    OR r.review_required_at IS DISTINCT FROM p_review_at
+    OR (r.published_at IS NOT NULL AND r.reviewed_at IS NULL)
+    OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,r.owner_id,r.household_id) THEN RETURN NULL; END IF;
+  RETURN jsonb_build_object('id',r.id,'name',r.original_name,'mediaType',r.media_type,'byteSize',r.byte_size,'sha256',r.sha256);
+END $review$;
+
+-- Only the trusted worker calls after checking the actual stored bytes.
+-- Publish the same document ID as an independent original and record the
+-- explicit second approval in the same transaction. No links are created.
+CREATE FUNCTION mg_doc_lab.approve_upload_independent(
+  p_actor uuid,p_id uuid,p_review_at timestamptz,p_size bigint,p_hash text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $review$
+DECLARE r mg_doc_lab.upload_intents%ROWTYPE; d mg_doc_lab.documents%ROWTYPE;
+  a mg_doc_lab.upload_review_approvals%ROWTYPE; approved timestamptz;
+BEGIN
+  IF p_actor IS NULL OR p_id IS NULL OR p_review_at IS NULL THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('document:'||p_id::text,0));
+  SELECT * INTO r FROM mg_doc_lab.upload_intents WHERE id=p_id FOR UPDATE;
+  IF NOT FOUND OR r.protocol<>'v2' OR r.owner_id IS DISTINCT FROM p_actor
+    OR r.review_required_at IS DISTINCT FROM p_review_at OR r.byte_size IS DISTINCT FROM p_size
+    OR r.sha256 IS DISTINCT FROM p_hash OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,r.owner_id,r.household_id)
+    THEN RETURN NULL; END IF;
+  IF r.published_at IS NOT NULL THEN
+    SELECT * INTO a FROM mg_doc_lab.upload_review_approvals WHERE document_id=p_id;
+    IF NOT FOUND OR a.actor_id IS DISTINCT FROM p_actor OR a.review_required_at IS DISTINCT FROM p_review_at
+      OR a.sha256 IS DISTINCT FROM p_hash OR r.outcome<>'independent' OR r.reviewed_at IS DISTINCT FROM a.approved_at THEN RETURN NULL; END IF;
+    SELECT * INTO d FROM mg_doc_lab.documents WHERE id=p_id;
+    IF NOT FOUND OR d.owner_id IS DISTINCT FROM r.owner_id OR d.household_id IS DISTINCT FROM r.household_id
+      OR d.sha256<>r.sha256 OR d.byte_size<>r.byte_size OR d.original_name<>r.original_name OR d.media_type<>r.media_type THEN RETURN NULL; END IF;
+    RETURN jsonb_build_object('status','published','documentId',r.id,'outcome','independent','reviewAt',r.review_required_at);
+  END IF;
+  IF r.allow_independent OR r.target_item IS NULL THEN RETURN NULL; END IF;
+  INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256,media_type)
+    VALUES(r.id,r.owner_id,r.household_id,r.original_name,r.byte_size,r.sha256,r.media_type)
+    ON CONFLICT(id) DO NOTHING;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  approved:=clock_timestamp();
+  INSERT INTO mg_doc_lab.upload_review_approvals(document_id,actor_id,review_required_at,approved_at,sha256,decision)
+    VALUES(r.id,p_actor,r.review_required_at,approved,r.sha256,'independent');
+  UPDATE mg_doc_lab.upload_intents SET published_at=approved,reviewed_at=approved,outcome='independent',linked_revision=NULL WHERE id=p_id;
+  RETURN jsonb_build_object('status','published','documentId',r.id,'outcome','independent','reviewAt',r.review_required_at);
+END $review$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.list_upload_reviews(uuid,uuid,integer),
+  mg_doc_lab.inspect_upload_review(uuid,uuid,timestamptz),mg_doc_lab.approve_upload_independent(uuid,uuid,timestamptz,bigint,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.list_upload_reviews(uuid,uuid,integer),
+  mg_doc_lab.inspect_upload_review(uuid,uuid,timestamptz),mg_doc_lab.approve_upload_independent(uuid,uuid,timestamptz,bigint,text) TO service_role;
 
 NOTIFY pgrst, 'reload schema';

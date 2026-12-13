@@ -6,6 +6,8 @@ import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
 import { createLabOriginalUpload, createLabOriginalImportPanelGateway } from "./original-upload-gateway.mjs";
+import {createLabUploadReview} from "./upload-review-gateway.mjs";
+import {syntheticHevcContainer} from "./synthetic-hevc.ts";
 import { createLabOriginalOcr } from "./original-ocr-gateway.mjs";
 import { createLabItemHistoryGateway } from "./history-gateway.ts";
 import { projectHistoryPage } from "../../src/lib/item-history.ts";
@@ -111,7 +113,7 @@ await insert("items", [
   { id:IP,owner_id:a.id,household_id:null,name:"Personnel" },{ id:IK,owner_id:d.id,household_id:K,name:"Exterieur" },
   { id:IB,owner_id:b.id,household_id:H,name:"Membre" },
 ]);
-ok(await service.storage.createBucket(bucket,{ public:false, fileSizeLimit: "8MB", allowedMimeTypes:["application/pdf","image/jpeg","image/png","image/webp"] }), "create private bucket");
+ok(await service.storage.createBucket(bucket,{ public:false, fileSizeLimit: "8MB", allowedMimeTypes:["application/pdf","image/jpeg","image/png","image/webp","image/heic","image/heif"] }), "create private bucket");
 const bucketInfo=ok(await service.storage.getBucket(bucket),"bucket inspection");
 check(bucketInfo.public === false,"bucket is private");
 
@@ -1004,4 +1006,77 @@ check((await ownerGateway.restore(restorePhoto,signal())).status==="restored","o
 check((await list(a.client,"document_ocr")).length===1,"restored original reveals same authorized derivative");
 await expectBytes(a.client,photoArgs.id,photoBytes,"OCR and restoration never modify image bytes");
 
-console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs and images only");
+
+// HEIC/HEIF classification and storage tests use an explicitly synthetic
+// ISO-BMFF container, NOT a decodable photograph or an iPhone preview test.
+const heicBytes=Buffer.from(syntheticHevcContainer());
+const heicArgs={...uploadArgs(null,null,true),householdId:null,name:"photo-fictive.HEIC",bytes:heicBytes,declaredType:"image/heic"};
+check((await uploadOwner.importOriginal({...heicArgs,bytes:Buffer.from(syntheticHevcContainer("avif",["heic"]))},signal())).status==="denied","AVIF container rejected as HEIC");
+const heicSaved=await uploadOwner.importOriginal(heicArgs,signal());
+check(heicSaved.status==="published"&&heicSaved.outcome==="independent","synthetic HEIC container accepted as independent original");
+const heicRow=(await list(a.client,"library",heicArgs.id))[0];
+check(heicRow.media_type==="image/heic"&&heicRow.sha256===hash(heicBytes),"HEIC MIME and exact fingerprint persisted");
+await expectBytes(a.client,heicArgs.id,heicBytes,"HEIC container bytes preserved without conversion");
+await denyBytes(e.client,heicArgs.id,"HEIC personal original remains private from household admin");
+
+// The pending request was already verified before it entered review.
+// A new adapter represents reopening the application with the same account.
+const reviewFor=user=>createLabUploadReview({api,client:user.client,service});
+const reviewOwner=reviewFor(a),reviewAdmin=reviewFor(e),reviewForeign=reviewFor(d),reviewRemoved=reviewFor(b);
+const reviewPage=await reviewOwner.list(H,signal());
+const pendingReview=reviewPage.entries.find(x=>x.id===pendingArgs.id);
+assert.ok(pendingReview);
+check(reviewPage.complete&&pendingReview.householdId===H&&pendingReview.name===pendingArgs.name,"original uploader finds own pending review after reopening");
+check(Object.keys(pendingReview).sort().join(",")==="byteSize,householdId,id,mediaType,name,reviewAt","review listing never exposes upload token, storage path or fingerprint");
+check((await reviewOwner.list(null,signal())).entries.length===0,"personal list cannot expose household pending reviews");
+check((await reviewAdmin.list(H,signal())).entries.length===0,"household admin cannot take over another uploader review");
+await assert.rejects(reviewForeign.list(H,signal()));
+await assert.rejects(reviewRemoved.list(H,signal()));
+check(true,"foreign and revoked accounts cannot list pending review scope");
+const reviewReq={id:pendingReview.id,reviewAt:pendingReview.reviewAt,confirmed:true};
+check((await reviewOwner.preserve({...reviewReq,confirmed:false},signal())).status==="denied","second publication requires explicit confirmation");
+check((await reviewAdmin.preserve(reviewReq,signal())).status==="denied"&&(await reviewForeign.preserve(reviewReq,signal())).status==="denied","only original authorized uploader may approve pending original");
+check((await reviewOwner.preserve({...reviewReq,reviewAt:"2000-01-01T00:00:00Z"},signal())).status==="denied","stale review timestamp cannot authorize publication");
+check((await rpc(a.client,"approve_upload_independent",{p_actor:a.id,p_id:pendingReview.id,p_review_at:pendingReview.reviewAt,p_size:newBytes.length,p_hash:hash(newBytes)})).error!==null,"client cannot invoke privileged review publication");
+check(ok(await rpc(service,"approve_upload_independent",{p_actor:a.id,p_id:pendingReview.id,p_review_at:pendingReview.reviewAt,p_size:newBytes.length,p_hash:hash(photoBytes)}),"wrong review hash")===null,"review publication requires exact verified original fingerprint");
+const reviewedRace=await Promise.all([reviewOwner.preserve(reviewReq,signal()),reviewFor(a).preserve(reviewReq,signal())]);
+check(reviewedRace.every(x=>x.status==="published"&&x.documentId===pendingArgs.id),"concurrent review confirmation returns one idempotent publication");
+check((await list(a.client,"library",pendingArgs.id)).length===1&&!(await list(a.client,"links")).some(x=>x.document_id===pendingArgs.id),"review preserves original independently without automatic association");
+check((await historyFor(a.client,targetPending)).length===1,"review creates no false item history");
+await expectBytes(a.client,pendingArgs.id,newBytes,"reviewed original retains identical bytes");
+const approvalRows=ok(await db("upload_review_approvals").select("*"),"private review receipts");
+check(approvalRows.length===1&&approvalRows[0].actor_id===a.id&&approvalRows[0].decision==="independent","one explicit review approval recorded");
+check((await table(a.client,"upload_review_approvals").select("*")).error!==null,"private review approval ledger not directly exposed");
+check(!(await reviewOwner.list(H,signal())).entries.some(x=>x.id===pendingArgs.id),"published review disappears from pending list");
+const reviewedIntent=(await list(service,"upload_intents",pendingArgs.id))[0];
+check(reviewedIntent.allow_independent===false&&reviewedIntent.target_revision===0&&reviewedIntent.reviewed_at!==null,"later approval preserves initial immutable reservation");
+const reviewedRetry=await uploadOwner.importOriginal(pendingArgs,signal());
+check(reviewedRetry.status==="published"&&reviewedRetry.outcome==="independent"&&!(await list(a.client,"links")).some(x=>x.document_id===pendingArgs.id),"original retry cannot silently relink reviewed document");
+const reviewTrash=await setTrash(a.client,"documents",pendingArgs.id,"2000-01-01T00:00:00Z");
+assert.equal(reviewTrash.length,1);
+check((await reviewOwner.preserve(reviewReq,signal())).status==="published"&&(await list(a.client,"library",pendingArgs.id)).length===0,"replay is historical confirmation and cannot restore trashed original");
+await expectBytes(service,pendingArgs.id,newBytes,"trashed reviewed document retains original bytes");
+
+const reviewRaceTarget=randomUUID();
+await insert("items",[{id:reviewRaceTarget,owner_id:e.id,household_id:H,name:"Revue après retrait"}]);
+await insert("warranty_records",[warrantySeed(reviewRaceTarget)]);
+const revokeReviewArgs=uploadArgs(reviewRaceTarget);
+assert.equal((await uploadAdmin.importOriginal({...revokeReviewArgs,interruptAfterUpload:true},signal())).status,"interrupted");
+assert.equal((await fields(e,reviewRaceTarget,0,{price:25}))?.revision,1);
+assert.equal((await uploadAdmin.importOriginal(revokeReviewArgs,signal())).status,"needs_review");
+const revokeReview=(await reviewAdmin.list(H,signal())).entries.find(x=>x.id===revokeReviewArgs.id);
+assert.ok(revokeReview);
+ok(await db("members").delete().eq("household_id",H).eq("user_id",e.id),"revoke review uploader");
+check((await reviewAdmin.preserve({id:revokeReview.id,reviewAt:revokeReview.reviewAt,confirmed:true},signal())).status==="denied","revoked uploader cannot publish a previously listed review");
+await assert.rejects(reviewAdmin.list(H,signal()));
+check((await list(a.client,"library",revokeReviewArgs.id)).length===0,"revoked review remains unpublished");
+await expectBytes(service,revokeReviewArgs.id,newBytes,"revoked review bytes preserved for authorized reconciliation");
+const reviewFinal=ok(await db("documents").select("id,byte_size,sha256"),"final reviewed original inventory");
+check(reviewFinal.length===16,"only expected originals published after HEIC and review");
+for(const r of reviewFinal){
+  const stored=await readOriginal(service,r.id);
+  assert.ok(stored&&stored.length===r.byte_size&&hash(stored)===r.sha256);
+}
+check(true,"all original bytes retained after supervised review");
+
+console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs, images and HEIC container only");
