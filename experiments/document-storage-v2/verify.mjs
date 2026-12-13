@@ -7,6 +7,7 @@ import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
 import { createLabDocumentReuse } from "./duplicate-gateway.mjs";
 import { saveCommercialChanges } from "../../src/lib/commercial-warranty-save.ts";
+import { runWithReceiptBudget } from "../../src/lib/receipt-budget-gate.server.ts";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.MG_LOCAL_STORAGE_LAB !== "1" || !process.env.LAB_STATUS_PATH) {
   throw new Error("Run only in the isolated GitHub Actions laboratory");
@@ -41,7 +42,7 @@ async function account(label) {
   const client = createClient(api, config.ANON_KEY, opts);
   const signed = ok(await client.auth.signInWithPassword({ email, password }), "authenticate synthetic user");
   assert.equal(signed.user.id, created.user.id);
-  return { client, id: created.user.id };
+  return { client, id: created.user.id, email, password };
 }
 async function pdf(label) {
   const document = await PDFDocument.create();
@@ -536,7 +537,99 @@ assert.equal((await setTrash(a.client,"documents",shared,null)).length,1);
 await expectBytes(a.client,shared,sharedBytes,"restored reused invoice still has original bytes");
 const revokedReuseArgs={itemId:IB,revision:memberAfter.revision,documentId:member,bytes:memberBytes,confirmed:true};
 
+// Paid AI admission laboratory: provider callbacks are local stubs only.
+// All caps and weights are synthetic, never production entitlements or money.
+let simulatedPaidCalls=0;
+const budgetRequest=(user,household,operation="extract",requestId=randomUUID(),payloadLength=100)=>({
+  actorId:user.id,householdId:household,requestId,operation,payloadLength
+});
+const budgetReserve=user=>async req=>{
+  const verified=ok(await user.client.auth.getUser(),"verify local AI actor").user;
+  if(!verified?.id||verified.id!==req.actorId)return {status:"denied"};
+  return ok(await rpc(service,"reserve_ai_budget",{
+    p_actor:verified.id,p_household:req.householdId,p_request:req.requestId,
+    p_operation:req.operation,p_payload:req.payloadLength
+  }),"reserve synthetic AI budget");
+};
+const simulatedBudgetCall=(user,req,provider=async()=>{simulatedPaidCalls++;return "simulated";})=>
+  runWithReceiptBudget(req,budgetReserve(user),provider,signal());
+check((await simulatedBudgetCall(a,budgetRequest(a,H))).status==="denied"&&simulatedPaidCalls===0,"missing budget configuration fails closed before provider call");
+await insert("ai_budget_policy",[{singleton:true,enabled:true,account_daily:6,account_monthly:12,household_daily:9,household_monthly:18,global_daily:12,global_monthly:30}]);
+await insert("ai_budget_operations",[
+  {operation:"extract",enabled:true,units:2,max_payload:8000000},
+  {operation:"summary",enabled:true,units:1,max_payload:24000},
+  {operation:"pilot",enabled:true,units:4,max_payload:8000000}
+]);
+await insert("ai_budget_accounts",[a,b,c,d,e].map(u=>({user_id:u.id,consent:u.id!==c.id,pilot_enabled:u.id===a.id})));
+await insert("ai_budget_plans",[{household_id:H,plan:"famille"},{household_id:K,plan:"gratuit"}]);
+const forgedBudget=await rpc(b.client,"reserve_ai_budget",{p_actor:a.id,p_household:H,p_request:randomUUID(),p_operation:"extract",p_payload:100});
+check(forgedBudget.error!==null,"direct client cannot reserve privileged quota or forge actor");
+check((await table(a.client,"ai_budget_reservations").select("*")).error!==null,"client cannot read private budget ledger");
+check((await table(a.client,"ai_budget_policy").update({global_daily:999999}).eq("singleton",true)).error!==null,"client cannot alter budget limits");
+check((await simulatedBudgetCall(c,budgetRequest(c,H))).status==="denied","missing consent denies paid call");
+check((await simulatedBudgetCall(d,budgetRequest(d,K))).status==="denied","synthetic free plan denies ordinary paid call");
+check((await simulatedBudgetCall(d,budgetRequest(d,H))).status==="denied","foreign household cannot consume another plan");
+check((await simulatedBudgetCall(a,budgetRequest(a,H,"summary",randomUUID(),24001))).status==="denied","oversized summary payload denied before provider call");
+check((await simulatedBudgetCall(e,budgetRequest(e,null,"pilot"))).status==="denied","pilot requires separate trusted entitlement");
+check(simulatedPaidCalls===0,"all initial refused requests avoid provider execution");
+// An actual separate authenticated session of the same synthetic user.
+const deviceClient=createClient(api,config.ANON_KEY,opts);
+const deviceSigned=ok(await deviceClient.auth.signInWithPassword({email:a.email,password:a.password}),"second synthetic device session");
+const firstSession=ok(await a.client.auth.getSession(),"first synthetic session").session;
+check(deviceSigned.user.id===a.id&&deviceSigned.session.access_token!==firstSession.access_token,"same account has independent authenticated device sessions");
+const aDevice={id:a.id,client:deviceClient};
+const concurrentRequests=Array.from({length:8},(_,i)=>({user:i%2?aDevice:a,req:budgetRequest(a,H)}));
+const concurrentResults=await Promise.all(concurrentRequests.map(x=>simulatedBudgetCall(x.user,x.req)));
+check(concurrentResults.filter(x=>x.status==="completed").length===3&&simulatedPaidCalls===3,"concurrent devices cannot exceed account daily allowance");
+const winningRequest=concurrentRequests[concurrentResults.findIndex(x=>x.status==="completed")].req;
+check((await simulatedBudgetCall(aDevice,winningRequest)).status==="denied"&&simulatedPaidCalls===3,"same reservation ID is not a second permission to call");
+const familyRequests=Array.from({length:8},(_,i)=>i%2?b:e);
+const familyResults=await Promise.all(familyRequests.map(u=>simulatedBudgetCall(u,budgetRequest(u,H,"summary"))));
+check(familyResults.filter(x=>x.status==="completed").length===3&&simulatedPaidCalls===6,"all members share a single household daily allowance across operations");
+ok(await db("ai_budget_plans").update({plan:"solo"}).eq("household_id",K),"synthetic paid plan");
+const globalResults=await Promise.all(Array.from({length:4},()=>simulatedBudgetCall(d,budgetRequest(d,K))));
+check(globalResults.filter(x=>x.status==="completed").length===1,"other household has only remaining global capacity");
+check((await simulatedBudgetCall(d,budgetRequest(d,K,"summary"))).status==="completed","last remaining admission unit can be reserved");
+check((await simulatedBudgetCall(e,budgetRequest(e,H,"summary"))).status==="denied","full shared and global capacity refuses further calls");
+let budgetRows=ok(await db("ai_budget_reservations").select("*"),"read private synthetic ledger");
+check(budgetRows.length===8&&budgetRows.reduce((n,r)=>n+r.units,0)===12&&simulatedPaidCalls===8,"transactional ledger never overspends global daily cap");
+// Policy changes below are test fixtures, not a way to reset spent counters.
+ok(await db("ai_budget_policy").update({account_daily:12,account_monthly:12,household_daily:18,household_monthly:18,global_daily:30,global_monthly:30}).eq("singleton",true),"raise synthetic caps");
+const pilotRequest=budgetRequest(a,null,"pilot");
+check((await simulatedBudgetCall(a,pilotRequest)).status==="completed","explicitly entitled pilot uses same account and global budget");
+const uncertain=budgetRequest(a,H);
+const failure=await simulatedBudgetCall(a,uncertain,async()=>{simulatedPaidCalls++;throw Error("simulated provider timeout");});
+check(failure.status==="uncertain","provider failure after reservation is uncertain, not refunded");
+const callsAfterFailure=simulatedPaidCalls;
+check((await simulatedBudgetCall(aDevice,uncertain)).status==="denied"&&simulatedPaidCalls===callsAfterFailure,"lost provider response cannot trigger an automatic replay");
+check((await simulatedBudgetCall(a,budgetRequest(a,H,"summary"))).status==="denied","pilot and uncertain attempts count toward account allowance");
+budgetRows=ok(await db("ai_budget_reservations").select("*"),"inspect synthetic ledger after timeout");
+check(budgetRows.some(r=>r.request_id===uncertain.requestId)&&budgetRows.filter(r=>r.actor_id===a.id).reduce((n,r)=>n+r.units,0)===12,"failed paid attempt remains conservatively charged in ledger");
+// Test a separate prior day of this UTC month, when one exists. Dates and
+// month keys must be consistent; old months never count toward current caps.
+const serverDay=budgetRows[0].budget_day;
+const serverMonth=budgetRows[0].budget_month;
+const previousMonthDay=new Date(Date.parse(serverMonth+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+const previousMonth=previousMonthDay.slice(0,7)+"-01";
+await insert("ai_budget_reservations",[{request_id:randomUUID(),actor_id:d.id,household_id:K,operation:"summary",units:100,reserved_at:previousMonthDay+"T12:00:00Z",budget_day:previousMonthDay,budget_month:previousMonth}]);
+check((await simulatedBudgetCall(d,budgetRequest(d,K,"summary"))).status==="completed","previous UTC month does not consume current monthly allowance");
+if(serverDay!==serverMonth){
+  const yesterday=new Date(Date.parse(serverDay+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+  const remainingForD=12-(ok(await db("ai_budget_reservations").select("units").eq("actor_id",d.id).eq("budget_month",serverMonth),"sum synthetic actor month").reduce((n,r)=>n+r.units,0));
+  assert.ok(remainingForD>0);
+  await insert("ai_budget_reservations",[{request_id:randomUUID(),actor_id:d.id,household_id:K,operation:"summary",units:remainingForD,reserved_at:yesterday+"T12:00:00Z",budget_day:yesterday,budget_month:serverMonth}]);
+  check((await simulatedBudgetCall(d,budgetRequest(d,K,"summary"))).status==="denied","earlier UTC day still consumes current month budget");
+}else{console.log("Monthly carryover scenario skipped on first UTC day");}
+ok(await db("ai_budget_policy").update({enabled:false}).eq("singleton",true),"disable synthetic budget");
+check((await simulatedBudgetCall(e,budgetRequest(e,H,"summary"))).status==="denied","global kill switch stops all remote admission");
+ok(await db("ai_budget_policy").update({enabled:true,account_daily:100,account_monthly:100,household_daily:100,household_monthly:100,global_daily:100,global_monthly:100}).eq("singleton",true),"enable high synthetic caps for permission checks");
+ok(await db("ai_budget_accounts").update({consent:false}).eq("user_id",e.id),"withdraw synthetic consent");
+check((await simulatedBudgetCall(e,budgetRequest(e,H,"summary"))).status==="denied","withdrawn consent blocks new reservations despite remaining capacity");
+const priorMemberBudgetRequest=budgetRequest(b,H,"summary");
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check((await simulatedBudgetCall(b,priorMemberBudgetRequest)).status==="denied","removed member cannot spend household budget with old JWT");
+
 check((await duplicateMember.search(IB,memberBytes,signal())).matches.length===0,"revoked member loses duplicate search access");
 check(await duplicateMember.reuse(revokedReuseArgs,signal())===null,"revoked member cannot confirm reuse from prior scope");
 

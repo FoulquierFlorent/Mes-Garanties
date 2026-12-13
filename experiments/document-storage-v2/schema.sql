@@ -603,4 +603,129 @@ END $journal$;
 REVOKE EXECUTE ON FUNCTION mg_doc_lab.save_tracked_item_trash(uuid,uuid,bigint,boolean,timestamptz) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_doc_lab.save_tracked_item_trash(uuid,uuid,bigint,boolean,timestamptz) TO service_role;
 
+
+-- LAB ONLY. Atomic admission control for paid receipt operations.
+-- All values are synthetic admission units, NOT currency, tokens or plan benefits.
+-- No paid provider is contacted by this laboratory.
+CREATE TABLE mg_doc_lab.ai_budget_policy (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+  enabled boolean NOT NULL DEFAULT false,
+  account_daily integer NOT NULL CHECK(account_daily BETWEEN 1 AND 1000000),
+  account_monthly integer NOT NULL CHECK(account_monthly BETWEEN account_daily AND 1000000),
+  household_daily integer NOT NULL CHECK(household_daily BETWEEN 1 AND 1000000),
+  household_monthly integer NOT NULL CHECK(household_monthly BETWEEN household_daily AND 1000000),
+  global_daily integer NOT NULL CHECK(global_daily BETWEEN 1 AND 1000000),
+  global_monthly integer NOT NULL CHECK(global_monthly BETWEEN global_daily AND 1000000)
+);
+CREATE TABLE mg_doc_lab.ai_budget_operations (
+  operation text PRIMARY KEY CHECK(operation IN ('extract','summary','pilot')),
+  enabled boolean NOT NULL DEFAULT false,
+  units integer NOT NULL CHECK(units BETWEEN 1 AND 1000000),
+  max_payload integer NOT NULL CHECK(max_payload BETWEEN 1 AND 10000000)
+);
+-- Synthetic trusted entitlements. Real deployment must consult the effective
+-- paid plan, verified actor, consent, and operation-specific authorization.
+CREATE TABLE mg_doc_lab.ai_budget_accounts (
+  user_id uuid PRIMARY KEY,
+  consent boolean NOT NULL DEFAULT false,
+  pilot_enabled boolean NOT NULL DEFAULT false
+);
+CREATE TABLE mg_doc_lab.ai_budget_plans (
+  household_id uuid PRIMARY KEY REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
+  plan text NOT NULL CHECK(plan IN ('gratuit','solo','famille','titane'))
+);
+CREATE TABLE mg_doc_lab.ai_budget_reservations (
+  request_id uuid PRIMARY KEY,
+  actor_id uuid NOT NULL,
+  household_id uuid REFERENCES mg_doc_lab.households(id) ON DELETE RESTRICT,
+  operation text NOT NULL CHECK(operation IN ('extract','summary','pilot')),
+  units integer NOT NULL CHECK(units BETWEEN 1 AND 1000000),
+  reserved_at timestamptz NOT NULL,
+  budget_day date NOT NULL,
+  budget_month date NOT NULL,
+  CHECK(budget_day=(reserved_at AT TIME ZONE 'UTC')::date),
+  CHECK(budget_month=date_trunc('month',reserved_at AT TIME ZONE 'UTC')::date)
+);
+CREATE INDEX ai_budget_month_lookup ON mg_doc_lab.ai_budget_reservations(budget_month,budget_day);
+CREATE INDEX ai_budget_actor_lookup ON mg_doc_lab.ai_budget_reservations(actor_id,budget_month);
+CREATE INDEX ai_budget_household_lookup ON mg_doc_lab.ai_budget_reservations(household_id,budget_month);
+ALTER TABLE mg_doc_lab.ai_budget_policy ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mg_doc_lab.ai_budget_operations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mg_doc_lab.ai_budget_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mg_doc_lab.ai_budget_plans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mg_doc_lab.ai_budget_reservations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_doc_lab.ai_budget_policy,mg_doc_lab.ai_budget_operations,mg_doc_lab.ai_budget_accounts,
+  mg_doc_lab.ai_budget_plans,mg_doc_lab.ai_budget_reservations FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT,INSERT,UPDATE ON mg_doc_lab.ai_budget_policy,mg_doc_lab.ai_budget_operations,
+  mg_doc_lab.ai_budget_accounts,mg_doc_lab.ai_budget_plans TO service_role;
+GRANT SELECT,INSERT ON mg_doc_lab.ai_budget_reservations TO service_role;
+
+CREATE FUNCTION mg_doc_lab.reserve_ai_budget(
+  p_actor uuid,p_household uuid,p_request uuid,p_operation text,p_payload integer
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $budget$
+DECLARE
+  policy mg_doc_lab.ai_budget_policy%ROWTYPE;
+  op mg_doc_lab.ai_budget_operations%ROWTYPE;
+  entitlement mg_doc_lab.ai_budget_accounts%ROWTYPE;
+  plan_name text;
+  role_name text;
+  instant timestamptz;
+  day_key date;
+  month_key date;
+  global_day_used bigint;
+  global_month_used bigint;
+  account_day_used bigint;
+  account_month_used bigint;
+  household_day_used bigint;
+  household_month_used bigint;
+BEGIN
+  IF p_actor IS NULL OR p_request IS NULL OR p_operation IS NULL OR p_payload IS NULL OR p_payload<1 THEN
+    RETURN jsonb_build_object('status','denied'); END IF;
+  -- Single transaction lock serializes all budget admissions and policy
+  -- changes. It is never held while calling an AI provider.
+  SELECT * INTO policy FROM mg_doc_lab.ai_budget_policy WHERE singleton FOR UPDATE;
+  IF NOT FOUND OR NOT policy.enabled THEN RETURN jsonb_build_object('status','denied'); END IF;
+  SELECT * INTO op FROM mg_doc_lab.ai_budget_operations WHERE operation=p_operation FOR SHARE;
+  IF NOT FOUND OR NOT op.enabled OR p_payload>op.max_payload THEN RETURN jsonb_build_object('status','denied'); END IF;
+  SELECT * INTO entitlement FROM mg_doc_lab.ai_budget_accounts WHERE user_id=p_actor FOR SHARE;
+  IF NOT FOUND OR NOT entitlement.consent THEN RETURN jsonb_build_object('status','denied'); END IF;
+  IF p_operation='pilot' THEN
+    IF p_household IS NOT NULL OR NOT entitlement.pilot_enabled THEN RETURN jsonb_build_object('status','denied'); END IF;
+  ELSE
+    IF p_household IS NULL THEN RETURN jsonb_build_object('status','denied'); END IF;
+    SELECT m.role INTO role_name FROM mg_doc_lab.members m
+      WHERE m.household_id=p_household AND m.user_id=p_actor FOR SHARE;
+    IF NOT FOUND OR role_name NOT IN ('owner','admin','member') THEN RETURN jsonb_build_object('status','denied'); END IF;
+    SELECT p.plan INTO plan_name FROM mg_doc_lab.ai_budget_plans p WHERE p.household_id=p_household FOR SHARE;
+    IF NOT FOUND OR plan_name NOT IN ('solo','famille','titane') THEN RETURN jsonb_build_object('status','denied'); END IF;
+  END IF;
+  -- A replay is never permission to call the provider again. Use the same
+  -- generic denial for foreign request IDs, so the caller learns nothing.
+  IF EXISTS(SELECT 1 FROM mg_doc_lab.ai_budget_reservations r WHERE r.request_id=p_request)
+    THEN RETURN jsonb_build_object('status','denied'); END IF;
+  instant:=clock_timestamp();
+  day_key:=(instant AT TIME ZONE 'UTC')::date;
+  month_key:=date_trunc('month',instant AT TIME ZONE 'UTC')::date;
+  SELECT
+    coalesce(sum(r.units) FILTER (WHERE r.budget_day=day_key),0),
+    coalesce(sum(r.units),0),
+    coalesce(sum(r.units) FILTER (WHERE r.actor_id=p_actor AND r.budget_day=day_key),0),
+    coalesce(sum(r.units) FILTER (WHERE r.actor_id=p_actor),0),
+    coalesce(sum(r.units) FILTER (WHERE r.household_id=p_household AND r.budget_day=day_key),0),
+    coalesce(sum(r.units) FILTER (WHERE r.household_id=p_household),0)
+  INTO global_day_used,global_month_used,account_day_used,account_month_used,household_day_used,household_month_used
+  FROM mg_doc_lab.ai_budget_reservations r WHERE r.budget_month=month_key;
+  IF global_day_used+op.units>policy.global_daily OR global_month_used+op.units>policy.global_monthly
+    OR account_day_used+op.units>policy.account_daily OR account_month_used+op.units>policy.account_monthly
+    OR (p_household IS NOT NULL AND (household_day_used+op.units>policy.household_daily
+          OR household_month_used+op.units>policy.household_monthly))
+  THEN RETURN jsonb_build_object('status','denied'); END IF;
+  INSERT INTO mg_doc_lab.ai_budget_reservations(request_id,actor_id,household_id,operation,units,reserved_at,budget_day,budget_month)
+    VALUES(p_request,p_actor,p_household,p_operation,op.units,instant,day_key,month_key);
+  RETURN jsonb_build_object('status','reserved','requestId',p_request,'units',op.units);
+END $budget$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.reserve_ai_budget(uuid,uuid,uuid,text,integer) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.reserve_ai_budget(uuid,uuid,uuid,text,integer) TO service_role;
+
 NOTIFY pgrst, 'reload schema';
