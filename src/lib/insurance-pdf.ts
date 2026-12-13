@@ -1,4 +1,4 @@
-import { itemWarranties, status, type Status } from "@/lib/warranty";
+import { itemWarrantySummaries, type WarrantySummaryStatus, type Status } from "@/lib/warranty";
 import type { Item } from "@/lib/items";
 
 export type InsuranceRow = {
@@ -10,17 +10,17 @@ export type InsuranceRow = {
   purchaseDate: string;
   orderNumber: string | null;
   price: number | null;
-  warranties: { label: string; end: string; status: Status }[];
+  warranties: { label: string; end: string | null; status: WarrantySummaryStatus }[];
   overall: Status | null;
 };
 
 /** Récapitulatif du dossier : un objet par ligne, valeur totale déclarée. */
 export function buildInsuranceRows(items: Item[], today: string, names: Record<string, string> = {}) {
   const rows: InsuranceRow[] = items.map((it) => {
-    const warranties = itemWarranties(it).map((w) => ({ ...w, status: status(w.end, today) }));
+    const warranties = itemWarrantySummaries(it, today);
     const overall: Status | null = warranties.length === 0 ? null : warranties.some((w) => w.status === "active")
       ? "active"
-      : warranties.some((w) => w.status === "soon") ? "soon" : "expired";
+      : warranties.some((w) => w.status === "soon") ? "soon" : warranties.every(w => w.status === "expired") ? "expired" : null;
     return {
       id: it.id, name: it.name, category: it.category, brand: it.brand,
       owner: names[it.user_id] ?? "—", purchaseDate: it.purchase_date,
@@ -31,7 +31,7 @@ export function buildInsuranceRows(items: Item[], today: string, names: Record<s
   return { rows, total, unpriced: rows.filter((r) => r.price == null).length };
 }
 
-export const STATUS_TEXT: Record<Status, string> = { active: "Couverte", soon: "Bientôt expirée", expired: "Expirée" };
+export const STATUS_TEXT: Record<WarrantySummaryStatus, string> = { active: "Couverte", soon: "Bientôt expirée", expired: "Expirée", future: "À venir", lifetime: "À vie déclarée", unknown: "À vérifier" };
 
 /** Garde les objets dont la date d'achat est dans la période (bornes incluses, null = pas de borne). */
 export function filterItemsByPeriod(items: Item[], from: string | null, to: string | null): Item[] {
@@ -102,7 +102,7 @@ export async function makeInsurancePdf(opts: {
     text(r.price == null ? "—" : euro(r.price), cols[2]!);
     if (!opts.inventoryOnly) text(files.length ? `${files.length} en annexe` : "Aucun", cols[3]!);
     r.warranties.forEach((w) => {
-      text(fit(`${w.label.replace("Garantie ", "").replace(/^./, (c) => c.toUpperCase())} : ${STATUS_TEXT[w.status]} — ${date(w.end)}`, W - M - cols[4]!, 8), cols[4]!, 8, font, w.status === "expired" ? muted : ink);
+      text(fit(`${w.label.replace("Garantie ", "").replace(/^./, (c) => c.toUpperCase())} : ${STATUS_TEXT[w.status]}${w.end ? " — " + date(w.end) : ""}`, W - M - cols[4]!, 8), cols[4]!, 8, font, w.status === "expired" ? muted : ink);
       y -= 11;
     });
     if (r.warranties.length === 0) {

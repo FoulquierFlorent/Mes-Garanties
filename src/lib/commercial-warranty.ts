@@ -1,4 +1,7 @@
-import { OPTIONAL_WARRANTY_KEYS, warrantyEnd, type WarrantyItem } from "@/lib/warranty";
+import type { WarrantyItem } from "@/lib/warranty";
+import { warrantyEnd } from "@/lib/warranty-dates";
+
+export const OPTIONAL_WARRANTY_KEYS = ["store", "brand", "constructor", "extension", "repair"] as const;
 
 export type CommercialKey = typeof OPTIONAL_WARRANTY_KEYS[number];
 export type CommercialTerm =
@@ -33,19 +36,19 @@ function endForMonths(start: string, months: number): string | null {
 
 export function parseCommercialTerm(value: unknown): CommercialTerm | null {
   if (!record(value)) return null;
-  const start = value.startDate;
-  if (value.mode === "unknown") {
+  const start = value["startDate"];
+  if (value["mode"] === "unknown") {
     if (start === undefined || start === "") return { mode: "unknown" };
     return isCivilDate(start) ? { mode: "unknown", startDate: start } : null;
   }
   if (!isCivilDate(start)) return null;
-  if (value.mode === "months" && typeof value.months === "number" && endForMonths(start, value.months)) {
-    return { mode: "months", startDate: start, months: value.months };
+  if (value["mode"] === "months" && typeof value["months"] === "number" && endForMonths(start, value["months"])) {
+    return { mode: "months", startDate: start, months: value["months"] };
   }
-  if (value.mode === "date" && isCivilDate(value.endDate) && value.endDate >= start) {
-    return { mode: "date", startDate: start, endDate: value.endDate };
+  if (value["mode"] === "date" && isCivilDate(value["endDate"]) && value["endDate"] >= start) {
+    return { mode: "date", startDate: start, endDate: value["endDate"] };
   }
-  if (value.mode === "lifetime") return { mode: "lifetime", startDate: start };
+  if (value["mode"] === "lifetime") return { mode: "lifetime", startDate: start };
   return null;
 }
 
@@ -66,7 +69,7 @@ export function readCommercialTerm(item: WarrantyItem, key: CommercialKey): Comm
   if (years === undefined || years === null || years === 0) return { state: "absent" };
   if (typeof years !== "number" || !Number.isSafeInteger(years) || years < 1 || years > 100) return { state: "invalid" };
   const detail = record(details) ? details[key] : undefined;
-  const savedStart = record(detail) ? detail.start_date : undefined;
+  const savedStart = record(detail) ? detail["start_date"] : undefined;
   const startDate = savedStart === undefined || savedStart === "" || savedStart === null ? item.purchase_date : savedStart;
   const term = parseCommercialTerm({ mode: "months", startDate, months: years * 12 });
   return term ? { state: "recorded", term, source: "legacy" } : { state: "invalid" };
@@ -108,7 +111,7 @@ export function withCommercialTerm(details: unknown, key: CommercialKey, term: C
 
 export type CommercialDraft = { mode: "months" | "years" | "date" | "lifetime" | "unknown"; startDate: string; duration: string; endDate: string };
 export function commercialDraft(term: CommercialTerm | null, suggestedStart: string): CommercialDraft {
-  const startDate = term?.startDate ?? (isCivilDate(suggestedStart) ? suggestedStart : "");
+  const startDate = term ? term.startDate ?? "" : (isCivilDate(suggestedStart) ? suggestedStart : "");
   return { mode: term?.mode ?? "months", startDate,
     duration: term?.mode === "months" ? String(term.months) : "",
     endDate: term?.mode === "date" ? term.endDate : "" };

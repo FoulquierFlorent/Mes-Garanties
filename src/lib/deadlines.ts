@@ -1,4 +1,4 @@
-import { ALERT_LEAD_LABELS, alertDate, firstYearReminderForItem, itemWarranties, selectedAlertKeys, type AlertKey, type WarrantyItem } from "@/lib/warranty";
+import { ALERT_LEAD_LABELS, warrantyReminderDate, firstYearReminderForItem, itemWarranties, itemWarrantySummaries, selectedAlertKeys, type AlertKey, type WarrantyItem } from "@/lib/warranty";
 
 export type Deadline = { id: string; name: string; date: string; warrantyKey: string; warranty: string; kind: "end" | "first-year" | AlertKey; label: string };
 
@@ -13,7 +13,8 @@ export function upcomingDeadlines(items: DeadlineItem[], today: string, limit = 
     for (const w of itemWarranties(i)) {
       out.push({ id: i.id, name: i.name, date: w.end, warrantyKey: w.key, warranty: w.label, kind: "end", label: "Fin de garantie" });
       for (const a of selectedAlertKeys(i.alerts)) {
-        out.push({ id: i.id, name: i.name, date: alertDate(w.end, a), warrantyKey: w.key, warranty: w.label, kind: a, label: `Alerte ${ALERT_LEAD_LABELS[a]}` });
+        const date = warrantyReminderDate(i, w, a);
+        if (date) out.push({ id: i.id, name: i.name, date, warrantyKey: w.key, warranty: w.label, kind: a, label: `Alerte ${ALERT_LEAD_LABELS[a]}` });
       }
     }
   }
@@ -56,13 +57,13 @@ export function upcomingByItem(items: DeadlineItem[], today: string, limit = 5):
 
 /** Objet classé : toutes ses garanties sont expirées. */
 export function isArchived(item: WarrantyItem, today: string) {
-  const warranties = itemWarranties(item);
-  return warranties.length > 0 && warranties.every((w) => w.end < today);
+  const warranties = itemWarrantySummaries(item, today);
+  return warranties.length > 0 && warranties.every((w) => w.status === "expired");
 }
 
 /** Prochaine fin de garantie encore active (ou null si tout est expiré). */
 export function nextActiveEnd(item: WarrantyItem, today: string): string | null {
-  const ends = itemWarranties(item).map((w) => w.end).filter((e) => e >= today).sort();
+  const ends = itemWarrantySummaries(item, today).flatMap(w => w.end && (w.status === "active" || w.status === "soon") ? [w.end] : []).sort();
   return ends[0] ?? null;
 }
 

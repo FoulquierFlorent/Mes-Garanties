@@ -44,9 +44,9 @@ describe("candidate commercial warranty terms", () => {
   it("merges custom terms without discarding existing legal, insurance and contract details", () => {
     const first = withCommercialTerm(legacy.warranty_details,"store",months);
     const second = withCommercialTerm(first,"brand",{mode:"lifetime",startDate:"2026-01-01"});
-    expect(second.store).toEqual((legacy.warranty_details as Record<string,unknown>).store);
-    expect(second.base).toEqual((legacy.warranty_details as Record<string,unknown>).base);
-    expect(second.damage_theft_insurance).toEqual((legacy.warranty_details as Record<string,unknown>).damage_theft_insurance);
+    expect(second["store"]).toEqual((legacy.warranty_details as Record<string,unknown>)["store"]);
+    expect(second["base"]).toEqual((legacy.warranty_details as Record<string,unknown>)["base"]);
+    expect(second["damage_theft_insurance"]).toEqual((legacy.warranty_details as Record<string,unknown>)["damage_theft_insurance"]);
     expect(readCommercialTerm({...legacy,warranty_details:second},"store")).toEqual({state:"recorded",term:months,source:"custom"});
     expect(readCommercialTerm({...legacy,warranty_details:second},"brand")).toEqual({state:"recorded",term:{mode:"lifetime",startDate:"2026-01-01"},source:"custom"});
     expect(itemWarranties({...legacy,warranty_details:second}).find(w=>w.key==="base")).toEqual(itemWarranties(legacy).find(w=>w.key==="base"));

@@ -15,7 +15,7 @@ import { deleteItemWithFiles } from "@/lib/item-deletion";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
 import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ALERT_OPTIONS, ALERT_PRESETS, type AlertMode, alertDate, warrantyEnd, firstYearReminderForItem, selectedAlertKeys, daysLeft, status, itemWarranties, type AlertKey } from "@/lib/warranty";
+import { ALERT_OPTIONS, ALERT_PRESETS, type AlertMode, warrantyReminderDate, warrantyEnd, firstYearReminderForItem, selectedAlertKeys, daysLeft, itemWarrantySummaries, WARRANTY_SUMMARY_STATUS, itemWarranties, type AlertKey } from "@/lib/warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { itemCoverage, StatusBadge } from "@/components/HouseholdUi";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
@@ -438,7 +438,10 @@ function AppPage() {
     }
   };
   const upcoming = items.flatMap((i) => {
-    return itemWarranties(i).flatMap((w) => selectedAlertKeys(i.alerts).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
+    return itemWarranties(i).flatMap((w) => selectedAlertKeys(i.alerts).flatMap((a) => {
+      const date = warrantyReminderDate(i, w, a);
+      return date ? [{ item: i, label: w.label, date, end: w.end }] : [];
+    }))
       .filter((x) => x.date <= today && x.end >= today);
   });
 
@@ -470,17 +473,17 @@ function AppPage() {
                   </AlertDialog>
                 </div>
                 <div className="mt-2 space-y-1 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2">
-                  {itemWarranties(i).map((w) => {
-                    const ws = status(w.end, today);
-                    const d = daysLeft(w.end, today);
+                  {itemWarrantySummaries(i, today).map((w) => {
+                    const ws = w.status;
+                    const d = w.end ? daysLeft(w.end, today) : null;
                     return (
                       <p key={w.key} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                         <WarrantyMarker warrantyKey={w.key} />
                         <span className="min-w-0 flex-1 truncate">{w.label}</span>
                         <span className="flex w-full items-center gap-2 pl-8 sm:w-auto sm:pl-0">
-                          <span className="text-muted-foreground tabular-nums">jusqu’au {fmt(w.end)}</span>
-                          <span className={`inline-flex h-4 shrink-0 items-center rounded-md px-1.5 text-[10px] font-semibold tabular-nums ${ws === "expired" ? "bg-destructive/10 text-destructive" : ws === "soon" ? "bg-warning/10 text-warning" : "bg-success/10 text-success"}`}>
-                            {ws === "expired" ? "Expirée" : ws === "soon" ? `${d} j` : "Active"}
+                          <span className="text-muted-foreground tabular-nums">{w.end ? "jusqu’au " + fmt(w.end) : "Sans échéance"}</span>
+                          <span className={`inline-flex h-4 shrink-0 items-center rounded-md px-1.5 text-[10px] font-semibold tabular-nums ${ws === "expired" ? "bg-destructive/10 text-destructive" : ws === "soon" ? "bg-warning/10 text-warning" : ws === "active" ? "bg-success/10 text-success" : "bg-muted text-muted-foreground"}`}>
+                            {ws === "soon" && d !== null ? `${d} j` : WARRANTY_SUMMARY_STATUS[ws]}
                           </span>
                         </span>
                       </p>
