@@ -1,54 +1,46 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const listMock = vi.fn();
-const removeMock = vi.fn();
-const deleteEqMock = vi.fn();
-
+const mocks = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn(), deleteEq: vi.fn(), result: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
-    storage: {
-      from: () => ({
-        list: listMock,
-        remove: removeMock,
-      }),
-    },
-    from: () => ({
-      delete: () => ({
-        eq: deleteEqMock,
-      }),
-    }),
+    storage: { from: () => ({ list: mocks.list, remove: mocks.remove }) },
+    from: () => ({ delete: () => ({ eq: mocks.deleteEq }) }),
   },
 }));
-
 import { deleteItemWithFiles } from "@/lib/item-deletion";
 
-describe("deleteItemWithFiles", () => {
+describe("suppression prudente des fiches", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    mocks.deleteEq.mockReturnValue({ select: () => ({ maybeSingle: mocks.result }) });
   });
-
-  it("supprime les fichiers des dossiers receipts et item-photos avant la ligne en base", async () => {
-    listMock
-      .mockResolvedValueOnce({ data: [{ name: "facture.pdf" }, { name: "facture.pdf.ocr.txt" }, { name: ".emptyFolderPlaceholder" }], error: null })
-      .mockResolvedValueOnce({ data: [{ name: "photo.jpg" }], error: null });
-    removeMock.mockResolvedValue({ error: null });
-    deleteEqMock.mockResolvedValue({ error: null });
-
-    const res = await deleteItemWithFiles("item-123");
-
-    expect(res).toEqual({ deleted: true, fileCleanupWarning: false });
-    expect(removeMock).toHaveBeenNthCalledWith(1, ["item-123/facture.pdf", "item-123/facture.pdf.ocr.txt"]);
-    expect(removeMock).toHaveBeenNthCalledWith(2, ["item-123/photo.jpg"]);
-    expect(deleteEqMock).toHaveBeenCalledWith("id", "item-123");
+  it("ne supprime jamais automatiquement un justificatif", async () => {
+    mocks.list.mockResolvedValueOnce({ data: [{ name: "facture.pdf" }], error: null });
+    expect(await deleteItemWithFiles("objet-1")).toEqual({ deleted: false, reason: "attachments" });
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).not.toHaveBeenCalled();
   });
-
-  it("signale un avertissement sans bloquer la suppression de l'objet si le stockage échoue", async () => {
-    listMock.mockResolvedValue({ data: null, error: new Error("storage error") });
-    deleteEqMock.mockResolvedValue({ error: null });
-
-    const res = await deleteItemWithFiles("item-456");
-
-    expect(res).toEqual({ deleted: true, fileCleanupWarning: true });
-    expect(deleteEqMock).toHaveBeenCalledWith("id", "item-456");
+  it("conserve également une fiche contenant une photo", async () => {
+    mocks.list.mockResolvedValueOnce({ data: [], error: null }).mockResolvedValueOnce({ data: [{ name: "photo.jpg" }], error: null });
+    expect(await deleteItemWithFiles("objet-1")).toEqual({ deleted: false, reason: "attachments" });
+    expect(mocks.deleteEq).not.toHaveBeenCalled();
+  });
+  it("refuse la suppression si le stockage est inaccessible", async () => {
+    mocks.list.mockResolvedValue({ data: null, error: new Error("storage") });
+    expect(await deleteItemWithFiles("objet-1")).toEqual({ deleted: false, reason: "storage_unavailable" });
+    expect(mocks.deleteEq).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+  it("supprime une fiche vide et exige la confirmation de la ligne", async () => {
+    mocks.list.mockResolvedValue({ data: [{ name: ".emptyFolderPlaceholder" }], error: null });
+    mocks.result.mockResolvedValue({ data: { id: "objet-1" }, error: null });
+    expect(await deleteItemWithFiles("objet-1")).toEqual({ deleted: true });
+    expect(mocks.deleteEq).toHaveBeenCalledWith("id", "objet-1");
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+  it("ne signale pas de succès si aucune ligne n'a été supprimée", async () => {
+    mocks.list.mockResolvedValue({ data: [], error: null });
+    mocks.result.mockResolvedValue({ data: null, error: null });
+    expect(await deleteItemWithFiles("objet-1")).toEqual({ deleted: false, reason: "delete_failed" });
   });
 });

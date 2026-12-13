@@ -2,33 +2,33 @@ import { supabase } from "@/integrations/supabase/client";
 
 const ITEM_BUCKETS = ["receipts", "item-photos"] as const;
 
+export type ItemDeletionResult =
+  | { deleted: true }
+  | { deleted: false; reason: "attachments" | "storage_unavailable" | "delete_failed" };
+
 /**
- * Supprime définitivement un objet et les fichiers stockés dans ses dossiers dédiés
- * (`receipts/{itemId}/*` et `item-photos/{itemId}/*`).
- * Les fichiers sont supprimés avant la ligne en base afin que les règles d'accès du foyer
- * (`can_access_item`) autorisent la suppression et qu'aucun fichier d'un autre objet ne soit touché.
+ * Do not delete the user's documents as a side effect of deleting an item.
+ * Only an item whose two folders can be inspected and are empty may be deleted.
+ * A storage failure is not proof of an empty folder. This client-side check is
+ * intentionally conservative; atomic deletion/archiving requires a server-side design.
  */
-export async function deleteItemWithFiles(itemId: string): Promise<{ deleted: boolean; fileCleanupWarning: boolean }> {
-  let fileCleanupWarning = false;
+export async function deleteItemWithFiles(itemId: string): Promise<ItemDeletionResult> {
   for (const bucket of ITEM_BUCKETS) {
     try {
-      const { data: files, error: listErr } = await supabase.storage.from(bucket).list(itemId);
-      if (listErr) {
-        fileCleanupWarning = true;
-        continue;
-      }
-      const paths = (files ?? [])
-        .filter((f) => f.name && f.name !== ".emptyFolderPlaceholder")
-        .map((f) => `${itemId}/${f.name}`);
-      if (paths.length > 0) {
-        const { error: remErr } = await supabase.storage.from(bucket).remove(paths);
-        if (remErr) fileCleanupWarning = true;
+      const { data: files, error } = await supabase.storage.from(bucket).list(itemId, { limit: 100 });
+      if (error || !Array.isArray(files)) return { deleted: false, reason: "storage_unavailable" };
+      if (files.some((f) => f.name !== ".emptyFolderPlaceholder") || files.length >= 100) {
+        return { deleted: false, reason: "attachments" };
       }
     } catch {
-      fileCleanupWarning = true;
+      return { deleted: false, reason: "storage_unavailable" };
     }
   }
-  const { error } = await supabase.from("items").delete().eq("id", itemId);
-  if (error) return { deleted: false, fileCleanupWarning };
-  return { deleted: true, fileCleanupWarning };
+  try {
+    const { data, error } = await supabase.from("items").delete().eq("id", itemId).select("id").maybeSingle();
+    if (error || data?.id !== itemId) return { deleted: false, reason: "delete_failed" };
+    return { deleted: true };
+  } catch {
+    return { deleted: false, reason: "delete_failed" };
+  }
 }

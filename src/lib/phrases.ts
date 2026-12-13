@@ -3,21 +3,21 @@
 // Ton : informatif et décontracté, pas publicitaire.
 
 export const WARRANTY_PHRASES = [
-  "La garantie légale de conformité couvre vos achats pendant 2 ans : réparation ou remplacement gratuit.",
-  "Un objet en panne avant la fin de la garantie ? C'est au vendeur d'intervenir, pas à vous de payer.",
+  "La garantie légale de conformité protège les achats concernés auprès d’un vendeur professionnel, sous conditions.",
+  "Un objet en panne ? Vérifiez si le défaut relève de la garantie légale ou commerciale avant de contacter le garant.",
   "Gardez vos tickets ici : ils serviront le jour où vous en aurez besoin.",
   "Une garantie ne se demande pas, elle se fait valoir.",
   "Les réparations couvertes ne coûtent rien : autant savoir quand elles s'appliquent.",
-  "En cas de problème, une lettre bien rédigée suffit souvent à obtenir gain de cause.",
+  "En cas de problème, un courrier précis et des justificatifs utiles facilitent vos démarches.",
   "Les dates de fin de garantie sont notées pour vous : pas besoin de les retenir.",
   "Tout est au même endroit : vos achats, vos garanties, vos justificatifs.",
   "Un souci avec un achat ? Votre ticket est déjà là, prêt à être joint au dossier.",
-  "Scanner un ticket prend quelques secondes et protège l'achat pendant des années.",
+  "Conserver un ticket aide à documenter votre achat. Gardez aussi l’original lorsque cela est nécessaire.",
   "Votre suivi de retour est gardé de côté jusqu'à ce que le colis reparte.",
   "Finis les tickets perdus au fond d'un tiroir.",
   "Un dossier bien préparé, c'est déjà la moitié du chemin.",
   "Vos garanties sont des droits : cette application vous aide à les faire respecter.",
-  "Deux ans pour faire valoir la garantie légale, on vous rappelle quand il faut agir.",
+  "Vérifiez les dates et les conditions applicables à votre garantie ; les rappels sont des aides.",
 ];
 
 /** Nombre de jours depuis l'époque : sert à faire tourner les phrases chaque jour. */

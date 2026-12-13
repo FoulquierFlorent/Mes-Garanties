@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { fmt } from "@/lib/items";
 import { baseWarrantyEnd } from "@/lib/warranty";
-import { adjustedLegalEnd, parseRepairs, partsWarrantyEnd, REPAIR_TYPES, type Repair, type RepairType } from "@/lib/repairs";
+import { adjustedLegalEnd, parseRepairs, partsWarrantyEnd, repairInputError, REPAIR_TYPES, type Repair, type RepairType } from "@/lib/repairs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,12 +30,18 @@ export function RepairsSection({ item }: { item: any }) {
     setDraft(null);
     toast.success("Historique mis à jour");
   }
+  function saveDraft() {
+    if (!draft) return;
+    const error = repairInputError(draft);
+    if (error) { toast.error(error); return; }
+    void persist(draft.id ? repairs.map((x) => (x.id === draft.id ? draft : x)) : [...repairs, { ...draft, id: crypto.randomUUID() }]);
+  }
   const field = (k: keyof Repair, label: string, type = "date") => (
     <div><Label>{label}</Label><Input type={type} inputMode={type === "text" ? undefined : type === "number" ? "decimal" : undefined} value={(draft?.[k] as string | number | undefined) ?? ""} onChange={(e) => set(k, e.target.value)} /></div>
   );
   return (
     <div className="space-y-4">
-      {base && adjusted && adjusted !== base && <p className="text-sm">Garantie légale de conformité prolongée jusqu’au <strong>{fmt(adjusted)}</strong> (au lieu du {fmt(base)}).</p>}
+      {base && adjusted && adjusted !== base && <p className="text-sm">Échéance légale estimée après intervention : <strong>{fmt(adjusted)}</strong> (au lieu du {fmt(base)}).</p>}
       {repairs.length === 0 && !draft && <p className="text-sm text-muted-foreground">Aucune intervention enregistrée.</p>}
       <ul className="space-y-2">
         {repairs.map((r) => (
@@ -60,8 +66,8 @@ export function RepairsSection({ item }: { item: any }) {
             {field("repairer", "Réparateur", "text")}{field("amount", "Montant payé (€)", "number")}
             {draft.type === "paid" && field("partsWarrantyMonths", "Garantie de la réparation (mois)", "number")}
           </div>
-          <p className="text-xs text-muted-foreground">Ajoutez la facture de réparation dans « Factures, tickets et résumé ». Une réparation payante ne prolonge pas la garantie de l’appareil.</p>
-          <div className="flex gap-2"><Button disabled={saving} onClick={() => persist(draft.id ? repairs.map((x) => (x.id === draft.id ? draft : x)) : [...repairs, { ...draft, id: crypto.randomUUID() }])}>Enregistrer</Button><Button variant="ghost" onClick={() => setDraft(null)}>Annuler</Button></div>
+          <p className="text-xs text-muted-foreground">Ajoutez la facture de réparation dans « Factures, tickets et résumé ». Une réparation payante ne prolonge pas automatiquement la garantie de l’appareil. Vérifiez le délai applicable à votre contrat ; un remplacement ne renouvelle pas systématiquement la garantie légale.</p>
+          <div className="flex gap-2"><Button disabled={saving} onClick={saveDraft}>Enregistrer</Button><Button variant="ghost" onClick={() => setDraft(null)}>Annuler</Button></div>
         </div>
       ) : <Button variant="outline" onClick={() => setDraft(empty)}>Ajouter une intervention</Button>}
     </div>
