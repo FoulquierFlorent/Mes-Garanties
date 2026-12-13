@@ -41,6 +41,8 @@ import { DocumentBackup } from "@/components/DocumentBackup";
 import { DocumentLibrary } from "@/components/DocumentLibrary";
 import { TitaneExports } from "@/components/TitaneExports";
 import { uploadReceipt } from "@/lib/receipt-upload";
+import { ObjectDuplicateCheck } from "@/components/ObjectDuplicateCheck";
+import { checkObjectDuplicates } from "@/lib/duplicate-access";
 import { CategoryPicker } from "@/components/CategoryPicker";
 import { inferProductCategory, resolveReceiptCategory } from "@/lib/item-categories";
 import { DEFAULT_LEGAL_CONTEXT, estimateLegalWarranty, type ItemCondition, type LegalContext, type PurchaseCountry, type SellerType } from "@/lib/legal-warranty";
@@ -59,6 +61,7 @@ export const Route = createFileRoute("/_authenticated/app")({
 
 function AddItem({ householdId, scanPhotosLocally, blocked = false }: { householdId: string | null; scanPhotosLocally: boolean; blocked?: boolean }) {
   const qc = useQueryClient();
+  const duplicateUser = useUserId();
   const [category, setCategory] = useState("Autre");
   const [categoryManual, setCategoryManual] = useState(false);
   const [open, setOpen] = useState(false);
@@ -391,6 +394,10 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 onSelect={(file,source)=>{setPhotos(previous=>[...previous,file]);if(source)setF(previous=>({...previous,description:[previous.description,"Source photo : "+source].filter(Boolean).join("\n")}));}} />}
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
+          {duplicateUser && !savedItemId && <ObjectDuplicateCheck
+            scopeKey={JSON.stringify([duplicateUser,householdId])}
+            draft={{scope:householdId?{kind:"household",id:householdId}:{kind:"personal",id:duplicateUser},name:f.name,brand:f.brand,store:f.store,price:f.price,purchaseDate:f.purchase_date,orderNumber:f.order_number,description:f.description}}
+            load={(draft,signal)=>checkObjectDuplicates(duplicateUser,draft,signal)} disabled={m.isPending}/>}
           <div className="safe-area-dialog-actions sticky -bottom-6 -mx-6 border-t bg-background px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
             <Button className="h-11 w-full" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
           </div>
