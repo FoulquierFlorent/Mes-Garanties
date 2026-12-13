@@ -17,6 +17,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+      - name: Protect release baseline and isolate lab code
+        run: bun experiments/integration-audit/check.mjs
       - run: bun install --frozen-lockfile
       - name: Tests without remote database
         run: bun run test

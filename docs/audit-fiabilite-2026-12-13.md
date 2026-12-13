@@ -27,3 +27,7 @@ Les changements structurants de schéma seront préparés séparément du lot de
 
 - Copie de secours ZIP locale, sélection explicite, contrôle des droits et des tailles. Tests automatisés : 421/421 avant la bibliothèque. Pas de changement de schéma.
 - Bibliothèque de justificatifs en lecture seule et conception de la bibliothèque indépendante/corbeille : voir `docs/document-library-v2.md`. La reprise des fichiers orphelins et le modèle relationnel restent à implémenter et tester.
+
+## Revue d'intégration
+
+Voir `docs/integration-readiness-2026-12-13.md` : comparaison exacte des branches, contrôle automatique de la base Apple, lots à reprendre et points bloquants. Les tests du laboratoire ne valent pas une activation des fonctionnalités. Les 257 contrôles du run 49171036198 sont validés ; la recette de résumé nécessite encore le correctif des tests en environnement Node. Le sujet finances « analyse et scan etc » reste ouvert et réservé à la discussion demandée par Florent.

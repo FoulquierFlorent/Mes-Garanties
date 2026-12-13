@@ -22,7 +22,7 @@ export const summarizeReceipts = createServerFn({ method: "POST" })
     const sb = context.supabase;
     const signal=AbortSignal.timeout(45_000);
     try {
-    const { data: item, error: itemError } = await sb.from("items").select("id, name, brand, store, purchase_date, household_id, user_id").eq("id", data.itemId).maybeSingle();
+    const { data: item, error: itemError } = await sb.from("items").select("id, name, brand, store, purchase_date, household_id, user_id, receipt_summary").eq("id", data.itemId).maybeSingle();
     if (itemError || !item) return { summary: null, error: "Objet introuvable" };
     if (!item.household_id && item.user_id!==context.userId) return { summary:null,error:"Objet introuvable" };
     const { data: files, error: listError } = await sb.storage.from("receipts").list(data.itemId,{
@@ -38,8 +38,8 @@ export const summarizeReceipts = createServerFn({ method: "POST" })
       return blob;
     },signal);
     // Recheck the same object and consent immediately before sending.
-    const {data:latest,error:latestError}=await sb.from("items").select("id, name, brand, store, purchase_date, household_id, user_id").eq("id",data.itemId).maybeSingle();
-    if(latestError||!latest||latest.id!==item.id||latest.household_id!==item.household_id||latest.user_id!==item.user_id||latest.name!==item.name||latest.brand!==item.brand||latest.store!==item.store||latest.purchase_date!==item.purchase_date)
+    const {data:latest,error:latestError}=await sb.from("items").select("id, name, brand, store, purchase_date, household_id, user_id, receipt_summary").eq("id",data.itemId).maybeSingle();
+    if(latestError||!latest||latest.id!==item.id||latest.household_id!==item.household_id||latest.user_id!==item.user_id||latest.name!==item.name||latest.brand!==item.brand||latest.store!==item.store||latest.purchase_date!==item.purchase_date||latest.receipt_summary!==item.receipt_summary)
       return {summary:null,error:"La fiche a changé. Vérifiez-la avant de réessayer."};
     if (!await hasReceiptAiConsent(context.userId)) return { summary: null, error: "Autorisation d’analyse nécessaire." };
     signal.throwIfAborted();
@@ -71,6 +71,7 @@ export const summarizeReceipts = createServerFn({ method: "POST" })
     update=item.household_id===null?update.is("household_id",null):update.eq("household_id",item.household_id);
     update=item.brand===null?update.is("brand",null):update.eq("brand",item.brand);
     update=item.store===null?update.is("store",null):update.eq("store",item.store);
+    update=item.receipt_summary===null?update.is("receipt_summary",null):update.eq("receipt_summary",item.receipt_summary);
     const {data:confirmed,error:saveError}=await update.select("id,receipt_summary").maybeSingle();
     if(saveError||!confirmed||confirmed.id!==item.id||confirmed.receipt_summary!==result)
       return {summary:null,error:"Impossible de confirmer l’enregistrement du résumé."};

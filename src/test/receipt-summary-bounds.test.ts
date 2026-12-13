@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {describe,expect,it,vi} from "vitest";
 import {planSummarySidecars,collectSummaryInput,readBoundedSummary,SUMMARY_MAX_LISTED_FILES,SUMMARY_MAX_SIDECAR_BYTES,SUMMARY_MAX_OUTPUT_CHARS,SUMMARY_MAX_WIRE_BYTES} from "@/lib/receipt-summary-bounds";
 const signal=()=>new AbortController().signal;

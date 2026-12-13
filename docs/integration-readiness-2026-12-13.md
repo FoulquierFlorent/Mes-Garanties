@@ -1,0 +1,56 @@
+# Audit de préparation à l'intégration — 13 décembre 2026
+
+**Décision : ne pas fusionner globalement, ne pas déployer.** Le chantier de fiabilité est une révision de travail, pas le prochain build TestFlight prêt à distribuer. Les progrès du laboratoire et ceux de la publication actuelle sont distincts.
+
+## État constaté dans GitHub (lecture seule)
+
+Comparaisons à la révision `9b81c24a492b360ea5d4351597f2e3dc91f2dcde`, avant ce rapport :
+
+| Branche de référence | Révision | Commits propres au chantier / propres à la référence | Relation |
+| --- | --- | --- | --- |
+| fix/apple-release-privacy-20261203 | 69a0bdb | 28 / 0 | Descend directement du candidat de sortie |
+| fix/ios-staging-auth-20261202 | e220d6b | 57 / 26 | Divergence |
+| db/production-0025-0031 | 02e2e0e | 57 / 20 | Divergence |
+| main | 17568f2 | 319 / 1 | Divergence |
+| mes-garanties-play-billing | 9972220 | 267 / 12 | Divergence |
+
+Le diff GitHub contre le candidat Apple contient 92 fichiers modifiés ou ajoutés, dont des prototypes et des tests. Aucune migration Drizzle, ressource native Android/iOS, configuration Capacitor, dépendance, route d'abonnement ou règle d'authentification protégée n'a changé dans ce diff. Une comparaison exhaustive des arbres Git a confirmé 196 fichiers protégés identiques (mode et hash Git), avec zéro ajout ou retrait dans ce périmètre. Le manifeste figé dans experiments/integration-audit/release-baseline.json et le contrôle CI check.mjs rendent cette séparation vérifiable à chaque nouvelle révision du chantier. Le contrôle n'est pas une preuve d'identité de la base réellement hébergée ni une certification de sécurité. Il ne doit pas être appliqué tel quel à une future branche de migration autorisée.
+
+### Dernières recettes
+
+- Run 49170501549 : 553 tests, TypeScript, build Web réussis.
+- Run 49171036167 : 559 tests réussis, deux échecs de résumé liés à Blob.text absent dans jsdom ; compilation non validée à cette révision. Les tests de résumé doivent utiliser l'environnement Node réel. Le correctif est soumis à une nouvelle CI.
+- Run 49171036198 : **257 contrôles Auth/Storage réussis** ; la recherche photo est comprise dans le plafond fictif commun. Aucun appel IA facturable. Les 257 contrôles ne sont pas une validation des routes hébergées.
+- Les recettes iOS/Android existantes et l'état de la soumission App Store ne sont pas revérifiés dans ce chantier. Aucun nouveau build natif ni TestFlight n'est lancé.
+
+## Lots d'intégration : ordre proposé
+
+| Lot | Éléments | Condition de passage |
+| --- | --- | --- |
+| A — compatibilité existante | Recherche, filtres, alertes désactivées, dates et exports ; validation de saisie ; téléchargements ; bibliothèque et sauvegarde ZIP en lecture seule | Retenir les correctifs indépendants après revue des dépendances sur la cible exacte, vérifier les règles RLS réelles et la récupération des documents ; ne pas assimiler la suppression actuelle à une transaction atomique |
+| B — amélioration sans nouveau schéma | Détection indicative des objets similaires, lecture locale d'abord, mémoire temporaire du scanner, bornes du résumé | Tests de consentement/session et de dossiers volumineux ; vérifier le comportement du gateway en recette sans appel facturable non autorisé ; aucun changement de quota commercial. Le résumé doit encore vérifier l'édition réelle, le plan et l'état des fichiers. |
+| C — stockage indépendant | Import idempotent, corbeille, associations multiples, reprise et réutilisation des factures | Schéma réel et RLS revus sur copie isolée, API d'upload, contrôle des droits et révisions, reprise et vérification des octets, compatibilité anciens clients. Aucun transfert réel ou purge. |
+| D — garanties et historique | Formulaires commerciaux, journal transactionnel des changements, consultation | Connecter API et révisions aux vraies fiches, prévenir les anciennes écritures, valider création/suppression, rôles, restauration, lettres et exports. Les cartes de lecture sont intégrées à la branche, les éditeurs et l'historique ne sont pas activés. |
+| E — finances et IA | Réservations atomiques extract/summary/pilot/photo | **Reprendre « analyse et scan etc dans les finances » avec Florent.** Valider coûts et plafonds réels, droits par plan, permissions d'édition et limites du fournisseur. Les quatre chemins réels n'utilisent pas encore le budget fictif. |
+| F — application sur appareil | Version de recette sur iPhone/iPad ; installation, achats et restauration en sandbox, import/lecture, mode hors connexion, export et accessibilité | Fixer la cible Web/native et le projet isolé, choisir un runner standard gratuit dont l'éligibilité a été vérifiée. Aucune signature, publication ou mise en ligne sans autorisation. |
+
+## Risques et actions bloquantes
+
+1. **Corbeille suivie et passerelle** : l'adaptateur de corbeille utilise encore un UPDATE direct. Le laboratoire journalisé refuse ces UPDATE pour les objets suivis ; le RPC de restauration journalisée doit être raccordé avec la révision et le timestamp attendus. Ne pas supprimer la règle qui interdit les écritures directes. Les documents eux-mêmes ne sont pas encore journalisés pour toutes les transitions. Les routes actuelles et nouvelles ne partagent pas encore la même autorité de transition.
+2. **Anciens clients** : la suppression legacy vérifie les dossiers puis supprime la ligne ; un upload concurrent entre ces opérations peut créer un orphelin. Pas de suppression physique automatique. Les écritures legacy des durées et métadonnées peuvent écraser les nouvelles données si les deux générations d'API coexistent sans garde serveur. Définir un mode compatibilité ou un blocage de l'écriture avant activation.
+3. **Provenance** : 7 pièces historiques inaccessibles (5 images et 2 OCR, pas 7 factures indépendantes). Constat antérieur uniquement. Inventaire protégé et preuve de provenance du propriétaire requis. Ne rien attribuer sans preuve.
+4. **Révocation et transfert de foyer** : les rôles owner/admin/member/reader des tests ne sont pas une validation du modèle réel. Tester le départ, les droits de modification, la lecture de l'historique et la protection des données antérieures. Les anciennes copies téléchargées ne sont pas récupérables par révocation.
+5. **Résumé** : le nouveau contrôle compare maintenant la valeur précédente du résumé avant UPDATE ; une liste de fichiers peut néanmoins changer pendant l'analyse. Le flux Lovable et la politique d'accès/plan nécessitent encore une recette. Le budget atomique est une fixture, non un appel aux fournisseurs.
+6. **Finances** : aucune dépense supplémentaire ni nouveau quota. Le modèle économique reste une simulation. La discussion est réservée au volet finances demandé par Florent.
+7. **Schéma de sortie** : le lot 0025–0031 et le candidat Apple restent indépendants. Aucun numéro de migration supplémentaire, aucune action Lovable, aucune modification de données distantes.
+
+## Recette minimale sur cible isolée avant intégration
+
+- Comparer les révisions et les migrations réellement présentes sur la cible de test ; vérifier en lecture seule la disponibilité des fonctions attendues et les droits des comptes fictifs.
+- Exécuter tests et compilation sur la révision exacte. Préparer un inventaire de fichiers fictifs et une matrice d'accès entre propriétaire, admin, membre, lecteur, extérieur.
+- Tester l'iPhone et l'iPad : téléchargement PDF/image et ZIP, ouverture du document, ajout par galerie et PDF, clavier/date, navigation retour, données incomplètes, interruption réseau, achat et restauration sandbox. Pas de paiement, aucune IA facturée sans accord.
+- Valider les fichiers originaux avant/après, les nombres d'associations, les erreurs/reprises, et l'absence de fuite d'un autre foyer ; ne pas demander de test Android physique à Florent qui n'a pas d'appareil Android.
+- Documenter les anomalies, mettre en évidence les changements de schéma/permissions nécessaires, préparer un retour arrière réversible avant tout choix de déploiement.
+- Soumettre le lot d'intégration à une validation distincte, sans fusion globale du chantier ni publication automatique.
+
+Les prochaines tâches concrètes sont de réparer le raccordement de la corbeille journalisée et de préparer une matrice des dépendances d'intégration de A et B. Tous les contrôles de cette révision sont limités à des fichiers du dépôt, des tests et des données fictives.
