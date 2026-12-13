@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
+import { createLabDocumentReuse } from "./duplicate-gateway.mjs";
 import { saveCommercialChanges } from "../../src/lib/commercial-warranty-save.ts";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.MG_LOCAL_STORAGE_LAB !== "1" || !process.env.LAB_STATUS_PATH) {
@@ -487,7 +488,58 @@ check((await historyFor(a.client,I1)).length===12&&(await historyFor(a.client,I1
 check((await list(a.client,"links")).some(x=>x.document_id===shared&&x.item_id===I1),"tracked restore revives original association");
 await expectBytes(a.client,shared,sharedBytes,"tracked item restore preserves identical PDF bytes");
 
+// Explicit, byte-verified invoice reuse. A shared receipt for five items
+// should remain one physical original, without linking across access scopes.
+const duplicateGateway=user=>createLabDocumentReuse({api,client:user.client,service});
+const duplicateOwner=duplicateGateway(a), duplicateMember=duplicateGateway(b), duplicateReader=duplicateGateway(c), duplicateOutside=duplicateGateway(d);
+const additionalItems=Array.from({length:4},()=>randomUUID());
+await insert("items",additionalItems.map((id,index)=>({id,owner_id:a.id,household_id:H,name:"Facture commune objet "+(index+2)})));
+await insert("warranty_records",additionalItems.map(warrantySeed));
+const candidate=await duplicateOwner.search(additionalItems[0],sharedBytes,signal());
+check(candidate.complete&&candidate.matches.length===1&&candidate.matches[0].id===shared,"duplicate search finds identical original only in selected household");
+check((await duplicateOutside.search(additionalItems[0],sharedBytes,signal())).matches.length===0,"foreign household cannot search target invoice");
+check((await duplicateReader.search(additionalItems[0],sharedBytes,signal())).matches.length===0,"reader cannot search for reuse on another owner's object");
+check((await duplicateMember.search(additionalItems[0],sharedBytes,signal())).matches.length===0,"member cannot request reuse on an object they cannot edit");
+check((await duplicateOwner.search(IP,sharedBytes,signal())).matches.length===0,"personal search does not reveal same household bytes");
+check((await duplicateOwner.search(additionalItems[0],personalBytes,signal())).matches.length===0,"household search excludes personal original");
+check((await duplicateOwner.search(additionalItems[0],Buffer.alloc(0),signal())).complete===false,"empty input cannot produce a complete duplicate search");
+const reuseArgs={itemId:additionalItems[0],revision:0,documentId:shared,bytes:sharedBytes,confirmed:true};
+check(await duplicateOwner.reuse({...reuseArgs,confirmed:false},signal())===null,"reuse requires explicit confirmation");
+check(await duplicateOwner.reuse({...reuseArgs,documentId:other},signal())===null,"exact same bytes in another household cannot be reused");
+check(await duplicateOwner.reuse({...reuseArgs,bytes:personalBytes},signal())===null,"different bytes cannot be associated as an identical document");
+check(await duplicateOwner.reuse({...reuseArgs,revision:99},signal())===null,"stale revision rejects reuse");
+check((await historyFor(a.client,additionalItems[0])).length===0,"denied reuse attempts do not create history");
+const beforeReuseRows=ok(await db("documents").select("id,byte_size"),"document count before reuse");
+const beforeReuseFiles=ok(await files(service).list("documents",{limit:100}),"physical file count before reuse");
+const reuseRace=await Promise.all([duplicateOwner.reuse(reuseArgs,signal()),duplicateOwner.reuse(reuseArgs,signal())]);
+check(reuseRace.filter(Boolean).length===1,"concurrent reuse creates exactly one confirmed link");
+check((await historyFor(a.client,additionalItems[0])).length===1,"reuse creates one transactional history event");
+let avoidedBytes=reuseRace.find(Boolean).avoidedUploadBytes;
+for(const itemId of additionalItems.slice(1)){
+  const result=await duplicateOwner.reuse({...reuseArgs,itemId},signal());
+  assert.equal(result?.id,shared);
+  avoidedBytes+=result.avoidedUploadBytes;
+}
+const reusedLinks=(await list(a.client,"links")).filter(row=>row.document_id===shared);
+check(reusedLinks.length===5&&new Set(reusedLinks.map(row=>row.item_id)).size===5,"one verified original is linked to five distinct objects");
+const afterReuseRows=ok(await db("documents").select("id,byte_size"),"document count after reuse");
+const afterReuseFiles=ok(await files(service).list("documents",{limit:100}),"physical file count after reuse");
+check(afterReuseRows.length===beforeReuseRows.length&&afterReuseFiles.length===beforeReuseFiles.length,"five associations add no physical files or metadata copies");
+check(avoidedBytes===4*sharedBytes.length,"four additional uploads are avoided with exact measured byte savings");
+await expectBytes(a.client,shared,sharedBytes,"reused invoice remains byte-identical");
+check(await duplicateOwner.reuse({...reuseArgs,revision:1},signal())===null,"already linked document does not add another history event");
+const sameDocTrash=await setTrash(a.client,"documents",shared,"2000-01-01T00:00:00Z");
+assert.equal(sameDocTrash.length,1);
+check((await duplicateOwner.search(additionalItems[0],sharedBytes,signal())).matches.length===0,"trashed original excluded from reuse suggestions");
+check(await duplicateOwner.reuse({...reuseArgs,revision:1},signal())===null,"stale suggestion cannot reuse a trashed original");
+assert.equal((await setTrash(a.client,"documents",shared,null)).length,1);
+await expectBytes(a.client,shared,sharedBytes,"restored reused invoice still has original bytes");
+const revokedReuseArgs={itemId:IB,revision:memberAfter.revision,documentId:member,bytes:memberBytes,confirmed:true};
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check((await duplicateMember.search(IB,memberBytes,signal())).matches.length===0,"revoked member loses duplicate search access");
+check(await duplicateMember.reuse(revokedReuseArgs,signal())===null,"revoked member cannot confirm reuse from prior scope");
+
 check(await fields(b,IB,memberAfter.revision,{price:10})===null,"removed member cannot mutate item fields using previous session");
 check(await linkChange(b,IB,memberAfter.revision,member,true)===null,"removed member cannot attach documents");
 
