@@ -1,0 +1,51 @@
+name: Document library laboratory - PostgreSQL isolated
+on:
+  push:
+    branches: [work/fiabilite-audit-20261213]
+    paths:
+      - "experiments/document-library-v2/**"
+      - ".github/workflows/document-library-lab.yml"
+permissions:
+  contents: read
+jobs:
+  laboratory:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/fiabilite-audit-20261213' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: mg_doc_lab
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mg_doc_lab"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Disposable PostgreSQL transaction, metadata and access tests
+        shell: bash
+        env:
+          LAB_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          {
+            printf 'BEGIN;\n'
+            cat experiments/document-library-v2/schema.sql
+            cat experiments/document-library-v2/scenarios.sql
+            printf '\nROLLBACK;\n'
+            cat <<'SQL'
+          DO $$ BEGIN
+            IF to_regnamespace('mg_doc_lab') IS NOT NULL
+              OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname='mg_doc_lab_client') THEN
+              RAISE EXCEPTION 'Lab schema or role remains after rollback';
+            END IF;
+          END $$;
+          SELECT 'Rollback verified: schema and role absent' AS result;
+          SQL
+          } | docker exec -i "$LAB_CONTAINER" psql -X -U postgres -d mg_doc_lab -v ON_ERROR_STOP=1
