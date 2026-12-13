@@ -8,7 +8,10 @@ function item(id = "obj-1", name = "Téléviseur"): Item {
   return { id, name, category: "Électronique", brand: "Exemple", purchase_date: "2026-01-01", warranty_months: 24,
     store_warranty_years: 0, brand_warranty_years: 0, constructor_warranty_years: 0,
     extension_warranty_years: 0, repair_warranty_years: 0, repairs: [], warranty_details: {}, alerts: [],
-    user_id: "private-profile-id", household_id: null } as Item;
+    user_id: "private-profile-id", household_id: null, created_at: "2026-01-01T00:00:00Z",
+    description: null, notes: null, order_date: null, order_number: null, price: null,
+    receipt_summary: null, replacement_letter: null, return_notes: null, return_sent_date: null,
+    return_status: "none", return_tracking: null, store: null };
 }
 const file = (name: string, size = 3): BackupFile => ({ name, size, isFolder: false });
 const today = "2026-12-13";
