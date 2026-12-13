@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
+import { createLabTrashGateway } from "./trash-gateway.ts";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.MG_LOCAL_STORAGE_LAB !== "1" || !process.env.LAB_STATUS_PATH) {
   throw new Error("Run only in the isolated GitHub Actions laboratory");
@@ -283,7 +284,63 @@ await expectBytes(c.client,racingId,winningBytes,"restored concurrent import ret
 const foreignSigned=await files(d.client).createSignedUrl("documents/"+racingId,30);
 check(foreignSigned.error!==null,"foreign household cannot create a signed download URL");
 
+// Exercise the exact UI gateway contract through actual end-user JWTs.
+const signal=()=>new AbortController().signal;
+async function gatewayFor(user,extra={}){
+  const session=ok(await user.client.auth.getSession(),"local user session").session;
+  assert.ok(session?.access_token);
+  return createLabTrashGateway({api,anonKey:config.ANON_KEY,accessToken:session.access_token,expectedUserId:user.id,...extra});
+}
+const [ownerGateway,memberGateway,readerGateway,outsideGateway,adminGateway]=await Promise.all([a,b,c,d,e].map(u=>gatewayFor(u)));
+const itemTrash=await setTrash(a.client,"items",I1,"2000-01-01T00:00:00Z");
+const docTrash=await setTrash(a.client,"documents",racingId,"2000-01-01T00:00:00Z");
+const personalTrash=await setTrash(a.client,"documents",personal,"2000-01-01T00:00:00Z");
+assert.equal(itemTrash.length,1); assert.equal(docTrash.length,1); assert.equal(personalTrash.length,1);
+const ownerPage=await ownerGateway.list(signal());
+const gatewayItem=ownerPage.entries.find(x=>x.id===I1&&x.kind==="item");
+const gatewayDoc=ownerPage.entries.find(x=>x.id===racingId&&x.kind==="document");
+const gatewayPersonal=ownerPage.entries.find(x=>x.id===personal&&x.kind==="document");
+check(ownerPage.complete&&gatewayItem?.shared===true&&gatewayDoc?.shared===true&&gatewayPersonal?.shared===false,"UI gateway distinguishes object, shared invoice and personal invoice");
+assert.ok(gatewayItem&&gatewayDoc&&gatewayPersonal);
+check((await readerGateway.list(signal())).entries.length===0,"UI gateway hides trash from read-only member");
+check((await outsideGateway.list(signal())).entries.length===0,"UI gateway hides foreign household trash");
+check(!(await adminGateway.list(signal())).entries.some(x=>x.id===personal),"UI gateway hides personal trash from household admin");
+const paged=await gatewayFor(a,{pageSize:1,maxPages:10});
+const pagedResult=await paged.list(signal());
+check(pagedResult.complete&&pagedResult.entries.length===ownerPage.entries.length&&new Set(pagedResult.entries.map(x=>x.kind+":"+x.id)).size===ownerPage.entries.length,"UI gateway keyset pagination lists each authorized entry once");
+const capped=await gatewayFor(a,{pageSize:1,maxPages:1});
+check(!(await capped.list(signal())).complete,"UI gateway reports capped listing as incomplete");
+check((await readerGateway.restore(gatewayDoc,signal())).status==="not_available","UI gateway denies read-only restoration");
+check((await memberGateway.restore(gatewayDoc,signal())).status==="not_available","UI gateway denies member restoration of another owner's document");
+check((await outsideGateway.restore(gatewayDoc,signal())).status==="not_available","UI gateway denies foreign restoration with exact ID and timestamp");
+check((await adminGateway.restore(gatewayPersonal,signal())).status==="not_available","UI gateway denies admin restoration of personal document");
+check((await ownerGateway.restore({...gatewayDoc,trashedAt:"2000-01-01T00:00:00Z"},signal())).status==="not_available","UI gateway denies stale confirmation");
+const gatewayRace=await Promise.all([ownerGateway.restore(gatewayDoc,signal()),adminGateway.restore(gatewayDoc,signal())]);
+check(gatewayRace.filter(x=>x.status==="restored").length===1,"UI gateway confirms exactly one concurrent conditional restoration");
+await expectBytes(a.client,racingId,winningBytes,"UI gateway restoration preserves original PDF");
+check((await ownerGateway.restore(gatewayItem,signal())).status==="restored","UI gateway restores selected object separately");
+check((await ownerGateway.restore(gatewayPersonal,signal())).status==="restored","UI gateway restores personal original separately");
+await expectBytes(a.client,personal,personalBytes,"UI gateway personal restoration preserves original PDF");
+const again=await setTrash(a.client,"documents",racingId,"2000-01-01T00:00:00Z");
+assert.equal(again.length,1);
+const freshDoc=(await ownerGateway.list(signal())).entries.find(x=>x.id===racingId&&x.kind==="document");
+assert.ok(freshDoc);
+check(freshDoc.trashedAt!==gatewayDoc.trashedAt&&(await ownerGateway.restore(gatewayDoc,signal())).status==="not_available","old confirmation cannot restore a newly trashed version");
+check((await ownerGateway.restore(freshDoc,signal())).status==="restored","fresh confirmation restores the newly trashed version");
+const memberTrash=await setTrash(b.client,"documents",member,"2000-01-01T00:00:00Z");
+assert.equal(memberTrash.length,1);
+const memberEntry=(await memberGateway.list(signal())).entries.find(x=>x.id===member&&x.kind==="document");
+assert.ok(memberEntry);
+check(memberEntry.shared,"member can see own shared invoice in trash");
+const cancelled=new AbortController(); cancelled.abort();
+await assert.rejects(ownerGateway.list(cancelled.signal));
+check(true,"UI gateway rejects already cancelled listing");
+
 ok(await db("members").delete().eq("household_id",H).eq("user_id",b.id),"remove member fixture");
+check((await memberGateway.restore(memberEntry,signal())).status==="not_available","UI gateway rechecks membership after removal");
+check((await memberGateway.list(signal())).entries.length===0,"UI gateway old JWT cannot list revoked household trash");
+check((await ownerGateway.restore(memberEntry,signal())).status==="restored","current owner can restore formerly shared member document");
+
 check(!(await recoverExisting(revokedId,revokedToken,revokedBytes)),"member removed before publication cannot publish reserved original");
 check((await list(a.client,"library",revokedId)).length===0,"revoked import does not enter household library");
 await denyBytes(b.client,revokedId,"removed member cannot download pending original");

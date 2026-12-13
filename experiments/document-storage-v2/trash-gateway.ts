@@ -1,0 +1,89 @@
+// LAB ONLY. Never mount in a production route or use a hosted project.
+import { createClient } from "@supabase/supabase-js";
+import type { TrashEntry, TrashGateway } from "../../src/components/DocumentTrashPanel";
+
+type LabOptions = {
+  api: string; anonKey: string; accessToken: string; expectedUserId: string;
+  pageSize?: number; maxPages?: number;
+};
+
+export function createLabTrashGateway(options: LabOptions): TrashGateway {
+  if (process.env.GITHUB_ACTIONS !== "true" || process.env.MG_LOCAL_STORAGE_LAB !== "1" ||
+      !/^http:\/\/(?:127\.0\.0\.1|localhost):54321\/?$/.test(options.api)) {
+    throw Error("Only disposable loopback laboratory access is allowed");
+  }
+  const pageSize = options.pageSize ?? 100;
+  const maxPages = options.maxPages ?? 5;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
+      !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 10) throw Error("Invalid page bounds");
+
+  // Fixed end-user JWT: never use the service key, refresh into another session,
+  // or accept a caller-supplied owner ID as a database authorization rule.
+  const client = createClient(options.api, options.anonKey, {
+    global: { headers: { Authorization: "Bearer " + options.accessToken } },
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const schema = client.schema("mg_doc_lab");
+  async function checkUser(signal: AbortSignal) {
+    signal.throwIfAborted();
+    const { data, error } = await client.auth.getUser(options.accessToken);
+    signal.throwIfAborted();
+    if (error || data.user?.id !== options.expectedUserId) throw Error("Session unavailable");
+  }
+
+  async function loadKind(kind: TrashEntry["kind"], signal: AbortSignal) {
+    const view = kind === "item" ? "item_trash" : "document_trash";
+    const nameColumn = kind === "item" ? "name" : "original_name";
+    const entries: TrashEntry[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      signal.throwIfAborted();
+      let query = schema.from(view).select("id," + nameColumn + ",household_id,trashed_at").order("id").limit(pageSize + 1);
+      if (cursor !== null) query = query.gt("id", cursor);
+      const { data, error } = await query.abortSignal(signal);
+      signal.throwIfAborted();
+      if (error || !Array.isArray(data)) throw Error("Trash listing unavailable");
+      const rows = data as unknown as Record<string, unknown>[];
+      for (const row of rows.slice(0, pageSize)) {
+        const name = row[nameColumn];
+        if (typeof row.id !== "string" || typeof name !== "string" ||
+            typeof row.trashed_at !== "string" ||
+            (row.household_id !== null && typeof row.household_id !== "string") ||
+            (cursor !== null && row.id <= cursor)) throw Error("Invalid trash row");
+        entries.push({ id: row.id, kind, name, shared: row.household_id !== null, trashedAt: row.trashed_at });
+        cursor = row.id;
+      }
+      if (rows.length <= pageSize) return { entries, complete: true };
+    }
+    return { entries, complete: false };
+  }
+
+  return {
+    async list(signal) {
+      await checkUser(signal);
+      const [items, documents] = await Promise.all([loadKind("item", signal), loadKind("document", signal)]);
+      await checkUser(signal);
+      const entries = [...items.entries, ...documents.entries].sort((a,b) =>
+        b.trashedAt.localeCompare(a.trashedAt) || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+      return { entries, complete: items.complete && documents.complete };
+    },
+    async restore(entry, signal) {
+      await checkUser(signal);
+      if (entry.kind !== "item" && entry.kind !== "document") return { status: "not_available" };
+      if (!entry.id || !entry.trashedAt || Number.isNaN(Date.parse(entry.trashedAt))) return { status: "not_available" };
+      const table = entry.kind === "item" ? "items" : "documents";
+      // One conditional UPDATE under existing RLS. Keep the exact server
+      // timestamp rather than rounding it to JS milliseconds. An old dialog,
+      // revoked rights, or a concurrent restore returns no updated row.
+      const { data, error } = await schema.from(table).update({ trashed_at: null })
+        .eq("id", entry.id).eq("trashed_at", entry.trashedAt)
+        .select("id,trashed_at").abortSignal(signal);
+      signal.throwIfAborted();
+      if (error || !Array.isArray(data)) throw Error("Restoration unavailable");
+      await checkUser(signal);
+      const row = data[0] as unknown as {id?: unknown; trashed_at?: unknown} | undefined;
+      if (data.length !== 1 || row?.id !== entry.id || row?.trashed_at !== null) return { status: "not_available" };
+      return { status: "restored", id: entry.id, kind: entry.kind, trashedAt: null };
+    },
+  };
+}

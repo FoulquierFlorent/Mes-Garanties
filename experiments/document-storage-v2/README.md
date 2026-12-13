@@ -15,3 +15,7 @@ The unrestricted concurrent Storage upload test failed at the assumption that ex
 ## Interrupted import recovery (laboratory)
 
 The previous run 49151555101 stopped before executing tests because the SQL seed had malformed dollar quoting. Correct the seed and verify the literal delimiters. New scenarios simulate absent bytes, interruption after upload, retry of a successful publication, and household membership revoked before publication. Recovery only reads and verifies the already stored original with the original reservation; it never reuploads, takes over a reservation, or deletes uncertain bytes. The privileged fixture is not a public endpoint, and the expired-worker fencing, durable server credentials and reconciliation process are not implemented. Results require successful CI; no remote database migration.
+
+## Candidate trash UI gateway
+
+The loopback-only gateway exercises the same list/restore contract as the candidate React panel with real local JWTs. Its conditional UPDATE uses exact database trash timestamps and existing RLS; it has no service key. Tests cover partial listings, old confirmations, concurrent restoration, household removal and byte integrity. This is not a production endpoint; direct manager updates remain possible in the lab and cross-request listings are not a transactional snapshot. No hosted database changes.
