@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
+import { createLabOriginalUpload } from "./original-upload-gateway.mjs";
 import { createLabItemHistoryGateway } from "./history-gateway.ts";
 import { projectHistoryPage } from "../../src/lib/item-history.ts";
 import { createLabDocumentReuse } from "./duplicate-gateway.mjs";
@@ -858,5 +859,95 @@ for(const doc of finalCopies){
   assert.ok(original&&original.length===doc.byte_size&&hash(original)===doc.sha256);
 }
 check(true,"all published originals retain verified size and SHA-256 after copy");
+
+
+// New original import: exact target revision, no orphaned link on a race,
+// and no independent publication unless the user approved it in advance.
+const newUpload=user=>createLabOriginalUpload({api,client:user.client,service});
+const uploadOwner=newUpload(a),uploadAdmin=newUpload(e),uploadOutside=newUpload(d),uploadRemoved=newUpload(b);
+const targetFresh=randomUUID(),targetFallback=randomUUID(),targetPending=randomUUID(),targetRace=randomUUID(),targetPersonal=randomUUID();
+await insert("items",[
+  ...[targetFresh,targetFallback,targetPending,targetRace].map(id=>({id,owner_id:a.id,household_id:H,name:"Nouvel import fictif"})),
+  {id:targetPersonal,owner_id:a.id,household_id:null,name:"Nouvel import personnel"}
+]);
+await insert("warranty_records",[targetFresh,targetFallback,targetPending,targetRace,targetPersonal].map(warrantySeed));
+const newBytes=await pdf("nouvel original");
+const uploadArgs=(itemId,revision=0,allowIndependent=false)=>({id:randomUUID(),token:randomUUID(),householdId:H,itemId,revision,allowIndependent,confirmed:true,name:"nouvelle-facture.pdf",bytes:newBytes});
+const freshArgs=uploadArgs(targetFresh);
+const claimNewArgs={p_actor:a.id,p_id:freshArgs.id,p_token:freshArgs.token,p_household:H,p_name:freshArgs.name,p_size:newBytes.length,p_hash:hash(newBytes),p_item:targetFresh,p_revision:0,p_allow_independent:false};
+check((await rpc(a.client,"claim_upload_v2",claimNewArgs)).error!==null,"client cannot claim new trusted import");
+check((await rpc(a.client,"finish_upload_v2",{p_actor:a.id,p_id:freshArgs.id,p_token:freshArgs.token,p_size:newBytes.length,p_hash:hash(newBytes)})).error!==null,"client cannot publish new trusted import");
+check((await uploadOwner.importOriginal({...freshArgs,confirmed:false},signal())).status==="denied","new original requires explicit confirmation");
+check((await uploadOutside.importOriginal(freshArgs,signal())).status==="denied"&&(await uploadRemoved.importOriginal(freshArgs,signal())).status==="denied","foreign and revoked users cannot reserve new household import");
+check((await uploadOwner.importOriginal({...freshArgs,itemId:targetPersonal},signal())).status==="denied","new upload cannot cross personal and household scopes");
+check((await uploadOwner.importOriginal({...freshArgs,revision:99},signal())).status==="denied","new reservation refuses stale initial revision");
+check((await uploadOwner.importOriginal({...freshArgs,bytes:Buffer.from("not pdf")},signal())).status==="denied","non-PDF synthetic input rejected");
+check((await uploadOwner.importOriginal({...freshArgs,id:refused.document_id},signal())).status==="denied","new upload cannot claim a frozen-source destination even if copy is unapproved");
+check(ok(await rpc(service,"claim_upload",claimArgs(refused.document_id,randomUUID(),a.id,H,newBytes)),"classic claim frozen destination")===false,"classic protocol also respects frozen-source destination");
+const firstUpload=await uploadOwner.importOriginal({...freshArgs,interruptAfterUpload:true},signal());
+check(firstUpload.status==="interrupted"&&(await list(a.client,"library",freshArgs.id)).length===0,"new original remains invisible before atomic publication");
+await denyBytes(a.client,freshArgs.id,"unpublished new original bytes remain private");
+check(ok(await rpc(service,"publish_upload",{p_id:freshArgs.id,p_token:freshArgs.token,p_size:newBytes.length,p_hash:hash(newBytes)}),"legacy publish attempt")===false,"classic publication cannot bypass new intent protocol");
+check((await uploadAdmin.importOriginal({...freshArgs,token:randomUUID()},signal())).status==="denied","different actor cannot take over reserved upload");
+check((await uploadOwner.importOriginal({...freshArgs,allowIndependent:true},signal())).status==="denied","same token cannot alter initial fallback approval");
+check((await db("upload_intents").update({target_revision:9}).eq("id",freshArgs.id)).error!==null,"trusted worker cannot rewrite target revision");
+const freshResult=await uploadOwner.importOriginal(freshArgs,signal());
+check(freshResult.status==="published"&&freshResult.outcome==="linked"&&freshResult.linkedRevision===1,"new import resumes and links at exact revision");
+await expectBytes(a.client,freshArgs.id,newBytes,"newly linked original is byte-identical");
+check((await historyFor(a.client,targetFresh)).length===1&&(await list(a.client,"links")).some(x=>x.item_id===targetFresh&&x.document_id===freshArgs.id),"new original publication and link history commit together");
+check((await uploadOwner.importOriginal(freshArgs,signal())).status==="published"&&(await historyFor(a.client,targetFresh)).length===1,"new upload replay does not duplicate original link or history");
+
+const fallbackArgs=uploadArgs(targetFallback,0,true);
+assert.equal((await uploadOwner.importOriginal({...fallbackArgs,interruptAfterUpload:true},signal())).status,"interrupted");
+const fallbackTrash=await trashItem(a,targetFallback,0,true,null);
+assert.equal(fallbackTrash?.revision,1);
+const fallback=await uploadOwner.importOriginal(fallbackArgs,signal());
+check(fallback.status==="published"&&fallback.outcome==="independent"&&fallback.linkedRevision===null,"approved fallback preserves new invoice independently if target is trashed");
+check(!(await list(a.client,"links")).some(x=>x.document_id===fallbackArgs.id),"stale target never receives an implicit link");
+await expectBytes(a.client,fallbackArgs.id,newBytes,"independent fallback preserves uploaded bytes");
+assert.equal((await trashItem(a,targetFallback,1,false,fallbackTrash.trashed_at))?.revision,2);
+check((await uploadOwner.importOriginal(fallbackArgs,signal())).outcome==="independent"&&!(await list(a.client,"links")).some(x=>x.document_id===fallbackArgs.id),"restoring target does not silently change past upload outcome");
+
+const pendingArgs=uploadArgs(targetPending);
+assert.equal((await uploadOwner.importOriginal({...pendingArgs,interruptAfterUpload:true},signal())).status,"interrupted");
+assert.equal((await fields(a,targetPending,0,{price:15}))?.revision,1);
+const pending=await uploadOwner.importOriginal(pendingArgs,signal());
+check(pending.status==="needs_review"&&(await list(a.client,"library",pendingArgs.id)).length===0,"changed target without fallback approval remains pending for review");
+await expectBytes(service,pendingArgs.id,newBytes,"pending original is preserved intact");
+await denyBytes(a.client,pendingArgs.id,"unconfirmed pending original is not exposed");
+check((await uploadOwner.importOriginal({...pendingArgs,revision:1},signal())).status==="denied","resume cannot rewrite confirmed target revision");
+check((await historyFor(a.client,targetPending)).length===1,"pending import creates no extra item history");
+
+const raceUpload=uploadArgs(targetRace,0,true);
+assert.equal((await uploadOwner.importOriginal({...raceUpload,interruptAfterUpload:true},signal())).status,"interrupted");
+const racingResults=await Promise.all([uploadOwner.importOriginal(raceUpload,signal()),trashItem(a,targetRace,0,true,null)]);
+const racingUpload=racingResults[0],racingTrash=racingResults[1];
+check(racingUpload.status==="published"&&((racingUpload.outcome==="linked"&&racingTrash===null)||(racingUpload.outcome==="independent"&&racingTrash?.revision===1)),"concurrent upload and trash are serialized on the item revision");
+await expectBytes(a.client,raceUpload.id,newBytes,"original survives both valid race outcomes");
+if(racingUpload.outcome==="linked"){
+  const next=await trashItem(a,targetRace,1,true,null);
+  assert.equal(next?.revision,2);
+}
+await expectBytes(a.client,raceUpload.id,newBytes,"subsequent item trash preserves independent original");
+
+const independentArgs={...uploadArgs(null,null,true),householdId:null};
+const independent=await uploadOwner.importOriginal(independentArgs,signal());
+check(independent.status==="published"&&independent.outcome==="independent","explicit personal library import needs no item");
+await denyBytes(e.client,independentArgs.id,"household admin cannot read a personal uploaded original");
+
+const revokeUpload=uploadArgs(null,null,true);
+revokeUpload.householdId=K;
+const revokeAdapter=newUpload(d);
+assert.equal((await revokeAdapter.importOriginal({...revokeUpload,interruptAfterUpload:true},signal())).status,"interrupted");
+ok(await db("members").delete().eq("household_id",K).eq("user_id",d.id),"revoke synthetic uploader");
+check((await revokeAdapter.importOriginal(revokeUpload,signal())).status==="denied"&&(await list(d.client,"library",revokeUpload.id)).length===0,"membership revoked during transfer blocks publication");
+await expectBytes(service,revokeUpload.id,newBytes,"revoked upload remains quarantined intact");
+const finalNewDocs=ok(await db("documents").select("id,byte_size,sha256"),"final original integrity");
+check(finalNewDocs.length===13,"four additional approved new documents published, pending and revoked bytes remain unregistered");
+for(const row of finalNewDocs){
+  const stored=await readOriginal(service,row.id);
+  assert.ok(stored&&stored.length===row.byte_size&&hash(stored)===row.sha256);
+}
+check(true,"every published original remains intact after upload and trash races");
 
 console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs only");

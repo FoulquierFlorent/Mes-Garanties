@@ -205,7 +205,9 @@ BEGIN
     SELECT 1 FROM mg_doc_lab.members m WHERE m.household_id=p_household
       AND m.user_id=p_owner AND m.role IN ('owner','admin','member')
   ) THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('document:'||p_id::text,0));
   IF EXISTS (SELECT 1 FROM mg_doc_lab.documents d WHERE d.id=p_id)
+    OR EXISTS (SELECT 1 FROM mg_doc_lab.legacy_copy_manifest m WHERE m.document_id=p_id)
     THEN RETURN false; END IF;
   INSERT INTO mg_doc_lab.upload_intents(id,token,owner_id,household_id,original_name,byte_size,sha256)
     VALUES(p_id,p_token,p_owner,p_household,p_name,p_size,p_hash)
@@ -224,8 +226,8 @@ DECLARE intent mg_doc_lab.upload_intents%ROWTYPE;
 BEGIN
   SELECT * INTO intent FROM mg_doc_lab.upload_intents u WHERE u.id=p_id FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
-  IF intent.token IS DISTINCT FROM p_token OR intent.byte_size IS DISTINCT FROM p_size
-    OR intent.sha256 IS DISTINCT FROM p_hash THEN RETURN false; END IF;
+  IF intent.protocol IS DISTINCT FROM 'classic' OR intent.token IS DISTINCT FROM p_token
+    OR intent.byte_size IS DISTINCT FROM p_size OR intent.sha256 IS DISTINCT FROM p_hash THEN RETURN false; END IF;
   IF intent.household_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM mg_doc_lab.members m WHERE m.household_id=intent.household_id
       AND m.user_id=intent.owner_id AND m.role IN ('owner','admin','member')
@@ -801,6 +803,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended(p_manifest::text,0));
   SELECT * INTO m FROM mg_doc_lab.legacy_copy_manifest WHERE id=p_manifest;
   IF NOT FOUND OR NOT m.approved OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,m.owner_id,m.household_id) THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('document:'||m.document_id::text,0));
   SELECT * INTO r FROM mg_doc_lab.legacy_copy_receipts WHERE manifest_id=p_manifest;
   IF FOUND THEN
     IF r.token IS DISTINCT FROM p_token OR r.actor_id IS DISTINCT FROM p_actor THEN RETURN NULL; END IF;
@@ -855,5 +858,139 @@ REVOKE EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
   mg_doc_lab.claim_legacy_copy(uuid,uuid,uuid),mg_doc_lab.finish_legacy_copy(uuid,uuid,uuid,bigint,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_doc_lab.lock_legacy_copy_scope(uuid,uuid,uuid),
   mg_doc_lab.claim_legacy_copy(uuid,uuid,uuid),mg_doc_lab.finish_legacy_copy(uuid,uuid,uuid,bigint,text) TO service_role;
+
+
+-- LAB ONLY. New original upload and optional association with one revision.
+-- The old fixture protocol remains separately testable and cannot publish
+-- these intents. No actual application schema or storage bucket is changed.
+ALTER TABLE mg_doc_lab.upload_intents
+  ADD COLUMN protocol text NOT NULL DEFAULT 'classic' CHECK(protocol IN ('classic','v2')),
+  ADD COLUMN target_item uuid,
+  ADD COLUMN target_revision bigint CHECK(target_revision BETWEEN 0 AND 9007199254740990),
+  ADD COLUMN allow_independent boolean NOT NULL DEFAULT false,
+  ADD COLUMN outcome text CHECK(outcome IN ('linked','independent')),
+  ADD COLUMN linked_revision bigint CHECK(linked_revision BETWEEN 1 AND 9007199254740991),
+  ADD CONSTRAINT v2_target_pair CHECK((target_item IS NULL)=(target_revision IS NULL)),
+  ADD CONSTRAINT v2_receipt_state CHECK(
+    (protocol='classic' AND target_item IS NULL AND NOT allow_independent AND outcome IS NULL AND linked_revision IS NULL)
+    OR
+    (protocol='v2' AND (target_item IS NOT NULL OR allow_independent)
+      AND ((published_at IS NULL AND outcome IS NULL AND linked_revision IS NULL)
+        OR (published_at IS NOT NULL AND outcome IS NOT NULL
+          AND ((outcome='linked' AND linked_revision IS NOT NULL AND target_item IS NOT NULL)
+            OR (outcome='independent' AND linked_revision IS NULL AND allow_independent))))));
+-- A trusted worker may create an intent and finalize its receipt; it cannot
+-- replace its owner, scope, fingerprint, target or initial fallback decision.
+REVOKE UPDATE ON mg_doc_lab.upload_intents FROM service_role;
+GRANT UPDATE(published_at,outcome,linked_revision) ON mg_doc_lab.upload_intents TO service_role;
+
+CREATE FUNCTION mg_doc_lab.claim_upload_v2(
+  p_actor uuid,p_id uuid,p_token uuid,p_household uuid,p_name text,
+  p_size bigint,p_hash text,p_item uuid,p_revision bigint,p_allow_independent boolean
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $newupload$
+DECLARE intent mg_doc_lab.upload_intents%ROWTYPE; i mg_doc_lab.items%ROWTYPE; rev bigint;
+BEGIN
+  IF p_actor IS NULL OR p_id IS NULL OR p_token IS NULL OR p_name IS NULL
+    OR length(trim(p_name)) NOT BETWEEN 1 AND 255 OR p_name !~* '[.]pdf$'
+    OR p_name ~ '[[:cntrl:]]' OR position('/' IN p_name)>0 OR position(chr(92) IN p_name)>0
+    OR p_size IS NULL OR p_size NOT BETWEEN 1 AND 8388608
+    OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$'
+    OR p_allow_independent IS NULL OR ((p_item IS NULL)<>(p_revision IS NULL))
+    OR (p_revision IS NOT NULL AND p_revision NOT BETWEEN 0 AND 9007199254740990)
+    OR (p_item IS NULL AND NOT p_allow_independent)
+    THEN RETURN NULL; END IF;
+  -- Same opaque destination namespace as the classic uploader and the copy
+  -- rehearsal. The lock is short-lived, not held while transferring bytes.
+  PERFORM pg_advisory_xact_lock(hashtextextended('document:'||p_id::text,0));
+  IF NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,p_actor,p_household) THEN RETURN NULL; END IF;
+  SELECT * INTO intent FROM mg_doc_lab.upload_intents WHERE id=p_id;
+  IF FOUND THEN
+    IF intent.protocol<>'v2' OR intent.owner_id IS DISTINCT FROM p_actor
+      OR intent.token IS DISTINCT FROM p_token OR intent.household_id IS DISTINCT FROM p_household
+      OR intent.original_name IS DISTINCT FROM p_name OR intent.byte_size IS DISTINCT FROM p_size
+      OR intent.sha256 IS DISTINCT FROM p_hash OR intent.target_item IS DISTINCT FROM p_item
+      OR intent.target_revision IS DISTINCT FROM p_revision OR intent.allow_independent IS DISTINCT FROM p_allow_independent
+      THEN RETURN NULL; END IF;
+    RETURN jsonb_build_object('documentId',intent.id,'outcome',intent.outcome);
+  END IF;
+  IF EXISTS(SELECT 1 FROM mg_doc_lab.documents d WHERE d.id=p_id)
+    OR EXISTS(SELECT 1 FROM mg_doc_lab.legacy_copy_manifest m WHERE m.document_id=p_id)
+    THEN RETURN NULL; END IF;
+  IF p_item IS NOT NULL THEN
+    IF NOT mg_doc_lab.lock_managed_active_item(p_actor,p_item) THEN RETURN NULL; END IF;
+    SELECT * INTO i FROM mg_doc_lab.items WHERE id=p_item;
+    IF NOT i.journaled OR i.household_id IS DISTINCT FROM p_household
+      OR (p_household IS NULL AND i.owner_id IS DISTINCT FROM p_actor) THEN RETURN NULL; END IF;
+    SELECT revision INTO rev FROM mg_doc_lab.warranty_records WHERE id=p_item FOR SHARE;
+    IF NOT FOUND OR rev IS DISTINCT FROM p_revision THEN RETURN NULL; END IF;
+  END IF;
+  INSERT INTO mg_doc_lab.upload_intents(id,token,owner_id,household_id,original_name,byte_size,sha256,protocol,target_item,target_revision,allow_independent)
+    VALUES(p_id,p_token,p_actor,p_household,p_name,p_size,p_hash,'v2',p_item,p_revision,p_allow_independent)
+    ON CONFLICT DO NOTHING RETURNING * INTO intent;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  RETURN jsonb_build_object('documentId',intent.id,'outcome',NULL);
+END $newupload$;
+
+-- Server only, following a read-back comparison of exact original bytes.
+-- The pending bytes survive all refusals. An explicit independent fallback
+-- at reservation time is required; a stale link is never silently reassigned.
+CREATE FUNCTION mg_doc_lab.finish_upload_v2(
+  p_actor uuid,p_id uuid,p_token uuid,p_size bigint,p_hash text
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $newupload$
+DECLARE intent mg_doc_lab.upload_intents%ROWTYPE; i mg_doc_lab.items%ROWTYPE;
+  rev bigint; can_link boolean:=false; linked jsonb; outcome_name text; existing_doc mg_doc_lab.documents%ROWTYPE;
+BEGIN
+  IF p_actor IS NULL OR p_id IS NULL OR p_token IS NULL THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('document:'||p_id::text,0));
+  SELECT * INTO intent FROM mg_doc_lab.upload_intents WHERE id=p_id FOR UPDATE;
+  IF NOT FOUND OR intent.protocol<>'v2' OR intent.owner_id IS DISTINCT FROM p_actor
+    OR intent.token IS DISTINCT FROM p_token OR intent.byte_size IS DISTINCT FROM p_size
+    OR intent.sha256 IS DISTINCT FROM p_hash
+    OR NOT mg_doc_lab.lock_legacy_copy_scope(p_actor,intent.owner_id,intent.household_id)
+    THEN RETURN NULL; END IF;
+  IF intent.published_at IS NOT NULL THEN
+    SELECT * INTO existing_doc FROM mg_doc_lab.documents WHERE id=p_id;
+    IF NOT FOUND OR existing_doc.owner_id IS DISTINCT FROM intent.owner_id
+      OR existing_doc.household_id IS DISTINCT FROM intent.household_id
+      OR existing_doc.sha256<>intent.sha256 OR existing_doc.byte_size<>intent.byte_size
+      OR existing_doc.original_name<>intent.original_name THEN RETURN NULL; END IF;
+    -- Historical publication receipt only, not a guarantee of current link
+    -- or active status. Never relink or restore on retry.
+    RETURN jsonb_build_object('status','published','documentId',intent.id,'outcome',intent.outcome,'linkedRevision',intent.linked_revision);
+  END IF;
+  IF intent.target_item IS NOT NULL AND mg_doc_lab.lock_managed_active_item(p_actor,intent.target_item) THEN
+    SELECT * INTO i FROM mg_doc_lab.items WHERE id=intent.target_item;
+    IF i.journaled AND i.household_id IS NOT DISTINCT FROM intent.household_id
+      AND (i.household_id IS NOT NULL OR i.owner_id=p_actor) THEN
+      SELECT revision INTO rev FROM mg_doc_lab.warranty_records WHERE id=i.id FOR UPDATE;
+      can_link:=FOUND AND rev IS NOT DISTINCT FROM intent.target_revision;
+    END IF;
+  END IF;
+  IF NOT can_link AND NOT intent.allow_independent THEN
+    RETURN jsonb_build_object('status','needs_review','documentId',intent.id);
+  END IF;
+  INSERT INTO mg_doc_lab.documents(id,owner_id,household_id,original_name,byte_size,sha256)
+    VALUES(intent.id,intent.owner_id,intent.household_id,intent.original_name,intent.byte_size,intent.sha256)
+    ON CONFLICT(id) DO NOTHING;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  outcome_name:='independent';
+  IF can_link THEN
+    linked:=mg_doc_lab.save_item_document_link(p_actor,intent.target_item,intent.target_revision,intent.id,true);
+    IF linked IS NULL OR (linked->>'revision')::bigint IS DISTINCT FROM intent.target_revision+1 THEN
+      RAISE EXCEPTION 'Verified upload link changed within locked transaction';
+    END IF;
+    outcome_name:='linked';
+  END IF;
+  UPDATE mg_doc_lab.upload_intents SET published_at=statement_timestamp(),outcome=outcome_name,
+    linked_revision=CASE WHEN can_link THEN intent.target_revision+1 ELSE NULL END WHERE id=intent.id;
+  RETURN jsonb_build_object('status','published','documentId',intent.id,'outcome',outcome_name,
+    'linkedRevision',CASE WHEN can_link THEN intent.target_revision+1 ELSE NULL END);
+END $newupload$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.claim_upload_v2(uuid,uuid,uuid,uuid,text,bigint,text,uuid,bigint,boolean),
+  mg_doc_lab.finish_upload_v2(uuid,uuid,uuid,bigint,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.claim_upload_v2(uuid,uuid,uuid,uuid,text,bigint,text,uuid,bigint,boolean),
+  mg_doc_lab.finish_upload_v2(uuid,uuid,uuid,bigint,text) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
