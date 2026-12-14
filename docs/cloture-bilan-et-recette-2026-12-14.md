@@ -1,0 +1,94 @@
+# Mes Garanties — dossier de clôture et de recette du bilan de fiabilité
+
+**14 décembre 2026 — arrêt des extensions de périmètre.** Priorité aux anomalies du bilan initial. Ce dossier n'autorise ni publication, ni fusion, ni déploiement, ni migration distante, ni dépense. Il ne constitue pas un certificat de mise en production.
+
+## 1. Révisions et preuves
+
+| Périmètre | Révision du code vérifié | Preuve |
+|---|---|---|
+| Lot A consolidé, basé sur la préproduction | `9d52d0f0a4c4ac840661c8580e6b5527551979d9` | [481/481 tests, TypeScript, build Web et 192 fichiers protégés](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/49194669448) |
+| Branche exhaustive de fiabilité | `6b4d51e658c3a3b62e128729646a4eb5dd3e4184` | [594/594 tests, TypeScript, build Web et 196 fichiers protégés](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/49192344681) |
+| Stockage indépendant et droits | Même branche exhaustive | [443 contrôles Auth/Storage, 62 contrôles sur schéma applicatif, 56 tests SQL](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/49192344660) |
+
+Les suites se recouvrent : ne pas les additionner en un nombre de tests uniques. Les documents utilisés en laboratoire sont fictifs. Le HEIC du laboratoire est un conteneur synthétique, pas une photographie décodable.
+
+Références relues à la clôture (aucune bascule de ces branches) :
+
+- `fix/ios-staging-auth-20261202` : `e220d6b939a69e78ac99173ec655456541b3a541`
+- `fix/apple-release-privacy-20261203` : `69a0bdbdcfd71def63fb6da8f16bdc2c06e817db`
+- `main` : `17568f276862bc933a7f785b4deef89eeb64fa37`
+- `db/production-0025-0031` : `02e2e0e7f0405a7a1d771b6c394ce1b7aa5ba49e`
+- `work/fiabilite-audit-20261213` : `6b4d51e658c3a3b62e128729646a4eb5dd3e4184`
+- `work/fiabilite-lot-a-20261213` : `9d52d0f0a4c4ac840661c8580e6b5527551979d9`
+
+Le lot A ne contient pas les schémas expérimentaux. La branche de sortie Apple, le build 8 déjà préparé, le lot 0025–0031 et les achats existants sont distincts. Aucune nouvelle version native n'a été signée, publiée ou transférée vers TestFlight.
+
+## 2. Bilan point par point
+
+| Point du bilan initial | Résultat et état de clôture | Condition restante |
+|---|---|---|
+| Recherche, filtres, références, dates, visibilité des garanties expirées | Correctifs présents dans le lot A ; tests automatisés réussis | Recette physique |
+| Alertes désactivées et dates de rappel | Correctifs du lot A ; calendrier, lecteur des échéances et e-mail cohérents ; pas de rappel d'une durée inconnue | Recette visuelle et vérification de la tâche e-mail réelle sans envoi non autorisé |
+| Validation des réparations et interventions | Correctifs de saisie repris ; pas d'élargissement des durées légales | Recette physique |
+| Justificatifs accessibles et export ZIP | Lot A : bibliothèque en lecture seule, téléchargement individuel, copie ZIP sélectionnée avec contrôle du foyer et de la portée | Test d'enregistrement/partage sur iOS ; pas de restauration automatique ; pas d'archive chiffrée |
+| Suppression prudente | Lot A : suspension explicite de la suppression définitive des fiches ; aucun effacement automatique des justificatifs | Corbeille réelle à raccorder ; vieux clients et API restent à protéger |
+| Doublons | Lot A : contrôle facultatif, borné, sur les fiches du périmètre autorisé ; aucun merge ni suppression | Vérifier les suggestions sur données fictives ; dédoublonnage de fichiers indépendant non activé |
+| Garanties commerciales en mois, date, à vie et inconnue | Lecture, affichage, rappels, exports et classification intégrés au lot A ; date civile invalide non transformée en échéance ; anciens sélecteurs bloqués si une durée personnalisée/incertaine existe | Le nouvel éditeur n'est pas activé ; la protection transactionnelle de toutes les anciennes écritures reste nécessaire |
+| Cycle de vie réel du bien | Distinction entre garantie expirée et conservation de la fiche ; statuts de retour existants conservés | Revente, don, mise au rebut, remboursement et transfert ne sont pas un nouveau statut global validé ; aucune règle de cessation de garantie ou de valeur n'est déduite automatiquement |
+| Bibliothèque indépendante, corbeille, historique, import, reprises et OCR | Parcours candidat et transactions validés sur laboratoire ; première passerelle de lecture et de corbeille validée sur les tables réelles recréées à partir des 32 migrations du dépôt | Reprendre les transactions d'import, revue, historique et corbeille des objets dans le schéma réel ; adaptateurs authentifiés, anciens clients, droits, réconciliation ; aucune activation |
+| Confidentialité des foyers | Vérifications explicites de l'adhésion courante dans le lot A ; départ/retrait testé dans le laboratoire et la passerelle ; transfert privé non consenti refusé | Schéma effectif de la cible et opérations de création/jonction/transfert de foyer à rendre compatibles ; pas de déploiement de la règle candidate sans validation |
+| Effacement de compte | Flux historique inchangé ; diagnostic local en lecture seule des incompatibilités avec les nouveaux liens | Procédure complète d'effacement compatible avec les originaux personnels, l'attribution et les foyers partagés ; ne jamais désactiver le droit d'effacement ni autoriser un ancien flux destructeur incompatible |
+| Sept pièces historiques | Plan de rapprochement et copie fictive idempotente validés, conservation des originaux | 5 images et 2 textes OCR signalés inaccessibles antérieurement, pas 7 factures ; provenance et inventaire actuel non vérifiés ; aucune récupération réelle déclarée |
+| Achats et abonnements | Fichiers protégés intacts ; 56 contrôles SQL historiques repassés sur schéma jetable | Ne pas confondre avec achat ou restauration sur appareil ; aucun prix ou quota changé |
+| Exploitation et coûts | Bornes d'analyse et budgets fictifs étudiés dans le laboratoire, exports protégés | Surveillance réelle des tâches, reprise d'envois, coûts et plafonds à valider séparément ; sujet réservé « analyse et scan etc dans les finances » |
+| Publication / documents administratifs | Hors de ce chantier ; aucun changement | Reprendre uniquement dans le chantier de sortie autorisé |
+
+## 3. Recette sur appareil — protocole prêt, pas encore exécuté
+
+### Préconditions
+
+- Utiliser uniquement une cible de recette approuvée, des comptes fictifs et des fichiers sans données personnelles. Confirmer en lecture seule la branche, le hash, les migrations et les droits effectifs de cette cible.
+- Ne pas remplacer le build 8 ni utiliser la branche de production. Une version native spécifique du lot A nécessite d'abord une compilation/signature compatible avec les moyens gratuits autorisés. Le build Web réussi ne prouve pas l'existence d'un IPA.
+- Tester l'iPhone puis l'iPad. Aucun Android physique n'est demandé à Florent. Les achats, si testés séparément, restent exclusivement dans le sandbox déjà autorisé ; pas de transaction réelle ni de nouvel appel IA.
+- Jeux de test : un PDF fictif valide, un PDF invalide, une image JPEG/PNG, une vraie photo HEIC fictive sur iPhone, deux articles différents d'une même facture, un achat identique explicitement répété, des fiches sans garantie ou sans prix, une fiche à garantie expirée. Préparer les comptes A (propriétaire), B (membre), C (extérieur) dans la cible isolée approuvée.
+
+### Recette du lot A (schéma existant)
+
+| ID | Action | Résultat attendu |
+|---|---|---|
+| A01 | Connexion, déconnexion, reconnexion A et B | Aucun nom/document d'un compte précédent |
+| A02 | Ajout manuel, PDF valide par Fichiers, photo via Photos/appareil | Enregistrement confirmé, original disponible |
+| A03 | PDF incorrect ou vide | Erreur explicite, aucun faux succès |
+| A04 | Interrompre la connexion pendant l'ajout puis réessayer | Pas de nouvelle fiche créée par inadvertance ; document à vérifier en cas de résultat incertain |
+| A05 | Rechercher par nom accentué, facture, commande et catégorie | Résultats pertinents ; fiches expirées restent retrouvables |
+| A06 | Ouvrir bibliothèque, changer filtre PDF/image, charger une autre page | Résultats et limites explicites ; aucun texte OCR présenté comme facture |
+| A07 | Télécharger le PDF et l'image d'une fiche expirée | Original lisible/enregistrable ; vérifier taille et octets du fichier test |
+| A08 | Préparer ZIP de deux fiches, enregistrer dans Fichiers | Archive lisible, inventaire et sommaire, photos et justificatifs attendus ; pas d'identifiant de profil exporté |
+| A09 | Préparer ZIP puis retirer B du foyer via une cible autorisée | Refus de remettre l'archive après perte de droits |
+| A10 | B quitte le foyer après lecture d'une page de bibliothèque ; actualiser | Données obsolètes effacées, pas de nouveau téléchargement |
+| A11 | Rechercher des doublons sur même achat, puis un produit différent sur même facture | Suggestions prudentes, sauvegarde distincte toujours possible |
+| A12 | Vérifier fin de mois, année bissextile, durée legacy, date erronée | Pas d'échéance inventée ; affichage cohérent |
+| A13 | Désactiver alertes d'une fiche ; consulter calendrier et accueil | Échéance visible, rappels absents |
+| A14 | Saisir dates d'intervention inversées ou montant négatif | Refus et message compréhensible |
+| A15 | Ouvrir confirmation de suppression, même sur fiche vide | Message non destructif, aucun fichier/objet supprimé |
+| A16 | Vérifier l'export CSV/PDF autorisé par la formule existante | Pas de changement d'offre ni d'échéance ; fichiers récupérables selon les droits |
+| A17 | Navigation, clavier, retour, orientation iPhone/iPad et texte long | Aucun bouton bloqué ni débordement empêchant l'usage |
+
+**Ne pas essayer de forcer la création de garanties personnalisées ni l'ouverture du nouveau parcours documentaire sur le lot A : les écrivains et routes de cette phase ne sont pas activés.**
+
+### Recette future du stockage indépendant (uniquement après raccordement et autorisation)
+
+- Vérifier les droits de lecture/édition réels, la révision des objets et documents, les tentatives concurrentes, la corruption, la reprise, l'OCR local et le format HEIC réellement fourni par iOS.
+- Vérifier le départ du membre, l'absence de partage implicite, l'invitation et le changement de foyer ; aucun fichier personnel ne change de périmètre sans décision explicite.
+- Vérifier le traitement des anciens clients et des écritures concomitantes, le retour arrière, l'effacement de compte, les anciens documents et les fichiers orphelins avant d'autoriser l'activation.
+- Comparer inventaire des originaux, empreintes, associations et droits avant/après. Aucune purge automatique et aucun rattachement sur similarité seule.
+
+Pour chaque essai : noter révision/cible, appareil, résultat attendu, résultat constaté, PASS/FAIL, anomalie reproductible et preuve non sensible. **Aucune recette physique ni récupération réelle n'a été effectuée dans ce dossier.**
+
+## 4. Décision de passage et retour arrière
+
+Le lot A est un candidat de recette compilé et validé automatiquement, pas une version de production. Ne pas fusionner globalement la branche exhaustive. Les nouvelles tables, la corbeille et les transactions du laboratoire ne doivent pas être appliquées au projet hébergé. La suppression de compte, les anciens clients et la preuve de provenance des documents empêchent l'activation immédiate de ce stockage.
+
+Avant toute action distante : accord distinct de Florent sur la cible, la révision et le périmètre ; contrôle des coûts à zéro ; copie/sauvegarde des données de test ; stratégie de retour arrière ; approbation explicite de l'opération exacte. Aucune commande de déploiement incluse. Si un test échoue, garder le candidat isolé et corriger le défaut, sans supprimer des originaux ni affaiblir les politiques d'accès.
+
+**Cadre de fin :** ne pas créer de nouvelles fonctionnalités hors bilan. Ne pas déclarer les points structurels terminés simplement parce qu'une simulation a réussi. Le volet financier « analyse et scan etc » est réservé à la discussion avec Florent. Les points restants sont visibles dans ce tableau, plutôt que masqués par des pourcentages arbitraires. Aucun frais engagé dans cette phase de tests publics Ubuntu.
