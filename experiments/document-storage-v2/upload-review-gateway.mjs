@@ -3,6 +3,7 @@
 // No overwrite, re-upload, deletion, token exposure or silent association.
 import {createHash} from "node:crypto";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
+import {projectUploadReviews} from "../../src/lib/upload-review.ts";
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export function createLabUploadReview({api,client,service}){
   if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_STORAGE_LAB!=="1"||
@@ -47,6 +48,27 @@ export function createLabUploadReview({api,client,service}){
       if(saved.data.status!=="published"||saved.data.documentId!==id||saved.data.outcome!=="independent"||saved.data.reviewAt!==reviewAt)
         throw Error("Unexpected review receipt");
       return {status:"published",documentId:id,reviewAt};
+    }
+  };
+}
+
+
+// Bind the UI contract to exactly one scope. Re-read the scoped review
+// before submission; the underlying transaction also verifies ownership,
+// membership, timestamp and fingerprint. No scope or service token is
+// accepted from the UI confirmation payload.
+export function createLabUploadReviewPanelGateway(options,householdId){
+  const worker=createLabUploadReview(options);
+  return {
+    async list(signal){
+      return projectUploadReviews(await worker.list(householdId,signal),householdId);
+    },
+    async preserve(request,signal){
+      if(request.confirmed!==true)return {status:"denied"};
+      const current=projectUploadReviews(await worker.list(householdId,signal,100),householdId);
+      signal.throwIfAborted();
+      if(!current.entries.some(row=>row.id===request.id&&row.reviewAt===request.reviewAt))return {status:"denied"};
+      return worker.preserve(request,signal);
     }
   };
 }
