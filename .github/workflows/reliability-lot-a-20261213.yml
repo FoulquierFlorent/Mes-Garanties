@@ -82,3 +82,177 @@ jobs:
             supabase stop --no-backup
           fi
           rm -f "$RUNNER_TEMP/mg-removal-status.env" "$RUNNER_TEMP/mg-removal-start.log"
+
+  deploy-recipe:
+    name: Recette web isolée - création unique, forfait gratuit
+    needs: [verify, removal-storage]
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/fiabilite-lot-a-20261213' && !github.event.repository.private && contains(github.event.head_commit.message, '[recette-deploy]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: "staging."
+    permissions:
+      contents: read
+    env:
+      RECIPE_WORKER: mes-garanties-recette-lot-a
+      RECIPE_ORIGIN: https://mes-garanties-recette-lot-a.foulquier-f.workers.dev
+      RECIPE_SUPABASE_URL: https://cohfcprkwiszcenxzalg.supabase.co
+      # Publishable client key for the isolated project only; no service key.
+      RECIPE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_19lZFyeqAOt0Xr6ouVzzqQ_RkIi4Ry6
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - name: Confirm separate project, free plan and previously unused Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { appendFileSync } from "node:fs";
+          const e=process.env, token=e.CLOUDFLARE_API_TOKEN;
+          if (!token) throw Error("No authorized Cloudflare token in staging environment");
+          if (e.RECIPE_WORKER!=="mes-garanties-recette-lot-a" ||
+              e.RECIPE_ORIGIN!=="https://mes-garanties-recette-lot-a.foulquier-f.workers.dev" ||
+              e.RECIPE_SUPABASE_URL!=="https://cohfcprkwiszcenxzalg.supabase.co" ||
+              !/^sb_publishable_[A-Za-z0-9_-]+$/.test(e.RECIPE_SUPABASE_PUBLISHABLE_KEY))
+            throw Error("Unexpected recipe target");
+          const api="https://api.cloudflare.com/client/v4";
+          const call=path=>fetch(api+path,{headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(20000),redirect:"error"});
+          let id=e.CLOUDFLARE_ACCOUNT_ID;
+          if (!id) {
+            const response=await call("/accounts?per_page=2");
+            if (!response.ok) throw Error("Cannot identify the authorized account");
+            const j=await response.json();
+            if (!j.success || j.result?.length!==1 || j.result_info?.total_count!==1) throw Error("Ambiguous Cloudflare account");
+            id=j.result[0].id;
+          }
+          if (!/^[a-f0-9]{32}$/.test(id)) throw Error("Invalid Cloudflare account identifier");
+          const prefix="/accounts/"+id;
+          const billing=await call(prefix+"/subscriptions");
+          if (!billing.ok) throw Error("Cannot verify Workers Free plan with current token; no deployment attempted");
+          const b=await billing.json();
+          if (!b.success || !Array.isArray(b.result)) throw Error("Unverifiable subscription list");
+          // Workers Free is the default when no active paid Workers subscription exists.
+          // Refuse ambiguous, enterprise or paid Workers entries; do not change billing.
+          const workers=b.result.filter(s=>/workers|pages functions/i.test(JSON.stringify(s.rate_plan??{})+" "+JSON.stringify(s.component_values??[])));
+          if (workers.some(s=>!Number.isFinite(s.price) || s.price!==0 ||
+              /paid|standard|unbound|enterprise|contract/i.test(JSON.stringify(s.rate_plan??{})) ||
+              s.rate_plan?.is_contract===true)) throw Error("Workers Free not established; no deployment attempted");
+          if (b.result.some(s=>s.rate_plan?.is_contract===true || /enterprise/i.test(s.rate_plan?.public_name??"")))
+            throw Error("Enterprise billing cannot be excluded");
+          console.log("Billing check: no paid Workers subscription detected; no billing changes");
+          const sub=await call(prefix+"/workers/subdomain");
+          if (!sub.ok) throw Error("Cannot verify Worker subdomain");
+          const sd=await sub.json();
+          if (!sd.success || sd.result?.subdomain!=="foulquier-f") throw Error("Unexpected Worker subdomain");
+          const existing=await call(prefix+"/workers/scripts/"+e.RECIPE_WORKER+"/settings");
+          if (existing.status!==404) throw Error("Recipe name already exists or permissions cannot be verified; refusing overwrite");
+          const auth=await fetch(e.RECIPE_SUPABASE_URL+"/auth/v1/settings",{headers:{apikey:e.RECIPE_SUPABASE_PUBLISHABLE_KEY},signal:AbortSignal.timeout(15000),redirect:"error"});
+          if (!auth.ok) throw Error("Isolated Supabase authentication endpoint unavailable");
+          const config=await auth.json();
+          if (config.external?.email!==true) throw Error("Test email authentication disabled");
+          appendFileSync(e.GITHUB_ENV,"CLOUDFLARE_ACCOUNT_ID="+id+"\n");
+          console.log("Separate test project, email authentication and new Worker target verified");
+          JS
+      - name: Compile isolated recipe without production env or provider keys
+        env:
+          NITRO_PRESET: cloudflare-module
+          VITE_SUPABASE_URL: https://cohfcprkwiszcenxzalg.supabase.co
+          VITE_SUPABASE_PROJECT_ID: cohfcprkwiszcenxzalg
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ env.RECIPE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_STAGING_OAUTH_ENABLED: "false"
+          VITE_ENABLE_APPLE_PURCHASES: "false"
+          VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f .env
+          production_ref="$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' .env | tr -d '"\r')"
+          [[ "$production_ref" =~ ^[a-z0-9]{20}$ && "$production_ref" != "cohfcprkwiszcenxzalg" ]]
+          mkdir -p "$RUNNER_TEMP/recipe-source-env"
+          for file in .env*; do
+            if [[ -f "$file" ]]; then mv "$file" "$RUNNER_TEMP/recipe-source-env/"; fi
+          done
+          bun install --frozen-lockfile
+          bun run build
+          if grep -raFq "$production_ref" .output; then
+            echo "::error::Production project identifier in recipe output"
+            exit 1
+          fi
+          grep -raFq "$RECIPE_SUPABASE_URL" .output/public/assets
+          printf 'User-agent: *\nDisallow: /\n' > .output/public/robots.txt
+          printf '{"environment":"recette-lot-a","revision":"%s","project":"cohfcprkwiszcenxzalg"}\n' "$GITHUB_SHA" > .output/public/recette-version.json
+      - name: Lock target and dry-run package
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from "node:fs";
+          const p=".output/server/wrangler.json", src=JSON.parse(readFileSync(p,"utf8")), e=process.env;
+          if (src.main!=="index.mjs" || src.assets?.directory!=="../public" ||
+              src.assets?.binding!=="ASSETS" || src.no_bundle!==true) throw Error("Unexpected Nitro bundle");
+          // New Worker only. No custom domain, scheduled triggers, production
+          // services, copied secrets, paid resources or existing bindings.
+          writeFileSync(p,JSON.stringify({
+            name:e.RECIPE_WORKER,main:src.main,assets:src.assets,rules:src.rules,
+            compatibility_date:"2026-12-01",
+            compatibility_flags:["nodejs_compat","nodejs_compat_populate_process_env","fetch_redirect_error"],
+            no_bundle:true,keep_vars:false,workers_dev:true,previews_enabled:false,
+            observability:{enabled:false},
+            vars:{
+              SUPABASE_URL:e.RECIPE_SUPABASE_URL,
+              SUPABASE_PUBLISHABLE_KEY:e.RECIPE_SUPABASE_PUBLISHABLE_KEY,
+              APPLE_STORE_SANDBOX_ENABLED:"false",
+              GOOGLE_PLAY_PURCHASES_ENABLED:"false",
+              GOOGLE_PLAY_TEST_ONLY:"true",
+              MG_STAGING_WEB_PHOTO_ENABLED:"false",
+              MG_STAGING_OPENAI_ENABLED:"false"
+            }
+          },null,2));
+          JS
+          npx --yes --package=wrangler@4.169.1 -- wrangler deploy --config .output/server/wrangler.json --dry-run
+      - name: Create only the isolated Worker and verify bindings
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          const e=process.env;
+          const res=await fetch("https://api.cloudflare.com/client/v4/accounts/"+e.CLOUDFLARE_ACCOUNT_ID+"/workers/scripts/"+e.RECIPE_WORKER+"/settings",{headers:{Authorization:"Bearer "+e.CLOUDFLARE_API_TOKEN},signal:AbortSignal.timeout(15000),redirect:"error"});
+          if (res.status!==404) throw Error("Worker is no longer absent; no overwrite");
+          JS
+          npx --yes --package=wrangler@4.169.1 -- wrangler deploy --config .output/server/wrangler.json
+          node --input-type=module <<'JS'
+          const e=process.env;
+          const res=await fetch("https://api.cloudflare.com/client/v4/accounts/"+e.CLOUDFLARE_ACCOUNT_ID+"/workers/scripts/"+e.RECIPE_WORKER+"/settings",{headers:{Authorization:"Bearer "+e.CLOUDFLARE_API_TOKEN},signal:AbortSignal.timeout(15000),redirect:"error"});
+          if (!res.ok) throw Error("Cannot inspect recipe Worker");
+          const j=await res.json(), b=new Map((j.result?.bindings??[]).map(x=>[x.name,x]));
+          if (!j.success || b.get("SUPABASE_URL")?.text!==e.RECIPE_SUPABASE_URL ||
+              ["APPLE_STORE_SANDBOX_ENABLED","GOOGLE_PLAY_PURCHASES_ENABLED","MG_STAGING_WEB_PHOTO_ENABLED","MG_STAGING_OPENAI_ENABLED"].some(n=>b.get(n)?.text!=="false") ||
+              [...b.values()].some(x=>x.type==="secret_text")) throw Error("Unexpected recipe bindings");
+          console.log("Verified isolated database and disabled paid integrations; no secret bindings");
+          JS
+      - name: Verify recipe revision and login page over HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in {1..10}; do
+            if curl -fsS --max-time 10 "$RECIPE_ORIGIN/recette-version.json?check=$GITHUB_RUN_ID-$i" -o "$RUNNER_TEMP/recipe-version.json" &&
+               cmp -s .output/public/recette-version.json "$RUNNER_TEMP/recipe-version.json" &&
+               curl -fsS --max-time 10 "$RECIPE_ORIGIN/auth?check=$GITHUB_RUN_ID-$i" -o "$RUNNER_TEMP/recipe-auth.html" &&
+               grep -aiq '<title>Connexion' "$RUNNER_TEMP/recipe-auth.html"; then
+              echo "RECIPE HTTPS VERIFIED: $RECIPE_ORIGIN/auth"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Recipe login page or deployed revision not verified"
+          exit 1
