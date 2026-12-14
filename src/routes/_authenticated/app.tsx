@@ -12,8 +12,9 @@ import { Plus, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "l
 import { isArchived, matchesSearch } from "@/lib/deadlines";
 import { supabase } from "@/integrations/supabase/client";
 import { ItemRemovalNotice } from "@/components/ItemRemovalNotice";
+import { isItemRemoved } from "@/lib/item-removal";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
-import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
+import { itemsQuery, allItemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ALERT_OPTIONS, ALERT_PRESETS, type AlertMode, warrantyReminderDate, warrantyEnd, firstYearReminderForItem, selectedAlertKeys, daysLeft, itemWarrantySummaries, WARRANTY_SUMMARY_STATUS, itemWarranties, type AlertKey } from "@/lib/warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
@@ -407,9 +408,13 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
 }
 
 function AppPage() {
-  const { data: allItems } = useSuspenseQuery(itemsQuery);
+  const { data: retainedItems } = useSuspenseQuery(allItemsQuery);
+  const allItems = retainedItems.filter((item) => !isItemRemoved(item));
+  const removedItems = retainedItems.filter(isItemRemoved);
   const { data: household } = useSuspenseQuery(householdQuery);
   const me = useUserId();
+  const qc = useQueryClient();
+  const refreshItems = async () => { await qc.invalidateQueries({ queryKey: ["items"] }); };
   const [cat, setCat] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [quick, setQuick] = useState<QuickFilter>("tous");
@@ -445,7 +450,7 @@ function AppPage() {
                     </p>
                   </div>
                   {(() => { const c = itemCoverage(i, today); return c.status && <StatusBadge value={c.status} />; })()}
-                  <ItemRemovalNotice name={i.name} />
+                  <ItemRemovalNotice name={i.name} item={i} actorId={me} onChanged={refreshItems} />
                 </div>
                 <div className="mt-2 space-y-1 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2">
                   {itemWarrantySummaries(i, today).map((w) => {
@@ -477,9 +482,14 @@ function AppPage() {
           {household && <p className="mt-2 font-serif text-base italic text-foreground/75">Vos biens comptent. Gardez-en la preuve.</p>}
           {household && <p className="mt-1 text-sm text-muted-foreground">Partagé avec {household.members.length} personne(s)</p>}
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
+        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", retainedItems.length)} /></div>
       </div>
-      {allItems.length > 0 && <div className="mt-4 space-y-3"><DocumentLibrary /><DocumentBackup items={allItems} /><InsuranceExport items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports plan={household?.plan ?? "gratuit"} /></div>}
+      {retainedItems.length > 0 && <div className="mt-4 space-y-3"><DocumentLibrary /><DocumentBackup items={retainedItems} />{allItems.length > 0 && <InsuranceExport items={allItems} plan={household?.plan ?? "gratuit"} />}<TitaneExports plan={household?.plan ?? "gratuit"} /></div>}
+      {removedItems.length > 0 && <details className="mt-4 rounded-lg border bg-card p-3">
+        <summary className="cursor-pointer font-medium">Corbeille ({removedItems.length})</summary>
+        <p className="mt-2 text-xs text-muted-foreground">Les justificatifs restent dans la bibliothèque. Les fiches conservées comptent encore dans le quota gratuit ; aucune suppression définitive n’est effectuée ici.</p>
+        <ul className="mt-2 space-y-2">{removedItems.map((i) => <li key={i.id} className="flex items-center justify-between gap-2 rounded-md border p-2"><span className="min-w-0 break-words text-sm">{i.name}</span><ItemRemovalNotice name={i.name} item={i} actorId={me} onChanged={refreshItems} /></li>)}</ul>
+      </details>}
       {allItems.length > 0 && (
         <div className="mt-4 rounded-lg border bg-card p-4">
           <p className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground"><ShieldCheck className="size-4 text-primary" aria-hidden /> Valeur d’achat des biens sous garantie active</p>
@@ -558,7 +568,7 @@ function AppPage() {
             <p>Aucun objet ne correspond{query.trim() ? <> à « {query.trim()} »</> : null}{cat ? <> dans {cat}</> : null}{quick !== "tous" ? <> avec le filtre « {QUICK_FILTERS.find((q) => q.key === quick)?.label} »</> : null}.</p>
             <Button variant="outline" size="sm" className="mt-3" onClick={() => { setQuery(""); setCat(null); setQuick("tous"); }}>Effacer les filtres</Button>
           </div>
-        ) : <p className="mt-16 text-center text-muted-foreground">Aucun objet pour l'instant. Ajoutez votre premier achat.</p>
+        ) : <p className="mt-16 text-center text-muted-foreground">{removedItems.length > 0 ? "Aucune fiche active. Vous pouvez restaurer une fiche depuis la corbeille." : "Aucun objet pour l’instant. Ajoutez votre premier achat."}</p>
       ) : (
         <>
           <ul className="mt-5 space-y-2">{activeItems.map(renderItem)}</ul>

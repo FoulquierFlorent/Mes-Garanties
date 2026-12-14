@@ -73,7 +73,7 @@ function CalendarPage() {
   if (showMaint) {
     const itemNames = new Map(items.map((i) => [i.id, i.name]));
     maintenance.forEach((m) => {
-      if (!m.next_date) return;
+      if (!m.next_date || !itemNames.has(m.item_id)) return;
       const ev: MaintEv = { id: m.id, itemId: m.item_id, itemName: itemNames.get(m.item_id) ?? "Objet", title: m.title, date: m.next_date, status: entryStatus(m, today) };
       maintMap.set(m.next_date, [...(maintMap.get(m.next_date) ?? []), ev]);
     });

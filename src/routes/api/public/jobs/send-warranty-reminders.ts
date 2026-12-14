@@ -34,9 +34,17 @@ export const Route = createFileRoute("/api/public/jobs/send-warranty-reminders")
             import("@/integrations/supabase/client.server"),
             import("@/lib/email-templates/send-email"),
           ]);
+          const readItems = () => supabaseAdmin.from("items").select("id, name, household_id, purchase_date, warranty_months, store_warranty_years, brand_warranty_years, constructor_warranty_years, extension_warranty_years, repair_warranty_years, warranty_details, repairs, alerts").not("household_id", "is", null);
+          const readActiveItems = async () => {
+            // Generated legacy types remain protected. Only a genuine SQL undefined-column
+            // error permits reading the old schema, which has no removal state at all.
+            const result = await readItems().is("removed_at" as never, null);
+            if (result.error?.code === "42703" && result.error.message.includes("removed_at")) return await readItems();
+            return result;
+          };
           const [{ data: members, error: membersError }, { data: items, error: itemsError }] = await Promise.all([
             supabaseAdmin.from("household_members").select("user_id, household_id, email, display_name, email_alert_lead").eq("email_alerts_enabled", true),
-            supabaseAdmin.from("items").select("id, name, household_id, purchase_date, warranty_months, store_warranty_years, brand_warranty_years, constructor_warranty_years, extension_warranty_years, repair_warranty_years, warranty_details, repairs, alerts").not("household_id", "is", null),
+            readActiveItems(),
           ]);
           if (membersError || itemsError) return json({ error: "read_failed" }, 500);
 
