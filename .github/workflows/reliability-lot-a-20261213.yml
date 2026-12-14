@@ -27,3 +27,58 @@ jobs:
         run: bunx --no-install tsc --noEmit
       - name: Build without deployment
         run: bun run build
+
+  removal-storage:
+    name: Recette finale retrait et fichiers (local)
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/fiabilite-lot-a-20261213' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/checkout@v4
+        with:
+          ref: 02e2e0e7f0405a7a1d771b6c394ce1b7aa5ba49e
+          path: schema-reference
+          persist-credentials: false
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.84.2
+      - name: Start exact disposable schema with candidate removal
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d "$RUNNER_TEMP/mg-removal.XXXXXX")"
+          printf '%s' "$lab" > "$RUNNER_TEMP/mg-removal-path"
+          cd "$lab"
+          supabase init
+          mkdir -p supabase/migrations
+          index=0
+          for file in "$GITHUB_WORKSPACE"/schema-reference/drizzle/migrations/*.sql; do
+            printf -v prefix '202601010000%02d' "$index"
+            cp "$file" "supabase/migrations/${prefix}_$(basename "$file")"
+            index=$((index+1))
+          done
+          test "$index" -eq 32
+          cp "$GITHUB_WORKSPACE/docs/lot-a-item-removal.sql" supabase/seed.sql
+          supabase start -x studio,mailpit,edge-runtime,imgproxy,logflare,vector,supavisor > "$RUNNER_TEMP/mg-removal-start.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/mg-removal-start.log" | sed -E 's/(eyJ[A-Za-z0-9._-]+)/[local-token]/g'; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/mg-removal-status.env" 2>/dev/null
+      - name: Actual JWTs, PDF and image bytes, concurrent upload and restore
+        env:
+          MG_LOCAL_ITEM_REMOVAL: "1"
+          REMOVAL_STATUS_PATH: ${{ runner.temp }}/mg-removal-status.env
+        run: bun experiments/item-removal-recipe/verify.mjs
+      - name: Destroy local fixture
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/mg-removal-path" ]; then
+            cd "$(cat "$RUNNER_TEMP/mg-removal-path")"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/mg-removal-status.env" "$RUNNER_TEMP/mg-removal-start.log"
