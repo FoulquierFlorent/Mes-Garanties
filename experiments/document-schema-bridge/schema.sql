@@ -140,7 +140,7 @@ DECLARE i public.items%ROWTYPE; d mg_document_bridge.documents%ROWTYPE;
 BEGIN
   IF p_actor IS NULL OR p_document IS NULL OR p_item IS NULL THEN RETURN false; END IF;
   SELECT * INTO i FROM public.items WHERE id=p_item FOR UPDATE;
-  IF NOT FOUND OR i.household_id IS DISTINCT FROM p_household THEN RETURN false; END IF;
+  IF NOT FOUND OR i.household_id IS DISTINCT FROM p_household OR i.bridge_trashed_at IS NOT NULL THEN RETURN false; END IF;
   SELECT * INTO d FROM mg_document_bridge.documents WHERE id=p_document FOR SHARE;
   IF NOT FOUND OR d.trashed_at IS NOT NULL OR d.household_id IS DISTINCT FROM p_household
     OR i.bridge_scope_key<>d.scope_key
@@ -219,13 +219,19 @@ GRANT EXECUTE ON FUNCTION mg_document_bridge.inspect_legacy_erasure_blockers(uui
 -- explicitly managed synthetic rows reject writes by older clients.
 ALTER TABLE public.items ADD COLUMN bridge_edit_revision bigint NOT NULL DEFAULT 0
   CHECK(bridge_edit_revision BETWEEN 0 AND 9007199254740991),
-  ADD COLUMN bridge_managed_edits boolean NOT NULL DEFAULT false;
+  ADD COLUMN bridge_managed_edits boolean NOT NULL DEFAULT false,
+  ADD COLUMN bridge_trashed_at timestamptz,
+  ADD COLUMN bridge_possession text NOT NULL DEFAULT 'unspecified' CHECK(bridge_possession IN ('unspecified','in_possession','sold','donated','discarded','returned')),
+  ADD COLUMN bridge_possession_date date,
+  ADD CONSTRAINT bridge_possession_date_valid CHECK(bridge_possession_date IS NULL OR (bridge_possession<>'unspecified' AND bridge_possession_date BETWEEN date '1000-01-01' AND date '9999-12-31')),
+  ADD CONSTRAINT bridge_managed_lifecycle CHECK(bridge_managed_edits OR (bridge_trashed_at IS NULL AND bridge_possession='unspecified' AND bridge_possession_date IS NULL));
 
 CREATE FUNCTION mg_document_bridge.guard_item_edit_revision()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $rev$
 BEGIN
   IF TG_OP='INSERT' THEN
-    IF NEW.bridge_managed_edits OR NEW.bridge_edit_revision<>0 THEN
+    IF NEW.bridge_managed_edits OR NEW.bridge_edit_revision<>0 OR NEW.bridge_trashed_at IS NOT NULL
+      OR NEW.bridge_possession<>'unspecified' OR NEW.bridge_possession_date IS NOT NULL THEN
       RAISE EXCEPTION 'item_edit_revision_server_owned' USING ERRCODE='42501';
     END IF;
     RETURN NEW;
@@ -239,6 +245,10 @@ BEGIN
   IF NEW.bridge_edit_revision IS DISTINCT FROM OLD.bridge_edit_revision THEN
     RAISE EXCEPTION 'item_edit_revision_server_owned' USING ERRCODE='42501';
   END IF;
+  IF (NEW.bridge_trashed_at IS DISTINCT FROM OLD.bridge_trashed_at OR NEW.bridge_possession IS DISTINCT FROM OLD.bridge_possession
+    OR NEW.bridge_possession_date IS DISTINCT FROM OLD.bridge_possession_date) AND current_user<>'service_role' THEN
+    RAISE EXCEPTION 'item_lifecycle_server_owned' USING ERRCODE='42501';
+  END IF;
   NEW.bridge_edit_revision:=OLD.bridge_edit_revision+1;
   RETURN NEW;
 END $rev$;
@@ -251,7 +261,7 @@ CREATE TABLE mg_document_bridge.item_edit_history(
   item_id uuid NOT NULL REFERENCES public.items(id) ON DELETE RESTRICT,
   revision bigint NOT NULL CHECK(revision>0),
   actor_id uuid NOT NULL,
-  action text NOT NULL CHECK(action IN ('commercial_terms','warranty_metadata','repair_added','repair_edited','repair_removed')),
+  action text NOT NULL CHECK(action IN ('commercial_terms','warranty_metadata','repair_added','repair_edited','repair_removed','item_trashed','item_restored','possession_changed')),
   changed_keys text[] NOT NULL CHECK(cardinality(changed_keys) BETWEEN 1 AND 10),
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY(item_id,revision)
@@ -275,7 +285,7 @@ BEGIN
   IF p_actor IS NULL OR p_item IS NULL OR p_owner IS NULL OR p_revision IS NULL
     OR p_revision<0 OR p_revision>=9007199254740991 THEN RETURN NULL; END IF;
   SELECT * INTO i FROM public.items WHERE id=p_item FOR UPDATE;
-  IF NOT FOUND OR NOT i.bridge_managed_edits OR i.user_id IS DISTINCT FROM p_owner
+  IF NOT FOUND OR NOT i.bridge_managed_edits OR i.bridge_trashed_at IS NOT NULL OR i.user_id IS DISTINCT FROM p_owner
     OR i.household_id IS DISTINCT FROM p_household OR i.bridge_edit_revision<>p_revision
     OR NOT mg_document_bridge.lock_manage_scope(p_actor,i.user_id,i.household_id)
     THEN RETURN NULL; END IF;
@@ -377,7 +387,7 @@ BEGIN
                 ELSE ARRAY['provider','start_date','conditions'] END;
   FOR e IN SELECT key,value FROM jsonb_each(p_changes) ORDER BY key LOOP
     IF NOT (e.key=ANY(allowed)) OR jsonb_typeof(e.value) IS DISTINCT FROM 'string'
-      OR length(e.value#>>'{}')>CASE WHEN e.key='conditions' THEN 8000 ELSE 255 END THEN RETURN NULL; END IF;
+      OR length(e.value#>>'{}')>(CASE WHEN e.key='conditions' THEN 8000 ELSE 255 END) THEN RETURN NULL; END IF;
     IF e.key IN ('start_date','end_date') AND e.value#>>'{}'<>'' AND
       mg_document_bridge.valid_civil_date(e.value#>>'{}') IS DISTINCT FROM true THEN RETURN NULL; END IF;
     IF e.key='start_date' AND p_section<>'damage_theft_insurance' AND terms?p_section THEN RETURN NULL; END IF;
@@ -496,5 +506,104 @@ GRANT EXECUTE ON FUNCTION mg_document_bridge.lock_edit_item(uuid,uuid,uuid,uuid,
   mg_document_bridge.save_actual_commercial_terms(uuid,uuid,uuid,uuid,bigint,jsonb),
   mg_document_bridge.save_actual_warranty_metadata(uuid,uuid,uuid,uuid,bigint,text,jsonb),
   mg_document_bridge.save_actual_repair(uuid,uuid,uuid,uuid,bigint,text,text,jsonb) TO service_role;
+
+
+-- LAB ONLY. Actual object lifecycle, separate from guarantee expiration
+-- and the existing SAV return_status. Never delete or move an original.
+-- Older clients retain their original reads; new candidate reads filter
+-- trash explicitly. No production activation is implied.
+CREATE FUNCTION mg_document_bridge.prevent_managed_item_delete()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $life$
+BEGIN
+  IF OLD.bridge_managed_edits THEN
+    RAISE EXCEPTION 'managed_item_requires_reversible_removal' USING ERRCODE='42501';
+  END IF;
+  RETURN OLD;
+END $life$;
+CREATE TRIGGER z_bridge_prevent_managed_item_delete BEFORE DELETE ON public.items
+ FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.prevent_managed_item_delete();
+REVOKE EXECUTE ON FUNCTION mg_document_bridge.prevent_managed_item_delete() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.prevent_managed_item_delete() TO service_role;
+
+-- An old client cannot mutate an existing managed item's old file folders.
+-- Reads remain available under existing RLS; untracked items retain existing
+-- writes. These restrictive policies do not grant any additional access.
+-- Marking/cutover still requires a write freeze: checks here do not cover a
+-- request already underway at the instant of management activation.
+CREATE POLICY bridge_legacy_storage_insert_guard ON storage.objects AS RESTRICTIVE FOR INSERT TO authenticated
+ WITH CHECK(bucket_id NOT IN ('receipts','item-photos') OR NOT EXISTS(
+  SELECT 1 FROM public.items i WHERE i.id=public.safe_uuid((storage.foldername(storage.objects.name))[1]) AND i.bridge_managed_edits));
+CREATE POLICY bridge_legacy_storage_delete_guard ON storage.objects AS RESTRICTIVE FOR DELETE TO authenticated
+ USING(bucket_id NOT IN ('receipts','item-photos') OR NOT EXISTS(
+  SELECT 1 FROM public.items i WHERE i.id=public.safe_uuid((storage.foldername(storage.objects.name))[1]) AND i.bridge_managed_edits));
+CREATE POLICY bridge_legacy_storage_update_guard ON storage.objects AS RESTRICTIVE FOR UPDATE TO authenticated
+ USING(bucket_id NOT IN ('receipts','item-photos') OR NOT EXISTS(
+  SELECT 1 FROM public.items i WHERE i.id=public.safe_uuid((storage.foldername(storage.objects.name))[1]) AND i.bridge_managed_edits))
+ WITH CHECK(bucket_id NOT IN ('receipts','item-photos') OR NOT EXISTS(
+  SELECT 1 FROM public.items i WHERE i.id=public.safe_uuid((storage.foldername(storage.objects.name))[1]) AND i.bridge_managed_edits));
+
+ALTER POLICY bridge_link_read ON mg_document_bridge.links
+ USING(EXISTS(SELECT 1 FROM mg_document_bridge.documents d JOIN public.items i ON i.id=links.item_id
+   WHERE d.id=links.document_id AND d.scope_key=links.scope_key AND i.bridge_scope_key=links.scope_key
+   AND d.trashed_at IS NULL AND i.bridge_trashed_at IS NULL));
+CREATE VIEW mg_document_bridge.active_items WITH(security_invoker=true) AS
+ SELECT i.id,i.name,i.household_id,i.bridge_edit_revision,i.bridge_possession,i.bridge_possession_date,
+   mg_document_bridge.can_manage_scope(i.user_id,i.household_id) AS can_manage
+ FROM public.items i WHERE i.bridge_trashed_at IS NULL;
+CREATE VIEW mg_document_bridge.item_trash WITH(security_invoker=true) AS
+ SELECT i.id,i.name,i.household_id,i.bridge_edit_revision AS revision,i.bridge_trashed_at AS trashed_at
+ FROM public.items i WHERE i.bridge_managed_edits AND i.bridge_trashed_at IS NOT NULL
+ AND mg_document_bridge.can_manage_scope(i.user_id,i.household_id);
+REVOKE ALL ON mg_document_bridge.active_items,mg_document_bridge.item_trash FROM PUBLIC,anon,authenticated;
+GRANT SELECT ON mg_document_bridge.active_items,mg_document_bridge.item_trash TO authenticated,service_role;
+
+CREATE FUNCTION mg_document_bridge.change_actual_item_state(
+ p_actor uuid,p_item uuid,p_household uuid,p_revision bigint,p_expected_trash timestamptz,p_trash boolean
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $life$
+DECLARE i public.items%ROWTYPE; saved public.items%ROWTYPE;
+BEGIN
+  IF p_actor IS NULL OR p_item IS NULL OR p_revision IS NULL OR p_revision<0
+    OR p_revision>=9007199254740991 OR p_trash IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO i FROM public.items WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR NOT i.bridge_managed_edits OR i.household_id IS DISTINCT FROM p_household
+    OR i.bridge_edit_revision<>p_revision OR i.bridge_trashed_at IS DISTINCT FROM p_expected_trash
+    OR (p_trash AND i.bridge_trashed_at IS NOT NULL) OR (NOT p_trash AND i.bridge_trashed_at IS NULL)
+    OR NOT mg_document_bridge.lock_manage_scope(p_actor,i.user_id,i.household_id) THEN RETURN NULL; END IF;
+  UPDATE public.items SET bridge_trashed_at=CASE WHEN p_trash THEN clock_timestamp() ELSE NULL END
+    WHERE id=i.id AND bridge_edit_revision=p_revision RETURNING * INTO saved;
+  IF NOT FOUND OR saved.bridge_edit_revision<>p_revision+1 THEN RAISE EXCEPTION 'Revision not confirmed'; END IF;
+  INSERT INTO mg_document_bridge.item_edit_history(item_id,revision,actor_id,action,changed_keys)
+    VALUES(i.id,saved.bridge_edit_revision,p_actor,CASE WHEN p_trash THEN 'item_trashed' ELSE 'item_restored' END,ARRAY['trash']);
+  RETURN jsonb_build_object('status',CASE WHEN p_trash THEN 'trashed' ELSE 'restored' END,
+    'id',i.id,'revision',saved.bridge_edit_revision,'trashedAt',saved.bridge_trashed_at);
+END $life$;
+
+-- A declared change of possession does not delete the item, alter its
+-- purchase value, SAV/refund status, warranty or reminders, change ownership,
+-- share documents, or assert that a warranty transfers to the new buyer.
+CREATE FUNCTION mg_document_bridge.set_actual_possession(
+ p_actor uuid,p_item uuid,p_owner uuid,p_household uuid,p_revision bigint,p_possession text,p_date text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $life$
+DECLARE i public.items%ROWTYPE; saved public.items%ROWTYPE; declared_date date;
+BEGIN
+  IF p_possession IS NULL OR p_possession NOT IN ('unspecified','in_possession','sold','donated','discarded','returned') THEN RETURN NULL; END IF;
+  IF p_date IS NOT NULL THEN
+    IF p_possession='unspecified' OR mg_document_bridge.valid_civil_date(p_date) IS DISTINCT FROM true THEN RETURN NULL; END IF;
+    declared_date:=p_date::date;
+    IF declared_date>(clock_timestamp() AT TIME ZONE 'Europe/Paris')::date THEN RETURN NULL; END IF;
+  END IF;
+  i:=mg_document_bridge.lock_edit_item(p_actor,p_item,p_owner,p_household,p_revision);
+  IF i.id IS NULL OR (i.bridge_possession=p_possession AND i.bridge_possession_date IS NOT DISTINCT FROM declared_date) THEN RETURN NULL; END IF;
+  UPDATE public.items SET bridge_possession=p_possession,bridge_possession_date=declared_date
+    WHERE id=i.id AND bridge_edit_revision=p_revision RETURNING * INTO saved;
+  IF NOT FOUND OR saved.bridge_edit_revision<>p_revision+1 THEN RAISE EXCEPTION 'Revision not confirmed'; END IF;
+  INSERT INTO mg_document_bridge.item_edit_history(item_id,revision,actor_id,action,changed_keys)
+    VALUES(i.id,saved.bridge_edit_revision,p_actor,'possession_changed',ARRAY['possession']);
+  RETURN jsonb_build_object('status','saved','id',i.id,'revision',saved.bridge_edit_revision);
+END $life$;
+REVOKE ALL ON FUNCTION mg_document_bridge.change_actual_item_state(uuid,uuid,uuid,bigint,timestamptz,boolean),
+ mg_document_bridge.set_actual_possession(uuid,uuid,uuid,uuid,bigint,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.change_actual_item_state(uuid,uuid,uuid,bigint,timestamptz,boolean),
+ mg_document_bridge.set_actual_possession(uuid,uuid,uuid,uuid,bigint,text,text) TO service_role;
 
 NOTIFY pgrst,'reload schema';

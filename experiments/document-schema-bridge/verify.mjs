@@ -153,8 +153,16 @@ async function transition(request,token,signal){
   return ok(await db.rpc("change_document_state",{p_actor:verified.id,p_document:request.id,
     p_household:request.householdId,p_revision:request.revision,p_expected_trash:request.expectedTrash,p_trash:request.trash}),"document lifecycle");
 }
+async function itemTransition(request,token,signal){
+  signal.throwIfAborted();
+  const verified=ok(await service.auth.getUser(token),"verify current item lifecycle actor").user;
+  signal.throwIfAborted();
+  if(!verified?.id)return null;
+  return ok(await db.rpc("change_actual_item_state",{p_actor:verified.id,p_item:request.id,
+    p_household:request.householdId,p_revision:request.revision,p_expected_trash:request.expectedTrash,p_trash:request.trash}),"item lifecycle");
+}
 function library(user,householdId,pageSize=30){
-  return createActualSchemaLibrary({api,anonKey:config.ANON_KEY,accessToken:user.token,expectedUserId:user.id,householdId,transition,pageSize});
+  return createActualSchemaLibrary({api,anonKey:config.ANON_KEY,accessToken:user.token,expectedUserId:user.id,householdId,transition,itemTransition,pageSize});
 }
 const family=library(a,H),member=library(b,H),otherMember=library(c,H),personal=library(b,null),outside=library(d,K);
 const familyPage=await family.list(null,sig()),familyDoc=familyPage.entries.find(x=>x.id===dh);
@@ -292,6 +300,61 @@ check((await rows(d.client,"mg_document_bridge","item_edit_history")).length===0
 check((await b.client.schema("mg_document_bridge").from("item_edit_history").insert({item_id:IH,revision:9999,actor_id:a.id,action:"commercial_terms",changed_keys:["base"]})).error!==null,"clients cannot forge journal events");
 check((await rows(service,"public","items",IH))[0].bridge_edit_revision===editRevision,"refused requests do not advance actual revision");
 
+// Object possession is distinct from warranty expiration, SAV and trash.
+const beforePossession=(await rows(service,"public","items",IH))[0];
+check(beforePossession.bridge_possession==="unspecified","old data never assumes current possession or disposal");
+check(await checkedEdit(b,"set_actual_possession",{p_possession:"sold",p_date:"9999-01-01"})===null,"future declared disposal refused");
+check(await checkedEdit(b,"set_actual_possession",{p_possession:"sold",p_date:"2026-02-31"})===null,"invalid declared disposal date refused");
+check(await checkedEdit(c,"set_actual_possession",{p_possession:"donated",p_date:null})===null,"non-manager cannot declare possession change");
+const possession=await checkedEdit(b,"set_actual_possession",{p_possession:"sold",p_date:"2026-01-01"});
+assert.equal(possession?.revision,editRevision+1);
+editRevision=possession.revision;
+const sold=(await rows(service,"public","items",IH))[0];
+check(sold.bridge_possession==="sold"&&sold.bridge_possession_date==="2026-01-01"&&sold.return_status===beforePossession.return_status&&sold.price===beforePossession.price&&sold.user_id===beforePossession.user_id&&sold.household_id===H&&JSON.stringify(sold.warranty_details)===JSON.stringify(beforePossession.warranty_details),"possession declaration never transfers rights, changes price, SAV or warranties");
+check((await rows(b.client,"mg_document_bridge","active_items",IH))[0]?.bridge_possession==="sold","sold item remains discoverable with original documentation");
+check((await b.client.from("items").delete().eq("id",IH)).error?.code==="42501","old client cannot physically delete managed object");
+const unlinkedItem=randomUUID();
+ok(await pub("items").insert({id:unlinkedItem,user_id:b.id,household_id:null,name:"Fiche personnelle fictive",purchase_date:date}),"unlinked managed fixture");
+ok(await pub("items").update({bridge_managed_edits:true}).eq("id",unlinkedItem),"mark unlinked fixture managed");
+check((await b.client.from("items").delete().eq("id",unlinkedItem)).error?.code==="42501","even a managed object without documents cannot be physically deleted by old client");
+check((await b.client.from("items").update({bridge_possession:"sold"}).eq("id",IP)).error?.code==="42501","old client cannot write lifecycle fields of an unmanaged item");
+check((await b.client.storage.from("receipts").upload(IH+"/new-fictif.pdf",original,{contentType:"application/pdf",upsert:false})).error!==null,"legacy upload into a managed folder denied");
+await b.client.storage.from("receipts").remove([oldPath]);
+check((await bytes(service,"receipts",oldPath))?.equals(original),"legacy client delete cannot remove managed source original");
+check((await bytes(b.client,"receipts",oldPath))?.equals(original),"legacy read still available while managed writes are stopped");
+check((await b.client.schema("mg_document_bridge").rpc("change_actual_item_state",{p_actor:a.id,p_item:IH,p_household:H,p_revision:editRevision,p_expected_trash:null,p_trash:true})).error!==null,"client cannot invoke privileged object trash");
+check((await otherMember.trashItem({id:IH,revision:editRevision,confirmed:true},sig())).status==="denied","ordinary member cannot trash another owner's managed item");
+check((await personal.trashItem({id:IH,revision:editRevision,confirmed:true},sig())).status==="denied","wrong selected space cannot trash item");
+check((await member.trashItem({id:IH,revision:editRevision,confirmed:false},sig())).status==="denied","object trash requires explicit confirmation");
+const itemRace=await Promise.all([
+  member.trashItem({id:IH,revision:editRevision,confirmed:true},sig()),
+  family.trashItem({id:IH,revision:editRevision,confirmed:true},sig())
+]);
+check(itemRace.filter(r=>r.status==="trashed").length===1,"two concurrent item removals produce one reversible transition");
+const itemTrashReceipt=itemRace.find(r=>r.status==="trashed");
+editRevision=itemTrashReceipt.revision;
+check((await rows(b.client,"mg_document_bridge","active_items",IH)).length===0,"trashed object hidden from candidate active list");
+const itemTrashEntry=(await family.listTrash(sig())).entries.find(r=>r.kind==="item"&&r.id===IH);
+assert.ok(itemTrashEntry);
+check(itemTrashEntry.revision===editRevision&&itemTrashEntry.trashedAt===itemTrashReceipt.trashedAt,"unified trash lists actual object and exact revision");
+check(!(await otherMember.listTrash(sig())).entries.some(r=>r.kind==="item"&&r.id===IH),"trash list hides item from non-managers");
+check((await family.list(null,sig())).entries.find(x=>x.id===dh)?.visibleLinks===1,"object trash hides only its active association, not the independent original");
+check((await bytes(a.client,"mg-bridge-originals","documents/"+dh))?.equals(original)&&(await bytes(service,"receipts",oldPath))?.equals(original),"object trash retains original and historical receipt bytes");
+check(await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{provider:"Interdit en corbeille"}})===null,"trashed item cannot be edited");
+check(await link(a,dh,IH,H)===false,"trashed item cannot accept new link");
+check((await personal.restore(itemTrashEntry,sig())).status==="not_available","personal trash cannot restore household item");
+check((await family.restore({...itemTrashEntry,revision:editRevision-1},sig())).status==="not_available","stale revision cannot restore item");
+check((await family.restore({...itemTrashEntry,trashedAt:"2000-01-01T00:00:00Z"},sig())).status==="not_available","wrong original trash timestamp cannot restore item");
+const restoredItem=await family.restore(itemTrashEntry,sig());
+check(restoredItem.status==="restored"&&restoredItem.revision===editRevision+1,"unified trash restores exact managed item");
+editRevision=restoredItem.revision;
+const itemAfter=(await rows(service,"public","items",IH))[0];
+check(itemAfter.bridge_trashed_at===null&&itemAfter.bridge_possession==="sold"&&JSON.stringify(itemAfter.warranty_details)===JSON.stringify(sold.warranty_details),"restore keeps declared possession and warranty metadata");
+check((await family.list(null,sig())).entries.find(x=>x.id===dh)?.visibleLinks===2,"restoring actual item revives original association");
+check((await family.trashItem({id:IH,revision:editRevision-2,confirmed:true},sig())).status==="denied","old active revision cannot remove restored item");
+check((await rows(a.client,"mg_document_bridge","item_edit_history")).filter(r=>r.item_id===IH).length===10,"one journal event for possession, trash and restoration");
+
+
 ok(await pub("household_members").delete().eq("household_id",H).eq("user_id",b.id),"revoke original uploader membership");
 check((await rows(b.client,"public","items",IH)).length===0&&await bytes(b.client,"receipts",oldPath)===null,"legacy item and receipt access lost after membership revocation");
 await assert.rejects(member.list(null,sig()));
@@ -302,6 +365,8 @@ check((await family.list(null,sig())).entries.some(x=>x.id===dh),"current househ
 check(await link(b,dh,IH,H)===false,"revoked uploader cannot create link using old session");
 check(await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{provider:"Interdit"}})===null,"revoked uploader cannot commit a previously opened managed edit");
 check((await rows(b.client,"mg_document_bridge","item_edit_history")).length===0,"revoked uploader loses access to item edit journal");
+await assert.rejects(member.trashItem({id:IH,revision:editRevision,confirmed:true},sig()));
+check(true,"revoked member cannot remove previously visible object");
 ok(await pub("household_members").delete().eq("household_id",H).eq("user_id",a.id),"revoke original household creator membership");
 await assert.rejects(family.list(null,sig()));
 check(await bytes(a.client,"mg-bridge-originals","documents/"+freeStanding)===null,"creator status cannot bypass revoked membership");

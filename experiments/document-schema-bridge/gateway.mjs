@@ -5,7 +5,7 @@ import {createClient} from "@supabase/supabase-js";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
 import {projectIndependentPage} from "../../src/lib/independent-library.ts";
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-export function createActualSchemaLibrary({api,anonKey,accessToken,expectedUserId,householdId,transition,pageSize=30}){
+export function createActualSchemaLibrary({api,anonKey,accessToken,expectedUserId,householdId,transition,itemTransition,pageSize=30}){
   if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_SCHEMA_BRIDGE!=="1"||
     !/^http:\/\/(?:127\.0\.0\.1|localhost):54321\/?$/.test(api))throw Error("Disposable loopback bridge required");
   if((householdId!==null&&!uuid.test(householdId))||!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>100)throw Error("Invalid scope/page");
@@ -39,7 +39,9 @@ export function createActualSchemaLibrary({api,anonKey,accessToken,expectedUserI
     await check(signal);
     if(entry.confirmed!==true||!uuid.test(entry.id)||!Number.isSafeInteger(entry.revision)||entry.revision<0||
        entry.revision>=Number.MAX_SAFE_INTEGER||(!toTrash&&!Number.isFinite(Date.parse(entry.trashedAt))))return {status:"denied"};
-    const r=await transition({id:entry.id,householdId,revision:entry.revision,expectedTrash:toTrash?null:entry.trashedAt,trash:toTrash},accessToken,signal);
+    const mutate=entry.kind==='item'?itemTransition:transition;
+    if(typeof mutate!=='function')return {status:'denied'};
+    const r=await mutate({id:entry.id,householdId,revision:entry.revision,expectedTrash:toTrash?null:entry.trashedAt,trash:toTrash},accessToken,signal);
     signal.throwIfAborted();
     await check(signal);
     if(!r||r.id!==entry.id||r.revision!==entry.revision+1||
@@ -74,24 +76,32 @@ export function createActualSchemaLibrary({api,anonKey,accessToken,expectedUserI
       if(after.sha256!==before.sha256||after.byte_size!==before.byte_size||after.media_type!==before.media_type||after.original_name!==before.original_name)throw Error("Original changed");
       return new Blob([bytes],{type:before.media_type});
     },
-    trash:(entry,signal)=>change(entry,true,signal),
+    trash:(entry,signal)=>change({...entry,kind:'document'},true,signal),
+    trashItem:(entry,signal)=>change({...entry,kind:'item'},true,signal),
     async listTrash(signal){
       await check(signal);
-      const r=await scope(db.from("trash").select("id,original_name,household_id,lifecycle_revision,trashed_at").order("id").limit(101)).abortSignal(signal);
+      const [documents,items]=await Promise.all([
+        scope(db.from("trash").select("id,original_name,household_id,lifecycle_revision,trashed_at").order("id").limit(101)).abortSignal(signal),
+        scope(db.from("item_trash").select("id,name,household_id,revision,trashed_at").order("id").limit(101)).abortSignal(signal)
+      ]);
       signal.throwIfAborted();
-      if(r.error||!Array.isArray(r.data))throw Error("Trash unavailable");
+      if(documents.error||items.error||!Array.isArray(documents.data)||!Array.isArray(items.data))throw Error("Trash unavailable");
       await check(signal);
-      const entries=r.data.slice(0,100).map(row=>{
-        if(row.household_id!==householdId||!uuid.test(row.id)||typeof row.original_name!=="string"||
-          !Number.isSafeInteger(row.lifecycle_revision)||row.lifecycle_revision<1||!Number.isFinite(Date.parse(row.trashed_at)))throw Error("Invalid trash row");
-        return {id:row.id,kind:"document",name:row.original_name,shared:householdId!==null,revision:row.lifecycle_revision,trashedAt:row.trashed_at};
-      });
-      return {entries,complete:r.data.length<=100};
+      const project=(row,kind)=>{
+        const revision=kind==="item"?row.revision:row.lifecycle_revision;
+        const name=kind==="item"?row.name:row.original_name;
+        if(row.household_id!==householdId||!uuid.test(row.id)||typeof name!=="string"||
+          !Number.isSafeInteger(revision)||revision<1||!Number.isFinite(Date.parse(row.trashed_at)))throw Error("Invalid trash row");
+        return {id:row.id,kind,name,shared:householdId!==null,revision,trashedAt:row.trashed_at};
+      };
+      const entries=[...documents.data.map(row=>project(row,"document")),...items.data.map(row=>project(row,"item"))]
+        .sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
+      return {entries:entries.slice(0,100),complete:entries.length<=100};
     },
     async restore(entry,signal){
-      if(entry.kind!=="document")return {status:"not_available"};
+      if(entry.kind!=="document"&&entry.kind!=="item")return {status:"not_available"};
       const r=await change({...entry,confirmed:true},false,signal);
-      return r.status==="restored"?{status:"restored",id:r.id,kind:"document",revision:r.revision,trashedAt:null}:{status:"not_available"};
+      return r.status==="restored"?{status:"restored",id:r.id,kind:entry.kind,revision:r.revision,trashedAt:null}:{status:"not_available"};
     }
   };
 }
