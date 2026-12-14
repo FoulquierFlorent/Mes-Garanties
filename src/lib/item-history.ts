@@ -10,6 +10,7 @@ const labels: Record<string,string> = {
   repair_added:"Réparation ajoutée",repair_edited:"Réparation modifiée",repair_removed:"Réparation retirée",
   document_attached:"Justificatif associé",document_detached:"Association de justificatif retirée",
   item_trashed:"Objet mis à la corbeille",item_restored:"Objet restauré",
+  possession_changed:"Situation du bien modifiée",warranty_metadata:"Informations de garantie ou d’assurance modifiées",
 };
 const price = (value: unknown) => value === null ? "Non renseigné" : typeof value === "number" && Number.isFinite(value) && value>=0 ? new Intl.NumberFormat("fr-FR",{style:"currency",currency:"EUR"}).format(value) : "À vérifier";
 const date = (value: unknown) => value===null?"Non renseignée":isCivilDate(value)?value.split("-").reverse().join("/"):"À vérifier";
@@ -28,7 +29,14 @@ function term(value: unknown):string {
 function change(value:unknown):JournalChange|null {
   if(!record(value)||typeof value["key"]!=="string")return null;
   const key=value["key"];
-  if(keys.has(key))return {key,label:WARRANTY_LABELS[key as "store"|"brand"|"constructor"|"extension"|"repair"],before:term(value["before"]),after:term(value["after"])};
+  if(keys.has(key)){
+    const label=WARRANTY_LABELS[key as "store"|"brand"|"constructor"|"extension"|"repair"];
+    // The actual-schema journal deliberately records only the category.
+    // Do not invent before/after values when the journal has no such values.
+    if(value["changed"]===true&&!Object.prototype.hasOwnProperty.call(value,"before")&&!Object.prototype.hasOwnProperty.call(value,"after"))
+      return {key,label:label+" modifiée"};
+    return {key,label,before:term(value["before"]),after:term(value["after"])};
+  }
   if(!Object.prototype.hasOwnProperty.call(labels,key))return {key:"unknown",label:"Autre modification"};
   const label=labels[key]!;
   if(key==="price")return {key,label,before:price(value["before"]),after:price(value["after"])};

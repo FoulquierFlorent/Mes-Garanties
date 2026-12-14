@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import {createClient} from "@supabase/supabase-js";
 import {PDFDocument} from "pdf-lib";
 import {createActualSchemaLibrary} from "./gateway.mjs";
+import {createActualManagedItem} from "./managed-item-gateway.mjs";
+import {saveManagedCommercial} from "../../src/lib/managed-item.ts";
+import {projectHistoryPage} from "../../src/lib/item-history.ts";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
 import {planAccountDeletion} from "../../src/lib/account-deletion.ts";
 if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_SCHEMA_BRIDGE!=="1"||!process.env.BRIDGE_STATUS_PATH)throw Error("Disposable schema bridge only");
@@ -354,6 +357,64 @@ check((await family.list(null,sig())).entries.find(x=>x.id===dh)?.visibleLinks==
 check((await family.trashItem({id:IH,revision:editRevision-2,confirmed:true},sig())).status==="denied","old active revision cannot remove restored item");
 check((await rows(a.client,"mg_document_bridge","item_edit_history")).filter(r=>r.item_id===IH).length===10,"one journal event for possession, trash and restoration");
 
+// Actual UI adapter contract: one bound item, account and scope. The service
+// callback derives actor from a real JWT and has an explicit operation map.
+async function executeManaged(request,token,signal){
+  signal.throwIfAborted();
+  const verified=ok(await service.auth.getUser(token),"verified managed UI actor").user;
+  signal.throwIfAborted();
+  if(!verified?.id)return null;
+  const args={p_actor:verified.id,p_item:request.itemId,p_owner:request.ownerId,
+    p_household:request.householdId,p_revision:request.revision};
+  if(request.operation==="terms")return ok(await db.rpc("save_actual_commercial_terms",{...args,p_changes:request.changes}),"managed form terms");
+  if(request.operation==="possession")return ok(await db.rpc("set_actual_possession",{...args,p_possession:request.possession,p_date:request.date}),"managed form possession");
+  throw Error("Unsupported operation");
+}
+function managed(user,scope,selected=IH,historyLimit=100){
+  return createActualManagedItem({api,anonKey:config.ANON_KEY,accessToken:user.token,expectedUserId:user.id,
+    householdId:scope,itemId:selected,execute:executeManaged,library:library(user,scope),historyLimit});
+}
+const managedMember=managed(b,H),managedCreator=managed(a,H),managedReader=managed(c,H);
+const formBaseline=await managedMember.load(sig());
+assert.ok(formBaseline);
+check(formBaseline.id===IH&&formBaseline.revision===editRevision&&formBaseline.canManage&&formBaseline.possession==="sold","existing managed UI loads exact actual item revision and declared situation");
+check((await managedReader.load(sig()))?.canManage===false,"read-only member receives no editor capability");
+check(await managed(b,null).load(sig())===null&&await managed(b,H,IP).load(sig())===null,"managed UI cannot substitute another selected item or scope");
+await assert.rejects(managed(d,H).load(sig()));
+check(true,"foreign membership fails closed before managed item read");
+const customFormChange={extension:{mode:"date",startDate:"2026-01-01",endDate:"2027-01-01"}};
+const confirmedForm=await saveManagedCommercial(managedMember,formBaseline,customFormChange,sig());
+check(confirmedForm.status==="saved"&&confirmedForm.snapshot.revision===editRevision+1,"existing commercial form save contract succeeds against actual SQL transaction");
+editRevision=confirmedForm.snapshot.revision;
+check((await saveManagedCommercial(managedCreator,formBaseline,{repair:{mode:"unknown"}},sig())).status==="conflict","stale UI form cannot overwrite newer actual item revision");
+check(await managedReader.saveTerms({id:IH,revision:editRevision,changes:{repair:{mode:"unknown"}},confirmed:true},sig())===null,"read-only gateway cannot submit edited warranty");
+check(await managedMember.saveTerms({id:IH,revision:editRevision,changes:{repair:{mode:"unknown"}},confirmed:false},sig())===null,"managed gateway requires confirmation");
+check(await managedMember.saveTerms({id:IB,revision:editRevision,changes:{repair:{mode:"unknown"}},confirmed:true},sig())===null,"managed gateway rejects unrelated item ID");
+const possessionForm=await managedCreator.savePossession({id:IH,revision:editRevision,possession:"donated",date:null,confirmed:true},sig());
+check(possessionForm?.revision===editRevision+1&&possessionForm.possession==="donated"&&possessionForm.warranty_months===seeded.warranty_months,"managed possession form receives exact readback without rewriting legal warranty");
+editRevision=possessionForm.revision;
+const managedHistory=await managedMember.history.list(IH,sig());
+const projected=projectHistoryPage(managedHistory.rows,IH,managedHistory.complete);
+check(projected.complete&&projected.events.length===12&&projected.events[0].changes[0].label==="Situation du bien modifiée","existing history panel contract reads actual minimal journal");
+check(projected.events[1].changes[0].label==="Garantie d’extension modifiée"&&projected.events[1].changes[0].before===undefined&&projected.events[1].changes[0].after===undefined,"actual history never invents missing before-after values");
+check(!JSON.stringify(projected).includes("contrat-fictif")&&!JSON.stringify(projected).includes("Nouveau vendeur"),"managed journal display excludes contract text");
+const partialHistory=await managed(b,H,IH,1).history.list(IH,sig());
+check(!partialHistory.complete&&partialHistory.rows.length===1,"managed history reports bounded partial page");
+await assert.rejects(managedMember.history.list(IB,sig()));
+check(true,"managed history gateway cannot query another item ID");
+const panelTrash=await managedMember.trash({id:IH,revision:editRevision,confirmed:true},sig());
+check(panelTrash?.status==="trashed"&&panelTrash.revision===editRevision+1,"managed UI uses reversible actual item trash");
+editRevision=panelTrash.revision;
+check(await managedMember.load(sig())===null,"managed editor is unavailable while item is in trash");
+const trashFromPanel=(await managedMember.trashGateway.list(sig())).entries.find(e=>e.id===IH&&e.kind==="item");
+assert.ok(trashFromPanel);
+const panelRestore=await managedMember.trashGateway.restore(trashFromPanel,sig());
+check(panelRestore.status==="restored"&&panelRestore.revision===editRevision+1,"existing unified trash panel restores the same actual item");
+editRevision=panelRestore.revision;
+check((await managedMember.load(sig()))?.possession==="donated"&&(await managedMember.load(sig()))?.revision===editRevision,"restored UI preserves declared situation and revision");
+check((await bytes(service,"receipts",oldPath))?.equals(original)&&(await bytes(service,"mg-bridge-originals","documents/"+dh))?.equals(original),"managed UI save and trash retain both original copies");
+
+
 
 ok(await pub("household_members").delete().eq("household_id",H).eq("user_id",b.id),"revoke original uploader membership");
 check((await rows(b.client,"public","items",IH)).length===0&&await bytes(b.client,"receipts",oldPath)===null,"legacy item and receipt access lost after membership revocation");
@@ -367,6 +428,9 @@ check(await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{provider:"Inter
 check((await rows(b.client,"mg_document_bridge","item_edit_history")).length===0,"revoked uploader loses access to item edit journal");
 await assert.rejects(member.trashItem({id:IH,revision:editRevision,confirmed:true},sig()));
 check(true,"revoked member cannot remove previously visible object");
+await assert.rejects(managedMember.load(sig()));
+await assert.rejects(managedMember.history.list(IH,sig()));
+check(true,"managed item and history UI adapter deny previously authorized revoked user");
 ok(await pub("household_members").delete().eq("household_id",H).eq("user_id",a.id),"revoke original household creator membership");
 await assert.rejects(family.list(null,sig()));
 check(await bytes(a.client,"mg-bridge-originals","documents/"+freeStanding)===null,"creator status cannot bypass revoked membership");
