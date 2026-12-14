@@ -1,3 +1,4 @@
+import { parisConfigured } from "./paris-auth";
 import { lovable } from "@/integrations/lovable/index";
 import { isNativeApp, type AppPlatform } from "@/lib/platform";
 
@@ -35,6 +36,11 @@ export async function signInWithOAuthProvider(provider: OAuthProvider): Promise<
   if (isNativeApp() && (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === "ios") {
     const { signInWithIOSOAuth } = await import("@/lib/ios-oauth");
     return signInWithIOSOAuth(provider);
+  }
+  if (parisConfigured()) {
+    if (isNativeApp()) return { error: new Error("unsupported_native_redirect") };
+    const { beginParis } = await import("./paris-login");
+    return beginParis(provider);
   }
   if (isNativeApp() && nativeOAuthHandler) {
     const capPlatform = (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.();

@@ -1,3 +1,4 @@
+import { parisConfigured } from "./paris-auth";
 import { rememberAppleProviderRefreshToken } from "./apple-provider-session";
 import { registerPlugin, Capacitor } from "@capacitor/core";
 import { supabase } from "@/integrations/supabase/client";
@@ -39,6 +40,10 @@ export async function signInWithIOSOAuth(provider: OAuthProvider): Promise<OAuth
   active = true;
   try {
     const origin = window.location.origin;
+    if (parisConfigured()) {
+      const { beginParis } = await import("./paris-login");
+      return await beginParis(provider, options => IOSOAuth.authenticate(options));
+    }
     if (isStagingOrigin(origin)) {
       const { signInWithStagingIOSOAuth } = await import("@/lib/staging-ios-oauth");
       return await signInWithStagingIOSOAuth(provider);

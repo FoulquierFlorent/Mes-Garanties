@@ -183,7 +183,7 @@ function FoyerPage() {
           <SettingRow icon={<CreditCard />} title="Offre et abonnement" hint={PLAN_LABELS[h.plan as PlanId]} open={open === "plan"} onToggle={() => toggle("plan")}>
             <p className="text-sm">Offre actuelle du foyer : <strong className="font-medium">{PLAN_LABELS[h.plan as PlanId] ?? h.plan}</strong></p>
             <p className="mt-1 text-xs text-muted-foreground">Les droits d'abonnement sont gérés de manière sécurisée côté serveur.</p>
-            <p className="mt-2 text-xs text-muted-foreground">Le dossier d'assurance est réservé aux offres Solo, Famille et Titane. <Link to="/tarifs" className="underline">Voir les tarifs</Link></p>
+            <p className="mt-2 text-xs text-muted-foreground">Le dossier d'assurance est réservé aux offres Solo, Famille et Titane Pro. <Link to="/tarifs" className="underline">Voir les tarifs</Link></p>
           </SettingRow>
           <SettingRow icon={<LifeBuoy />} title="Aide et assistance" hint="Contacter le support" open={open === "help"} onToggle={() => toggle("help")}>
             <p className="text-sm text-muted-foreground">Une question, un problème ou une demande de résiliation ? Écrivez-nous.</p>

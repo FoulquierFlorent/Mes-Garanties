@@ -7,7 +7,6 @@ export type PlanSpec = {
   yearly: number | null;
   items: string[];
   cta: string;
-  soon?: boolean;
   recommended?: boolean;
 };
 
@@ -50,7 +49,7 @@ export const FAMILY_PLAN: PlanSpec = {
 };
 
 export const TITANE_PLAN: PlanSpec = {
-  name: "Mes garanties Titane",
+  name: "Titane Pro",
   description: "Suivez votre matériel professionnel, exportez vos factures en ZIP et générez votre dossier assurance PDF.",
   monthly: 9.99,
   yearly: 99.99,
@@ -59,7 +58,7 @@ export const TITANE_PLAN: PlanSpec = {
     "Suivi du parc de matériel",
     "Dossier assurance en PDF",
   ],
-  cta: "Choisir Titane",
+  cta: "Choisir Titane Pro",
 };
 
 /** Grille « particuliers » : trois niveaux. */
@@ -75,10 +74,10 @@ export const PLAN_LABELS: Record<PlanId, string> = {
   gratuit: "Gratuit",
   solo: "Solo",
   famille: "Famille",
-  titane: "Mes garanties Titane",
+  titane: "Titane Pro",
 };
 
-/** Le dossier d'assurance complet est réservé aux offres Solo, Famille et Titane. */
+/** Le dossier d'assurance complet est réservé aux offres Solo, Famille et Titane Pro. */
 export function canExportInsurance(plan: string | null | undefined): boolean {
   return plan === "solo" || plan === "famille" || plan === "titane";
 }

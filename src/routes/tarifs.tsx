@@ -27,7 +27,7 @@ export const Route = createFileRoute("/tarifs")({
       {
         name: "description",
         content:
-          "Gratuit, Solo 2,99 € par mois, Famille 4,99 € par mois, et Mes garanties Titane 9,99 € par mois pour les professionnels.",
+          "Gratuit, Solo 2,99 € par mois, Famille 4,99 € par mois, et Titane Pro 9,99 € par mois pour les professionnels.",
       },
       {
         property: "og:title",
@@ -36,7 +36,7 @@ export const Route = createFileRoute("/tarifs")({
       {
         property: "og:description",
         content:
-          "Gratuit, Solo 2,99 € par mois, Famille 4,99 € par mois, et Mes garanties Titane 9,99 € par mois pour les professionnels.",
+          "Gratuit, Solo 2,99 € par mois, Famille 4,99 € par mois, et Titane Pro 9,99 € par mois pour les professionnels.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -137,10 +137,8 @@ function PlanCard({ plan, period, apple }: { plan: PlanSpec; period: Period; app
         <Button className="mt-8 w-full" disabled={!apple.price || apple.busy} onClick={apple.buy}>
           {plan.cta}
         </Button>
-      ) : plan.soon ? (
-        <Button className="mt-8 w-full" variant="outline" disabled>
-          {plan.cta} — bientôt
-        </Button>
+      ) : plan.monthly !== null ? (
+        <p className="mt-8 text-sm text-muted-foreground">Souscription depuis l’application mobile lorsque la formule est disponible dans votre boutique.</p>
       ) : (
         <Button asChild className="mt-8 w-full">
           <Link to="/auth">{plan.cta}</Link>
@@ -253,7 +251,7 @@ function Tarifs() {
       <p className="mt-4 max-w-2xl text-muted-foreground">
         {store
           ? `Les abonnements se renouvellent automatiquement. Vous pouvez les gérer depuis ${storeName[store]}.`
-          : "Le plan Gratuit est accessible dès maintenant. Les abonnements payants arrivent bientôt."}
+          : "Le compte Gratuit peut être créé sur le site. Les achats d’abonnement se font dans l’application mobile lorsque la formule est disponible dans votre boutique."}
       </p>
 
       <PeriodToggle period={period} onChange={setPeriod} native={native} />

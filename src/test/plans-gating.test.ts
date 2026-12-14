@@ -18,6 +18,6 @@ describe("accès au dossier assurance", () => {
     expect(PLAN_LABELS.gratuit).toBe("Gratuit");
     expect(PLAN_LABELS.solo).toBe("Solo");
     expect(PLAN_LABELS.famille).toBe("Famille");
-    expect(PLAN_LABELS.titane).toBe("Mes garanties Titane");
+    expect(PLAN_LABELS.titane).toBe("Titane Pro");
   });
 });

@@ -27,7 +27,7 @@ export function TitaneExports({ plan }: { plan: string }) {
   }
 
   return (
-    <section aria-label="Exports Mes garanties Titane" className="rounded-lg border bg-card p-4">
+    <section aria-label="Exports Titane Pro" className="rounded-lg border bg-card p-4">
       <p className="text-sm font-medium">Exports pour votre expert-comptable</p>
       <p className="mt-1 text-xs text-muted-foreground">Retrouvez tous les justificatifs et le récapitulatif des achats du foyer.</p>
       <div className="mt-3 flex flex-wrap gap-2">

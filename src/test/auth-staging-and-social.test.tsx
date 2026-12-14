@@ -30,10 +30,12 @@ import { Route } from "@/routes/auth";
 
 const AuthPage = (Route as unknown as { options: { component: React.ComponentType } }).options.component;
 
-describe("page de connexion : boutons français Apple/Google, absence de Lovable et protection staging", () => {
+describe("Connexion Apple et Google, reprise Lovable et isolation de la préproduction", () => {
   afterEach(() => {
     cleanup();
     mocks.isStaging.mockReturnValue(false);
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it("conserve la saisie et remasque le champ au passage à l’inscription", () => {
@@ -82,6 +84,20 @@ describe("page de connexion : boutons français Apple/Google, absence de Lovable
     const google = screen.getByRole("button", { name: "Continuer avec Google" });
     expect(apple.querySelector("svg")).not.toBeNull();
     expect(google.querySelector("svg")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /lovable/i })).toBeNull();
+  });
+
+  it("réserve la reprise Lovable aux comptes existants sur Paris et hors récupération", async () => {
+    vi.stubGlobal("location", new URL("https://mesgaranties.com/auth"));
+    vi.stubEnv("VITE_SUPABASE_URL", "https://cohfcprkwiszcenxzalg.supabase.co");
+    vi.stubEnv("VITE_MG_PARIS_AUTH", "true");
+    vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_fictif");
+    render(<AuthPage />);
+    expect(await screen.findByRole("button", { name: /retrouver mon compte avec lovable/i })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /pas de compte/i }));
+    expect(screen.queryByRole("button", { name: /lovable/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /retour à la connexion/i }));
+    fireEvent.click(screen.getByRole("button", { name: /mot de passe oublié/i }));
     expect(screen.queryByRole("button", { name: /lovable/i })).toBeNull();
   });
 

@@ -167,7 +167,10 @@ export function assertAppleStoreAccess(userId: string, env = process.env) {
 }
 
 export async function checkAppleStoreConfiguration(userId: string) {
-  assertAppleStoreAccess(userId);
+  const environment = assertAppleStoreAccess(userId);
+  if (environment === "Production" && process.env["APPLE_STORE_PURCHASES_ENABLED"] !== "true") {
+    throw new Error("apple_store_checkout_disabled");
+  }
   await makeAppleBearerToken();
 }
 

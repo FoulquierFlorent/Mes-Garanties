@@ -44,6 +44,43 @@ describe("Apple subscription verification", () => {
     expect(check(appleResponse())).toMatchObject({ plan: "famille", active: true });
   });
 
+  it.each([
+    ["solo", "monthly"],
+    ["solo", "yearly"],
+    ["famille", "monthly"],
+    ["famille", "yearly"],
+    ["titane", "monthly"],
+    ["titane", "yearly"],
+  ])("recognizes the Apple product for %s / %s", (plan, period) => {
+    expect(check(appleResponse({ productId: `com.mesgaranties.app.${plan}.${period}` })))
+      .toMatchObject({ plan, active: true });
+  });
+
+  it("uses the current plan and expiry on renewal or a completed plan change", () => {
+    const renewed = appleResponse({
+      productId: "com.mesgaranties.app.titane.monthly",
+      expiresDate: 3000,
+      originalPurchaseDate: 700,
+      purchaseDate: 900,
+      signedDate: 950,
+    });
+    expect(check(renewed)).toMatchObject({
+      plan: "titane", active: true, expiresAt: 3000, purchasedAt: 700, currentPurchaseAt: 900,
+    });
+    expect(readAppleSubscription(renewed, "Sandbox", originalTransactionId, userId, 3000))
+      .toMatchObject({ plan: "titane", active: false });
+  });
+
+  it("keeps a cancelled renewal active until Apple reports expiry", () => {
+    const response = appleResponse();
+    // Auto-renewal intent is independent from the current transaction's access.
+    Object.assign(response.data[0]!.lastTransactions[0]!, {
+      signedRenewalInfo: `header.${btoa(JSON.stringify({ autoRenewStatus: 0 }))}.signature`,
+    });
+    expect(check(response)?.active).toBe(true);
+    expect(check(appleResponse({ expiresDate: 1000 }, 2))).toMatchObject({ active: false, status: 2 });
+  });
+
   it("distinguishes the original purchase from a current transaction and its signature", () => {
     expect(check(appleResponse({ originalPurchaseDate: 700, purchaseDate: 800, signedDate: 900 })))
       .toMatchObject({ purchasedAt: 700, currentPurchaseAt: 800, signedAt: 900 });

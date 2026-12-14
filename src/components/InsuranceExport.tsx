@@ -113,7 +113,7 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
           )}
           <div className="mt-3">
             <Button disabled className="h-auto min-h-9 w-full max-w-full whitespace-normal px-3 py-2 text-center leading-snug"><Lock /> Télécharger mon dossier PDF</Button>
-            <p className="mt-2 text-xs text-muted-foreground">Réservé aux offres Solo, Famille et Titane — <Link to="/tarifs" className="underline">voir les tarifs</Link>.</p>
+            <p className="mt-2 text-xs text-muted-foreground">Réservé aux offres Solo, Famille et Titane Pro — <Link to="/tarifs" className="underline">voir les tarifs</Link>.</p>
           </div>
         </div>
       </div>

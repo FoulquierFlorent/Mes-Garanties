@@ -1,11 +1,12 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useState, useRef, type ComponentProps } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
 import { isStagingOrigin } from "@/lib/staging-oauth-policy";
-import { isIosNative } from "@/lib/platform";
+import { parisConfigured, parisEnabled } from "@/lib/paris-auth";
+import { isIosNative, isAndroidNative } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -50,15 +51,29 @@ function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [environment, setEnvironment] = useState<"unknown" | "production" | "staging">("unknown");
   const [nativeIos, setNativeIos] = useState(false);
-  const showSocial = environment === "production" ||
+  const handlingWebReturn = useRef(false);
+  const [paris, setParis] = useState(false);
+  const showSocial = parisConfigured() ? paris : environment === "production" ||
     (environment === "staging" && nativeIos && import.meta.env["VITE_STAGING_OAUTH_ENABLED"] === "true");
   const navigate = useNavigate();
 
   useEffect(() => {
     setEnvironment(isStagingOrigin(window.location.origin) ? "staging" : "production");
     setNativeIos(isIosNative());
+    const ready = parisEnabled(window.location.origin) && !isAndroidNative();
+    setParis(ready);
     // A recovery marker prevents normal navigation, but is not proof of authorization.
     const recoveryLink = new URLSearchParams(window.location.search).get("recovery") === "1";
+    if (ready && !recoveryLink && !isIosNative() && new URLSearchParams(window.location.search).has("code")) {
+      if (handlingWebReturn.current) return;
+      handlingWebReturn.current = true;
+      setLoading(true);
+      void import("@/lib/paris-login").then(m => m.finishParisWeb()).then(result => {
+        if (result.error) toast.error("Connexion interrompue. Réessayez depuis cet onglet.");
+        else navigate({to: "/calendrier",replace:true});
+      }).catch(() => toast.error("Connexion impossible. Réessayez.")).finally(() => { handlingWebReturn.current = false; setLoading(false); });
+      return;
+    }
     let receivingRecovery = recoveryLink;
     let mounted = true;
     if (recoveryLink) setMode("recovery");
@@ -138,7 +153,7 @@ function AuthPage() {
   }
 
   async function oauth(p: OAuthProvider) {
-    if (loading || !showSocial || p === "lovable" || mode === "forgot" || mode === "recovery") return;
+    if (loading || !showSocial || (p === "lovable" && (!paris || mode !== "in")) || mode === "forgot" || mode === "recovery") return;
     setLoading(true);
     try {
       const r = await signInWithOAuthProvider(p);
@@ -196,6 +211,12 @@ function AuthPage() {
           </svg>
           Continuer avec Google
         </button>
+        {paris && mode === "in" && (
+          <button type="button" disabled={loading} onClick={() => oauth("lovable")}
+            className="flex min-h-11 w-full items-center justify-center rounded-md border px-4 py-2 text-sm font-medium disabled:opacity-50">
+            Retrouver mon compte avec Lovable
+          </button>
+        )}
       </div>
       </>}
       <button type="button" disabled={loading} className="mt-6 w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => {

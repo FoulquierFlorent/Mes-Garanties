@@ -18,3 +18,8 @@ it("grants review access only to listed accounts on the configured review databa
   expect(canRecordStoreReviewPurchase(tester, { ...config, SUPABASE_URL: production, STORE_REVIEW_SUPABASE_URL: production })).toBe(false);
   expect(canRecordStoreReviewPurchase(tester, { ...config, SUPABASE_URL: staging + "/elsewhere" })).toBe(false);
 });
+
+it("never treats the Paris migration target as an App Review database", () => {
+  const paris = "https://cohfcprkwiszcenxzalg.supabase.co";
+  expect(canRecordStoreReviewPurchase(tester, { ...config, SUPABASE_URL: paris, STORE_REVIEW_SUPABASE_URL: paris })).toBe(false);
+});

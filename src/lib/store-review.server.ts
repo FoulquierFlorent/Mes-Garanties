@@ -1,3 +1,4 @@
+import { PARIS } from "./paris-auth";
 const productionHost = "c--5dff586d-35b4-45df-97ae-ecafc1197eac-prod.lovable.cloud";
 
 function databaseOrigin(value: string | undefined) {
@@ -15,7 +16,7 @@ function databaseOrigin(value: string | undefined) {
 export function isStoreReviewDatabase(env = process.env) {
   const review = databaseOrigin(env["STORE_REVIEW_SUPABASE_URL"]);
   const active = databaseOrigin(env["SUPABASE_URL"]);
-  if (!review || !active || active !== review) return false;
+  if (!review || !active || active !== review || active === PARIS) return false;
   const host = new URL(active).hostname;
   return host !== productionHost && !host.endsWith("-prod.lovable.cloud");
 }
