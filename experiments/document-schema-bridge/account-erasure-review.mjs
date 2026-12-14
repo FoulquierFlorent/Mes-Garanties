@@ -69,3 +69,51 @@ export function createLocalSimpleDeparture({api,service}){
     return {status:"left",accountDeleted:false};
   };
 }
+
+
+// Both confirmations are separate Auth sessions. This local contract never
+// accepts a client-provided source actor, inventory, paths or entitlement.
+export function createLocalSharedHandoff({api,service}){
+ if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_SCHEMA_BRIDGE!=="1"||
+   !/^http:\/\/(?:127\.0\.0\.1|localhost):54321\/?$/.test(api))throw Error("Disposable loopback bridge required");
+ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+ async function call(fn,request,token,signal){
+   signal.throwIfAborted();
+   const user=await service.auth.getUser(token);
+   signal.throwIfAborted();
+   if(user.error||!user.data.user?.id||!user.data.user.email?.endsWith("@example.test"))throw Error("Synthetic account required");
+   const result=await service.schema("mg_document_bridge").rpc(fn,{p_actor:user.data.user.id,...request});
+   signal.throwIfAborted();
+   if(result.error)throw Error("Handoff not confirmed");
+   const fresh=await service.auth.getUser(token);
+   signal.throwIfAborted();
+   if(fresh.error||fresh.data.user?.id!==user.data.user.id)throw Error("Identity changed");
+   return result.data;
+ }
+ function projected(value,requestId,status){
+   if(value===null)return {status:"denied",accountDeleted:false};
+   if(value.status!==status||value.requestId!==requestId||value.accountDeleted!==false||
+     !Number.isSafeInteger(value.items)||value.items<0||value.items>100||
+     !Number.isSafeInteger(value.documents)||value.documents<0||value.documents>250||value.items+value.documents===0)
+     throw Error("Unexpected handoff receipt");
+   return {status,requestId,items:value.items,documents:value.documents,accountDeleted:false};
+ }
+ return {
+   async prepare({requestId,householdId,recipientId,confirmation},token,signal){
+     if(confirmation!=="CONFIER"||![requestId,householdId,recipientId].every(v=>typeof v==="string"&&uuid.test(v)))return {status:"denied",accountDeleted:false};
+     return projected(await call("prepare_shared_handoff",{p_request:requestId,p_household:householdId,p_recipient:recipientId},token,signal),requestId,"pending");
+   },
+   async inspect(requestId,token,signal){
+     if(!uuid.test(requestId))return {status:"denied",accountDeleted:false};
+     return projected(await call("inspect_shared_handoff",{p_request:requestId},token,signal),requestId,"pending");
+   },
+   async accept({requestId,confirmation},token,signal){
+     if(confirmation!=="ACCEPTER"||!uuid.test(requestId))return {status:"denied",accountDeleted:false};
+     return projected(await call("accept_shared_handoff",{p_request:requestId},token,signal),requestId,"accepted");
+   },
+   async cancel(requestId,token,signal){
+     if(!uuid.test(requestId))return false;
+     return (await call("cancel_shared_handoff",{p_request:requestId},token,signal))===true;
+   }
+ };
+}

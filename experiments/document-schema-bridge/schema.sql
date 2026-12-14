@@ -1091,4 +1091,157 @@ END $exit$;
 REVOKE ALL ON FUNCTION mg_document_bridge.leave_simple_shared_household(uuid,text,uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_document_bridge.leave_simple_shared_household(uuid,text,uuid) TO service_role;
 
+
+-- LAB ONLY. Two-party consent for administrative attribution of already
+-- shared records, not a transfer of property, authorship, plan or payment.
+-- No effect on bytes, private records, or Auth. Both parties must remain
+-- members at acceptance. Use existing family attribution eligibility.
+CREATE TABLE mg_document_bridge.shared_handoff_requests(
+ id uuid PRIMARY KEY,
+ household_id uuid NOT NULL REFERENCES public.households(id) ON DELETE RESTRICT,
+ from_actor uuid NOT NULL,
+ to_actor uuid NOT NULL,
+ inventory jsonb NOT NULL CHECK(jsonb_typeof(inventory)='object'),
+ state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','accepted','cancelled')),
+ expires_at timestamptz NOT NULL DEFAULT (clock_timestamp()+interval '30 minutes'),
+ accepted_at timestamptz,
+ CHECK(from_actor<>to_actor)
+);
+ALTER TABLE mg_document_bridge.shared_handoff_requests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_document_bridge.shared_handoff_requests FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT,INSERT ON mg_document_bridge.shared_handoff_requests TO service_role;
+GRANT UPDATE(state,accepted_at) ON mg_document_bridge.shared_handoff_requests TO service_role;
+
+CREATE FUNCTION mg_document_bridge.shared_handoff_inventory(p_actor uuid,p_recipient uuid,p_household uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $hand$
+DECLARE it jsonb; docs jsonb; links jsonb; files jsonb; h public.households%ROWTYPE;
+BEGIN
+ IF p_actor IS NULL OR p_recipient IS NULL OR p_actor=p_recipient OR p_household IS NULL
+  OR mg_document_bridge.erasure_held(p_actor) OR mg_document_bridge.erasure_held(p_recipient) THEN RETURN NULL; END IF;
+ SELECT * INTO h FROM public.households WHERE id=p_household;
+ -- Keep the actual plan eligibility unchanged; never fabricate a paid plan
+ -- or move an entitlement to let the attribution pass.
+ IF NOT FOUND OR h.plan<>'famille' OR h.created_by=p_actor
+  OR NOT EXISTS(SELECT 1 FROM public.household_members WHERE household_id=p_household AND user_id=h.created_by)
+  OR NOT EXISTS(SELECT 1 FROM public.household_members WHERE household_id=p_household AND user_id=p_actor)
+  OR NOT EXISTS(SELECT 1 FROM public.household_members WHERE household_id=p_household AND user_id=p_recipient)
+ THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM public.apple_household_entitlements WHERE purchaser_id=p_actor)
+  OR EXISTS(SELECT 1 FROM public.google_play_household_entitlements WHERE purchaser_id=p_actor)
+  OR EXISTS(SELECT 1 FROM public.store_checkout_reservations WHERE purchaser_id=p_actor)
+ THEN RETURN NULL; END IF;
+ -- Only managed, active objects and active documents. No changing an
+ -- unknown historical owner, a trashed object, or a standalone private file.
+ IF EXISTS(SELECT 1 FROM public.items WHERE user_id=p_actor AND household_id=p_household
+   AND (NOT bridge_managed_edits OR bridge_trashed_at IS NOT NULL))
+ OR EXISTS(SELECT 1 FROM mg_document_bridge.documents WHERE owner_id=p_actor AND household_id=p_household AND trashed_at IS NOT NULL)
+ THEN RETURN NULL; END IF;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'revision',bridge_edit_revision) ORDER BY id),'[]')
+ INTO it FROM public.items WHERE user_id=p_actor AND household_id=p_household;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'revision',lifecycle_revision,'sha256',sha256,'byteSize',byte_size) ORDER BY id),'[]')
+ INTO docs FROM mg_document_bridge.documents WHERE owner_id=p_actor AND household_id=p_household;
+ IF jsonb_array_length(it)+jsonb_array_length(docs)=0 OR jsonb_array_length(it)>100 OR jsonb_array_length(docs)>250 THEN RETURN NULL; END IF;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('itemId',l.item_id,'documentId',l.document_id) ORDER BY l.item_id,l.document_id),'[]')
+ INTO links FROM mg_document_bridge.links l WHERE l.item_id IN(SELECT (v->>'id')::uuid FROM jsonb_array_elements(it) v)
+ OR l.document_id IN(SELECT (v->>'id')::uuid FROM jsonb_array_elements(docs) v);
+ IF jsonb_array_length(links)>1000 THEN RETURN NULL; END IF;
+ -- Check that all independent originals are still registered. Capture
+ -- actual legacy metadata as well, but never move/delete those bytes.
+ IF EXISTS(SELECT 1 FROM jsonb_array_elements(docs) v WHERE NOT EXISTS(
+   SELECT 1 FROM storage.objects o JOIN mg_document_bridge.documents d ON d.storage_key=o.name
+   WHERE o.bucket_id='mg-bridge-originals' AND d.id=(v->>'id')::uuid))
+ THEN RETURN NULL; END IF;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('bucket',o.bucket_id,'objectId',o.id,'path',o.name,'version',o.updated_at)
+   ORDER BY o.bucket_id,o.name),'[]') INTO files FROM storage.objects o
+ WHERE (o.bucket_id IN ('receipts','item-photos') AND public.safe_uuid(split_part(o.name,'/',1)) IN
+    (SELECT (v->>'id')::uuid FROM jsonb_array_elements(it) v))
+ OR (o.bucket_id='mg-bridge-originals' AND o.name IN
+    (SELECT d.storage_key FROM mg_document_bridge.documents d WHERE d.id IN(SELECT (v->>'id')::uuid FROM jsonb_array_elements(docs) v)));
+ IF jsonb_array_length(files)>500 THEN RETURN NULL; END IF;
+ RETURN jsonb_build_object('items',it,'documents',docs,'links',links,'files',files);
+END $hand$;
+
+-- Same disposable lock order for prepare and accept. No broad locks in
+-- hosted databases; cutover protocol remains required.
+CREATE FUNCTION mg_document_bridge.lock_handoff_tables() RETURNS void
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hand$
+BEGIN
+ LOCK TABLE public.households,public.household_members,public.items,
+   mg_document_bridge.documents,mg_document_bridge.links,
+   mg_document_bridge.item_edit_history,mg_document_bridge.document_history,
+   public.maintenance_entries,public.household_invitations,
+   public.apple_household_entitlements,public.google_play_household_entitlements,
+   public.store_checkout_reservations,storage.objects IN SHARE ROW EXCLUSIVE MODE;
+END $hand$;
+
+CREATE FUNCTION mg_document_bridge.prepare_shared_handoff(p_actor uuid,p_recipient uuid,p_household uuid,p_request uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hand$
+DECLARE inv jsonb;
+BEGIN
+ IF p_request IS NULL THEN RETURN NULL; END IF;
+ PERFORM mg_document_bridge.lock_handoff_tables();
+ inv:=mg_document_bridge.shared_handoff_inventory(p_actor,p_recipient,p_household);
+ IF inv IS NULL THEN RETURN NULL; END IF;
+ INSERT INTO mg_document_bridge.shared_handoff_requests(id,household_id,from_actor,to_actor,inventory)
+ VALUES(p_request,p_household,p_actor,p_recipient,inv) ON CONFLICT DO NOTHING;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ RETURN jsonb_build_object('status','pending','requestId',p_request,'items',jsonb_array_length(inv->'items'),
+   'documents',jsonb_array_length(inv->'documents'),'accountDeleted',false);
+END $hand$;
+
+-- Review is bound to the exact recipient, not a browser-supplied actor.
+-- Return counts and household only; no filename/hash/private payload.
+CREATE FUNCTION mg_document_bridge.inspect_shared_handoff(p_actor uuid,p_request uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $hand$
+DECLARE r mg_document_bridge.shared_handoff_requests%ROWTYPE;
+BEGIN
+ SELECT * INTO r FROM mg_document_bridge.shared_handoff_requests WHERE id=p_request AND to_actor=p_actor AND state='pending' AND expires_at>clock_timestamp();
+ IF NOT FOUND OR mg_document_bridge.shared_handoff_inventory(r.from_actor,r.to_actor,r.household_id) IS DISTINCT FROM r.inventory THEN RETURN NULL; END IF;
+ RETURN jsonb_build_object('status','pending','requestId',r.id,'householdId',r.household_id,
+   'items',jsonb_array_length(r.inventory->'items'),'documents',jsonb_array_length(r.inventory->'documents'),'accountDeleted',false);
+END $hand$;
+
+CREATE FUNCTION mg_document_bridge.cancel_shared_handoff(p_actor uuid,p_request uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hand$
+BEGIN
+ UPDATE mg_document_bridge.shared_handoff_requests SET state='cancelled'
+ WHERE id=p_request AND from_actor=p_actor AND state='pending';
+ RETURN FOUND;
+END $hand$;
+
+-- Atomic metadata change only, using the existing plan/attribution
+-- trigger. Increment each revision so open forms cannot overwrite it.
+GRANT UPDATE(owner_id) ON mg_document_bridge.documents TO service_role;
+CREATE FUNCTION mg_document_bridge.accept_shared_handoff(p_actor uuid,p_request uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hand$
+DECLARE r mg_document_bridge.shared_handoff_requests%ROWTYPE; inv jsonb; n integer;
+BEGIN
+ IF p_actor IS NULL OR p_request IS NULL THEN RETURN NULL; END IF;
+ PERFORM mg_document_bridge.lock_handoff_tables();
+ SELECT * INTO r FROM mg_document_bridge.shared_handoff_requests WHERE id=p_request AND to_actor=p_actor FOR UPDATE;
+ IF NOT FOUND OR r.state<>'pending' OR r.expires_at<=clock_timestamp() THEN RETURN NULL; END IF;
+ inv:=mg_document_bridge.shared_handoff_inventory(r.from_actor,r.to_actor,r.household_id);
+ IF inv IS DISTINCT FROM r.inventory THEN RETURN NULL; END IF;
+ UPDATE public.items SET user_id=p_actor WHERE household_id=r.household_id AND user_id=r.from_actor
+   AND id IN(SELECT (v->>'id')::uuid FROM jsonb_array_elements(inv->'items') v);
+ GET DIAGNOSTICS n=ROW_COUNT;
+ IF n<>jsonb_array_length(inv->'items') THEN RAISE EXCEPTION 'Attribution mismatch'; END IF;
+ UPDATE mg_document_bridge.documents SET owner_id=p_actor,lifecycle_revision=lifecycle_revision+1
+   WHERE household_id=r.household_id AND owner_id=r.from_actor
+   AND id IN(SELECT (v->>'id')::uuid FROM jsonb_array_elements(inv->'documents') v);
+ GET DIAGNOSTICS n=ROW_COUNT;
+ IF n<>jsonb_array_length(inv->'documents') THEN RAISE EXCEPTION 'Attribution mismatch'; END IF;
+ UPDATE mg_document_bridge.shared_handoff_requests SET state='accepted',accepted_at=clock_timestamp() WHERE id=p_request;
+ RETURN jsonb_build_object('status','accepted','requestId',r.id,'items',jsonb_array_length(inv->'items'),
+   'documents',jsonb_array_length(inv->'documents'),'accountDeleted',false);
+END $hand$;
+REVOKE ALL ON FUNCTION mg_document_bridge.shared_handoff_inventory(uuid,uuid,uuid),
+ mg_document_bridge.lock_handoff_tables(),mg_document_bridge.prepare_shared_handoff(uuid,uuid,uuid,uuid),
+ mg_document_bridge.inspect_shared_handoff(uuid,uuid),mg_document_bridge.cancel_shared_handoff(uuid,uuid),
+ mg_document_bridge.accept_shared_handoff(uuid,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.shared_handoff_inventory(uuid,uuid,uuid),
+ mg_document_bridge.lock_handoff_tables(),mg_document_bridge.prepare_shared_handoff(uuid,uuid,uuid,uuid),
+ mg_document_bridge.inspect_shared_handoff(uuid,uuid),mg_document_bridge.cancel_shared_handoff(uuid,uuid),
+ mg_document_bridge.accept_shared_handoff(uuid,uuid) TO service_role;
+
 NOTIFY pgrst,'reload schema';

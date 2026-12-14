@@ -7,7 +7,7 @@ import {PDFDocument} from "pdf-lib";
 import {createActualSchemaLibrary} from "./gateway.mjs";
 import {createActualManagedItem} from "./managed-item-gateway.mjs";
 import {createLocalPersonalErasure} from "./personal-erasure-gateway.mjs";
-import {createLocalAccountErasureReview,createLocalSimpleDeparture} from "./account-erasure-review.mjs";
+import {createLocalAccountErasureReview,createLocalSimpleDeparture,createLocalSharedHandoff} from "./account-erasure-review.mjs";
 import {saveManagedCommercial} from "../../src/lib/managed-item.ts";
 import {projectHistoryPage} from "../../src/lib/item-history.ts";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
@@ -626,5 +626,67 @@ check((await rows(service,"public","items",exitCommonItem)).length===1&&
  (await bytes(houseCreator.client,"mg-bridge-originals","documents/"+exitCommonDoc))?.equals(otherOriginal),
  "mixed account document erasure preserves other member item and every shared byte");
 check((await service.auth.admin.getUserById(simpleMember.id)).data.user?.id===simpleMember.id,"departure and document cleanup do not claim whole account erased");
+
+
+// Two distinct members explicitly agree on administrative attribution.
+// Fixture family plan is seeded locally; no store entitlement or plan
+// modification is performed by the handoff itself.
+const handoff=createLocalSharedHandoff({api,service});
+const sourceMember=await account(),recipientMember=await account(),outsiderMember=await account();
+const handHouse=randomUUID(),handItem=randomUUID(),handPersonal=randomUUID();
+ok(await pub("households").insert({id:handHouse,name:"Foyer transmission fictif",created_by:recipientMember.id,plan:"famille"}),"local family fixture");
+ok(await pub("household_members").insert([{household_id:handHouse,user_id:sourceMember.id},{household_id:handHouse,user_id:recipientMember.id}]),"handoff members");
+ok(await pub("items").insert([
+ {id:handItem,user_id:sourceMember.id,household_id:handHouse,name:"Objet commun fictif",purchase_date:date},
+ {id:handPersonal,user_id:sourceMember.id,household_id:null,name:"Objet privé non transférable",purchase_date:date}
+]),"handoff items");
+const handDocument=await register(sourceMember,handHouse,original,"commun.pdf");
+const handPrivate=await register(sourceMember,null,privateOriginal,"prive.pdf");
+assert.equal(await link(sourceMember,handDocument,handItem,handHouse),true);
+assert.equal(await link(sourceMember,handPrivate,handPersonal,null),true);
+const handPath=handItem+"/ancien-commun.pdf";
+ok(await recipientMember.client.storage.from("receipts").upload(handPath,otherOriginal,{contentType:"application/pdf",upsert:false}),"shared legacy fixture owned by remaining member");
+const handBefore=ok(await pub("items").update({bridge_managed_edits:true}).eq("id",handItem).select("*").single(),"managed handoff fixture");
+const initialDoc=(await rows(service,"mg_document_bridge","documents",handDocument))[0];
+const requestHand={requestId:randomUUID(),householdId:handHouse,recipientId:recipientMember.id,confirmation:"CONFIER"};
+check((await handoff.prepare({...requestHand,confirmation:"SUPPRIMER"},sourceMember.token,sig())).status==="denied","erasure confirmation cannot authorize attribution");
+check((await handoff.prepare({...requestHand,recipientId:outsiderMember.id},sourceMember.token,sig())).status==="denied","recipient outside household refused");
+check((await sourceMember.client.schema("mg_document_bridge").rpc("prepare_shared_handoff",{p_actor:sourceMember.id,p_recipient:recipientMember.id,p_household:handHouse,p_request:requestHand.requestId})).error!==null,"client cannot invoke privileged handoff directly");
+const pendingHand=await handoff.prepare(requestHand,sourceMember.token,sig());
+check(pendingHand.status==="pending"&&pendingHand.items===1&&pendingHand.documents===1&&!pendingHand.accountDeleted,"exact shared inventory excludes personal item and original");
+check((await handoff.inspect(requestHand.requestId,recipientMember.token,sig())).status==="pending","chosen current recipient can review the pending request");
+check((await handoff.inspect(requestHand.requestId,outsiderMember.token,sig())).status==="denied","unrelated account cannot see handoff inventory");
+check((await handoff.accept({requestId:requestHand.requestId,confirmation:"ACCEPTER"},sourceMember.token,sig())).status==="denied","sender cannot accept on recipient's behalf");
+check((await handoff.accept({requestId:requestHand.requestId,confirmation:"CONFIER"},recipientMember.token,sig())).status==="denied","separate explicit recipient confirmation required");
+check((await rows(service,"public","items",handItem))[0].user_id===sourceMember.id,"pending confirmation changes no attribution");
+check(await handoff.cancel(requestHand.requestId,sourceMember.token,sig())===true,"sender may cancel a pending request");
+check((await handoff.accept({requestId:requestHand.requestId,confirmation:"ACCEPTER"},recipientMember.token,sig())).status==="denied","cancelled request cannot transfer anything");
+const staleHand={...requestHand,requestId:randomUUID()};
+assert.equal((await handoff.prepare(staleHand,sourceMember.token,sig())).status,"pending");
+ok(await pub("items").update({notes:"Modification fictive après proposition"}).eq("id",handItem),"concurrent item change");
+check((await handoff.accept({requestId:staleHand.requestId,confirmation:"ACCEPTER"},recipientMember.token,sig())).status==="denied","changed item revision invalidates original consent");
+const acceptedRequest={...requestHand,requestId:randomUUID()};
+assert.equal((await handoff.prepare(acceptedRequest,sourceMember.token,sig())).status,"pending");
+const beforeAccept=(await rows(service,"public","items",handItem))[0];
+const handReceipt=await handoff.accept({requestId:acceptedRequest.requestId,confirmation:"ACCEPTER"},recipientMember.token,sig());
+check(handReceipt.status==="accepted"&&handReceipt.items===1&&handReceipt.documents===1&&handReceipt.accountDeleted===false,"two-party consent confirms exact administrative reassignment");
+const afterHand=(await rows(service,"public","items",handItem))[0];
+const afterDoc=(await rows(service,"mg_document_bridge","documents",handDocument))[0];
+check(afterHand.user_id===recipientMember.id&&afterHand.household_id===handHouse&&afterHand.bridge_edit_revision===beforeAccept.bridge_edit_revision+1&&
+ afterHand.warranty_months===handBefore.warranty_months&&afterDoc.owner_id===recipientMember.id&&afterDoc.household_id===handHouse&&afterDoc.lifecycle_revision===initialDoc.lifecycle_revision+1&&afterDoc.sha256===initialDoc.sha256,"shared records retain scope, data and fingerprints with new revisions");
+check((await rows(service,"public","items",handPersonal))[0].user_id===sourceMember.id&&
+ (await rows(service,"mg_document_bridge","documents",handPrivate))[0].owner_id===sourceMember.id,"personal item and independent original never reassigned");
+check((await bytes(recipientMember.client,"receipts",handPath))?.equals(otherOriginal)&&
+ (await bytes(recipientMember.client,"mg-bridge-originals","documents/"+handDocument))?.equals(original)&&
+ (await bytes(sourceMember.client,"mg-bridge-originals","documents/"+handPrivate))?.equals(privateOriginal),"handoff moves no bytes and preserves private and common originals");
+check((await rows(service,"public","households",handHouse))[0].plan==="famille"&&
+ (await rows(service,"public","households",handHouse))[0].created_by===recipientMember.id,"existing plan and creator untouched");
+check((await handoff.accept({requestId:acceptedRequest.requestId,confirmation:"ACCEPTER"},recipientMember.token,sig())).status==="denied","accepted handoff cannot replay");
+const postHand=await accountReview(sourceMember.token,sig());
+check(postHand.attributed_shared_items===0&&postHand.attributed_shared_documents===0&&postHand.personal_documents===1&&!postHand.canEraseAccount,"review separates administrative reassignment from account erasure");
+check((await departure({householdId:handHouse,confirmation:"QUITTER"},sourceMember.token,sig())).status==="left","resolved simple attribution permits a separately confirmed departure");
+check((await bytes(recipientMember.client,"mg-bridge-originals","documents/"+handDocument))?.equals(original)&&
+ await bytes(sourceMember.client,"mg-bridge-originals","documents/"+handDocument)===null,"remaining member retains original after sender leaves");
+check((await accountReview(sourceMember.token,sig())).personalDocumentPhaseCandidate,"fresh personal document review after separate departure");
 
 console.log("BRIDGE TOTAL: "+count+" real legacy-schema Auth/Storage checks passed, synthetic files only");
