@@ -19,3 +19,16 @@
 - Voir le dossier de clôture d'origine : https://github.com/FoulquierFlorent/Mes-Garanties/blob/work/fiabilite-lot-a-20261213/docs/cloture-bilan-et-recette-2026-12-14.md .
 
 **Phase d'intégration : rapprochement des sources terminé. Phase de validation finale : CI et tests sur cible/appareils.**
+
+
+## Résultat de clôture technique du 14 décembre 2026
+
+[Recette GitHub 49387607731](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/49387607731), commit applicatif `3b69d9419d229f1c169921a16567e89e1a343018` : les deux jobs sont terminés avec succès.
+
+- 588/588 tests (82 fichiers), TypeScript et compilation Web réussis.
+- Simulation Worker : démarrage/retour de connexion Apple, Lovable, Google sur les deux origines, refus sans état, isolation du Sandbox et jeton invalide, six produits Apple, panne de boutique et identité incohérente. Aucun achat ni connexion réelle.
+- 34/34 groupes de recette Auth/PostgREST/Storage sur pile locale, notamment trois identités fictives authentifiées, confidentialité, retrait concurrent, upload PDF simultané, conservation des octets et de l'entretien, révocation, restauration. Pile supprimée.
+- Contrôle SQL en lecture seule sur le projet isolé Paris `cohfcprkwiszcenxzalg` : les deux colonnes de retrait, la RPC et les deux buckets privés sont présents ; DELETE direct authentifié refusé. Deux comptes existants, zéro fiche. Aucun changement de données ou de schéma.
+- Aucun changement des sources fonctionnelles depuis le rapprochement. Aucune nouvelle correction prioritaire identifiée par cette recette. Ne pas répéter la suite sans modification applicative pertinente.
+
+**Clôture : développement, rapprochement et recette automatisée du lot A terminés.** Le seul passage restant pour cette version est sa mise à disposition effective sur la cible autorisée et sa recette iPhone/iPad. La connexion réelle et les achats sur appareil ne sont pas prouvés par les simulations. Le déploiement et le nouveau build ne sont pas déclarés réalisés. La corbeille ne libère pas le quota gratuit ; la suppression définitive et les travaux structurels reportés ne sont pas présentés comme achevés. Ne pas modifier main, la production, la facturation ni publier sans les autorisations requises.
