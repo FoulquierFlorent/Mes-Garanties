@@ -92,3 +92,28 @@ Le lot A est un candidat de recette compilé et validé automatiquement, pas une
 Avant toute action distante : accord distinct de Florent sur la cible, la révision et le périmètre ; contrôle des coûts à zéro ; copie/sauvegarde des données de test ; stratégie de retour arrière ; approbation explicite de l'opération exacte. Aucune commande de déploiement incluse. Si un test échoue, garder le candidat isolé et corriger le défaut, sans supprimer des originaux ni affaiblir les politiques d'accès.
 
 **Cadre de fin :** ne pas créer de nouvelles fonctionnalités hors bilan. Ne pas déclarer les points structurels terminés simplement parce qu'une simulation a réussi. Le volet financier « analyse et scan etc » est réservé à la discussion avec Florent. Les points restants sont visibles dans ce tableau, plutôt que masqués par des pourcentages arbitraires. Aucun frais engagé dans cette phase de tests publics Ubuntu.
+
+
+## 5. Gel du périmètre Work 4 — décision de finalisation du 14 décembre 2026
+
+Le travail de clôture se limite au bilan initial, conformément à la demande de Florent d'arrêter l'extension du chantier. Aucun nouveau prototype, aucune fonctionnalité facultative, aucun perfectionnement spéculatif. Un défaut nouveau ne rouvre le périmètre que s'il empêche une utilisation essentielle, entraîne un risque concret de fuite/perte de données ou bloque la validation du candidat.
+
+### Candidat de référence à tester
+
+- Révision applicative figée : `d967eabbc109ce3f6e723c5fe2cd86ba4044c219` sur `work/fiabilite-lot-a-20261213`. [Recette 49198179251](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/49198179251) : 497 tests annoncés réussis ; le job GitHub Actions a été relu et confirme le succès des tests, de TypeScript, de la compilation Web et du contrôle des 192 fichiers protégés. Cette révision remplace la référence plus ancienne du tableau §1 pour le lot A.
+- Préproduction relue : `9aec2a3dbf5c3aecc6d52e4df349ca50d4e026f2`. Ancêtre commun : `e220d6b939a69e78ac99173ec655456541b3a541`. Comparaison GitHub dans les deux sens : 9 commits propres au lot A et 11 à la préproduction. Les seuls chemins propres à la préproduction sont `.github/workflows/ios-review-paris.yml` et `tools/mes-garanties-testflight/mg-paris8.mjs`, sans chevauchement avec les chemins modifiés du lot A. Cela ne vaut pas test d'une fusion, et aucun de ces deux fichiers n'est transféré ou remplacé ici.
+- Le build 8, les achats, les migrations et le chantier de sortie restent indépendants. La présente clôture documentaire ne modifie aucun fichier applicatif.
+
+### Liste fermée des étapes avant décision
+
+1. **Terminé :** isoler les correctifs sans changement de schéma ; vérifier la CI de la révision applicative exacte et les écarts de branches.
+2. **À vérifier avant recette distante :** identifier une cible isolée approuvée, confirmer les migrations et règles d'accès réellement présentes, préserver la configuration de connexion et les données de test ; vérifier le coût nul et le retour arrière. Ne pas déployer sur une cible partagée sans accord distinct.
+3. **À exécuter sur le candidat :** obtenir une version de recette iPhone/iPad autorisée et réaliser les scénarios A01–A17 du §3 ; ne corriger que les échecs bloquants constatés. Aucun IPA n'a été produit par la recette Web.
+4. **Décision de sortie obligatoire :** la suppression définitive des fiches est volontairement suspendue dans le lot A, y compris pour les fiches vides. Ne pas masquer cette limitation, ne pas réactiver une suppression non sûre pour obtenir une recette verte, et ne pas livrer cette régression comme si la fonctionnalité était complète. L'ancienne suppression de compte reste distincte. Si une correction serveur est nécessaire, la limiter au défaut bloquant, sans activer en bloc le laboratoire.
+5. **Validation de Florent :** présenter les résultats et les limitations restantes ; aucune fusion, migration, signature ou publication automatique.
+
+### Travaux isolés, non requis pour déclarer la recette du lot A terminée
+
+Le stockage indépendant, l'historique transactionnel complet, les nouvelles corbeilles, les nouveaux éditeurs et les procédures expérimentales de transfert/effacement familial restent désactivés et reportés tant que leurs dépendances ne sont pas validées. Aucun risque critique ne doit être considéré résolu par ce report. Les sept pièces historiques (cinq images, deux textes OCR) font l'objet d'un incident de provenance distinct : rechercher et vérifier les preuves en lecture seule lorsque l'accès est autorisé ; aucun rattachement, aucune purge, aucun succès de récupération inventé. Le volet financier « analyse et scan etc » reste réservé à Florent. Pas de nouvelle extension.
+
+**Conclusion : le développement du lot A est gelé, sa recette automatique est verte, et le travail suivant porte exclusivement sur la recette de la cible et la décision sur les vrais blocages de sortie.**
