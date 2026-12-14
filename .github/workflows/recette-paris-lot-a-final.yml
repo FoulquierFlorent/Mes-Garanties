@@ -1,0 +1,114 @@
+name: Recette finale Paris - bilan integre
+on:
+  push:
+    branches: [work/recette-paris-build8-lot-a-20261214]
+permissions:
+  contents: read
+concurrency:
+  group: mg-paris-lot-a-final
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/recette-paris-build8-lot-a-20261214' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.5"
+      - name: Confirm existing candidate and no deployment modifications
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=474be886252b3e8b513a46c4b41e1c62774156dc
+          git diff --exit-code "$baseline" HEAD -- ios android capacitor.config.ts drizzle supabase .env package.json bun.lock src/integrations src/lib/plans.ts src/lib/paris-auth.ts src/lib/paris-auth.server.ts src/lib/ios-oauth.ts src/lib/mobile-auth.ts src/lib/apple-purchases.ts src/lib/apple-subscriptions.server.ts src/routes/auth.tsx src/routes/tarifs.tsx src/server.ts
+          git diff --exit-code "$baseline" HEAD -- .github/workflows ':(exclude).github/workflows/recette-paris-lot-a-final.yml'
+          echo "Paris authentication, purchases, native builds, schema and existing workflows preserved"
+          # No checked-in production env can be used during this recipe.
+          for f in .env*; do
+            if [[ -f "$f" ]]; then mv "$f" "$RUNNER_TEMP/recipe-${f#.}"; fi
+          done
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Complete automated integration suite
+        run: npm test -- --maxWorkers=3
+      - name: TypeScript validation
+        if: success() || failure()
+        run: node_modules/.bin/tsc --noEmit
+      - name: Build Paris with fictitious configuration, no deployment
+        env:
+          NITRO_PRESET: cloudflare-module
+          VITE_SUPABASE_URL: https://cohfcprkwiszcenxzalg.supabase.co
+          VITE_SUPABASE_PROJECT_ID: cohfcprkwiszcenxzalg
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_fictif
+          VITE_MG_PARIS_AUTH: "true"
+          VITE_ENABLE_APPLE_PURCHASES: "false"
+          VITE_ENABLE_GOOGLE_PLAY_PURCHASES: "false"
+        run: npm run build
+      - name: Simulated Worker - login and Apple isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/mg-paris-validation.XXXXXX")"
+          npm install --prefix "$work" --ignore-scripts --no-fund --no-audit --save-exact miniflare@5.20261208.1
+          cp tools/validation-paris/worker.mjs "$work/worker.mjs"
+          node "$work/worker.mjs" .output/server
+
+  removal-storage:
+    name: Retrait et fichiers - meme schema, pile locale
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/recette-paris-build8-lot-a-20261214' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.5"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.84.2
+      - name: Start disposable local schema, not hosted Paris
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d "$RUNNER_TEMP/mg-paris-removal.XXXXXX")"
+          printf '%s' "$lab" > "$RUNNER_TEMP/mg-removal-path"
+          cd "$lab"
+          supabase init
+          mkdir -p supabase/migrations
+          index=0
+          for file in "$GITHUB_WORKSPACE"/drizzle/migrations/*.sql; do
+            printf -v prefix '202601010000%02d' "$index"
+            cp "$file" "supabase/migrations/${prefix}_$(basename "$file")"
+            index=$((index+1))
+          done
+          test "$index" -eq 32
+          cp "$GITHUB_WORKSPACE/docs/lot-a-item-removal.sql" supabase/seed.sql
+          supabase start -x studio,mailpit,edge-runtime,imgproxy,logflare,vector,supavisor > "$RUNNER_TEMP/mg-removal-start.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/mg-removal-start.log" | sed -E 's/(eyJ[A-Za-z0-9._-]+)/[local-token]/g'; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/mg-removal-status.env" 2>/dev/null
+      - name: Real Auth and file-byte checks, concurrent upload and restore
+        env:
+          MG_LOCAL_ITEM_REMOVAL: "1"
+          REMOVAL_STATUS_PATH: ${{ runner.temp }}/mg-removal-status.env
+        run: bun experiments/item-removal-recipe/verify.mjs
+      - name: Destroy local fixture
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/mg-removal-path" ]; then
+            cd "$(cat "$RUNNER_TEMP/mg-removal-path")"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/mg-removal-status.env" "$RUNNER_TEMP/mg-removal-start.log"
