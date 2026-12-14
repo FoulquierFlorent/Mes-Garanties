@@ -24,6 +24,10 @@ Le test couvre les deux origines HTTPS autorisées, les trois noms de fournisseu
 
 ## Conditions avant essai sur appareil
 
+Sur la base de test de Paris, la création de comptes et le fournisseur Google sont désactivés. L'écran masque ces choix par défaut. Pour les proposer ultérieurement, vérifier chaque réglage côté serveur et son parcours complet avant d'activer respectivement `VITE_MG_PARIS_SIGNUPS` et `VITE_MG_PARIS_GOOGLE` à `true` lors de la compilation. Le masquage côté interface ne remplace pas les autorisations du serveur.
+
+Après une interruption de la connexion Lovable sur iOS, le bouton « Choisir mon compte Lovable » ouvre uniquement la page d'accueil de Lovable dans le navigateur iOS. Le retour ne déclenche aucune connexion automatique. Vérifier le choix du compte puis relancer explicitement la connexion. La version installée doit être testée sur appareil après configuration des retours.
+
 - Garder le client et le serveur sur la même base. Le client exige la clé publique du projet et `VITE_MG_PARIS_AUTH=true`. Le serveur contrôle `SUPABASE_URL` et `MG_PARIS_AUTH=true`. Le serveur destinataire doit prendre en charge le chemin exact `/~oauth/initiate` avant tout autre gestionnaire. Éviter la réécriture automatique entre les deux noms de domaine.
 - Pour chaque origine du site, `https://mesgaranties.com` et `https://www.mesgaranties.com`, vérifier les adresses exactes de retour Supabase `/api/ios/return` pour iOS et `/auth` pour le navigateur. Conserver les liens de récupération existants. Éviter les motifs génériques. Ne pas journaliser les paramètres, les en-têtes privés ou les réponses de connexion.
 - Le build iOS impose le chemin de départ, trois paramètres et une valeur hexadécimale de 64 caractères. Le client transforme le défi public S256 en hexadécimal. Le serveur reconstruit le défi et fait revenir le navigateur système sur le même hôte. Le retour transporte un code à usage unique et un état. Seul le client à l'origine de la connexion détient le vérificateur. Contrôler cette chaîne sur un appareil avant toute bascule.
