@@ -2,17 +2,22 @@ import { queryOptions } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { callStoreRpc } from "@/lib/store-db";
 import type { Tables } from "@/integrations/supabase/types";
+import { isItemRemoved } from "@/lib/item-removal";
 
-export type Item = Tables<"items">;
+// Optional fields allow the old schema to stay readable until the candidate
+// migration is explicitly installed. The removal action then remains disabled.
+export type Item = Tables<"items"> & { removed_at?: string | null; removal_revision?: number };
 
-export const itemsQuery = queryOptions({
-  queryKey: ["items"],
-  queryFn: async () => {
+const itemQueryDefinition = {
+  queryKey: ["items"] as const,
+  queryFn: async (): Promise<Item[]> => {
     const { data, error } = await supabase.from("items").select("*").order("purchase_date", { ascending: false });
     if (error) throw error;
-    return data;
+    return data as Item[];
   },
-});
+};
+export const allItemsQuery = queryOptions(itemQueryDefinition);
+export const itemsQuery = queryOptions({ ...itemQueryDefinition, select: (data: Item[]) => data.filter((item) => !isItemRemoved(item)) });
 
 export const todayISO = () => {
   const now = new Date();

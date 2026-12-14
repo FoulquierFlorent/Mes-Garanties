@@ -20,7 +20,7 @@ function ArchivePage() {
     <main className="mx-auto max-w-4xl px-5 py-12">
       <Button asChild variant="outline" size="sm" className="rounded-full"><Link to="/app">← Objets</Link></Button>
       <h1 className="mt-6 text-4xl sm:text-5xl">Affaires classées</h1>
-      <p className="mt-1 text-sm text-muted-foreground">Objets dont toutes les garanties sont expirées.</p>
+      <p className="mt-1 text-sm text-muted-foreground">Objets dont toutes les garanties renseignées sont expirées. Ils ne sont pas supprimés : leurs factures et leur historique restent accessibles.</p>
       {items.length === 0 ? <p className="mt-12 text-center text-muted-foreground">Aucune affaire classée.</p> : (
         <ul className="mt-8 space-y-3">
           {items.map((i) => (

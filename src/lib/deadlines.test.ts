@@ -12,7 +12,9 @@ describe("upcomingDeadlines", () => {
     ];
     const r = upcomingDeadlines(items, "2026-01-01");
     expect(r).toHaveLength(5);
-    expect(r.map((d) => d.date)).toEqual(["2026-01-10", "2026-06-01", "2027-01-10", "2027-05-01", "2027-06-01"]);
+    expect(r.map((d) => d.date)).toEqual(["2026-06-01", "2027-01-10", "2027-05-01", "2027-06-01", "2028-01-10"]);
+    // Item A explicitly disables reminders, but its two warranty deadlines remain.
+    expect(r.filter((d) => d.id === "a").map((d) => d.kind)).toEqual(["end", "end"]);
     expect(r.some((d) => d.id === "b")).toBe(false);
     expect(r[2]?.warrantyKey).toBe("base");
   });

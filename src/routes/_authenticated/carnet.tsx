@@ -4,7 +4,8 @@ import { useState } from "react";
 import { BookOpen, Wrench, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { itemsQuery, todayISO, fmt, formatPrice } from "@/lib/items";
+import { itemsQuery, allItemsQuery, todayISO, fmt, formatPrice } from "@/lib/items";
+import { isItemRemoved } from "@/lib/item-removal";
 import { MAINTENANCE_KINDS, FREQUENCIES, suggestionsFor, entryStatus, addMonths, parseCustomMonths, totals, type MaintenanceKind } from "@/lib/maintenance";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,21 +32,24 @@ const STATUS = { retard: ["En retard", "bg-destructive"], bientot: ["Bientôt", 
 
 function CarnetPage() {
   const { objet } = Route.useSearch();
-  const { data: items } = useSuspenseQuery(itemsQuery);
+  const { data: retainedItems } = useSuspenseQuery(allItemsQuery);
+  const items = retainedItems.filter((item) => !isItemRemoved(item));
+  const activeIds = new Set(items.map((item) => item.id));
   const { data: entries } = useSuspenseQuery(maintenanceQuery);
   const qc = useQueryClient();
   const [open, setOpen] = useState(!!objet);
   const today = todayISO();
-  const name = (id: string) => items.find((i) => i.id === id)?.name ?? "Objet";
-  const scoped = objet ? entries.filter((e) => e.item_id === objet) : entries;
-  const upcoming = scoped.filter((e) => e.next_date && e.next_date >= today).sort((a, b) => a.next_date!.localeCompare(b.next_date!));
-  const late = scoped.filter((e) => entryStatus(e, today) === "retard");
+  const name = (id: string) => retainedItems.find((i) => i.id === id)?.name ?? "Objet";
+  const retainedIds = new Set(retainedItems.map((item) => item.id));
+  const scoped = entries.filter((e) => retainedIds.has(e.item_id) && (!objet || e.item_id === objet));
+  const upcoming = scoped.filter((e) => activeIds.has(e.item_id) && e.next_date && e.next_date >= today).sort((a, b) => a.next_date!.localeCompare(b.next_date!));
+  const late = scoped.filter((e) => activeIds.has(e.item_id) && entryStatus(e, today) === "retard");
   const history = scoped.filter((e) => e.done_date).sort((a, b) => b.done_date!.localeCompare(a.done_date!));
   const t = totals(scoped);
 
   const markDone = async (id: string, freq: number | null) => {
     const e = entries.find((x) => x.id === id);
-    if (!e?.next_date) return;
+    if (!e?.next_date || !activeIds.has(e.item_id)) return;
     try {
       const { data, error } = await supabase.from("maintenance_entries").update({ done_date: today, next_date: null }).eq("id", id).not("next_date", "is", null).select("id").maybeSingle();
       if (error) throw error;
@@ -59,7 +63,7 @@ function CarnetPage() {
     finally { await qc.invalidateQueries({ queryKey: ["maintenance"] }); }
   };
   const removeEntry = async (id: string) => {
-    if (!window.confirm("Supprimer cette intervention du carnet ?")) return;
+    if (!entries.some((e) => e.id === id && activeIds.has(e.item_id)) || !window.confirm("Supprimer cette intervention du carnet ?")) return;
     const { error } = await supabase.from("maintenance_entries").delete().eq("id", id);
     if (error) { toast.error("Suppression impossible."); return; }
     toast.success("Intervention supprimée");
@@ -74,16 +78,16 @@ function CarnetPage() {
           <span className="min-w-0 font-medium">{e.title}</span>
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className={`h-2 w-2 rounded-full ${color}`} />{label}</span>
         </div>
-        <Link to="/objet/$id" params={{ id: e.item_id }} className="text-xs text-accent hover:underline">{name(e.item_id)}</Link>
+        {activeIds.has(e.item_id) ? <Link to="/objet/$id" params={{ id: e.item_id }} className="text-xs text-accent hover:underline">{name(e.item_id)}</Link> : <span className="text-xs text-muted-foreground">{name(e.item_id)} · fiche retirée</span>}
         <p className="text-xs text-muted-foreground">
           {MAINTENANCE_KINDS[e.kind as MaintenanceKind] ?? e.kind}
           {e.done_date && ` · fait le ${fmt(e.done_date)}`}{e.next_date && ` · prévu le ${fmt(e.next_date)}`}
           {e.amount != null && ` · ${formatPrice(Number(e.amount))}`}{e.provider && ` · ${e.provider}`}
         </p>
-        <div className="mt-2 flex flex-wrap gap-2">
+        {activeIds.has(e.item_id) && <div className="mt-2 flex flex-wrap gap-2">
           {e.next_date && <Button size="sm" variant="outline" onClick={() => markDone(e.id, e.frequency_months)}>Marquer comme effectué</Button>}
           <Button size="sm" variant="ghost" className="text-muted-foreground hover:text-destructive" onClick={() => removeEntry(e.id)}><Trash2 className="h-3.5 w-3.5" />Supprimer</Button>
-        </div>
+        </div>}
       </li>
     );
   };
@@ -102,8 +106,8 @@ function CarnetPage() {
           <div key={l as string} className="rounded-lg border bg-card p-3"><p className="text-xs text-muted-foreground">{l}</p><p className="text-lg font-medium">{formatPrice(v as number)}</p></div>
         ))}
       </div>
-      <Button className="mt-6" onClick={() => setOpen((o) => !o)}><Plus />Ajouter une intervention</Button>
-      {open && <AddForm items={items} defaultItem={objet} onDone={() => { setOpen(false); qc.invalidateQueries({ queryKey: ["maintenance"] }); }} />}
+      <Button className="mt-6" disabled={items.length === 0 || (!!objet && !activeIds.has(objet))} onClick={() => setOpen((o) => !o)}><Plus />Ajouter une intervention</Button>
+      {open && items.length > 0 && (!objet || activeIds.has(objet)) && <AddForm items={items} defaultItem={objet} onDone={() => { setOpen(false); qc.invalidateQueries({ queryKey: ["maintenance"] }); }} />}
       <Section title="En retard" list={late} empty="Aucun entretien en retard." />
       <Section title="Prochains entretiens" list={upcoming} empty="Aucun entretien programmé." />
       <Section title="Historique des interventions" list={history} empty="Aucune intervention enregistrée." />
@@ -118,7 +122,7 @@ function AddForm({ items, defaultItem, onDone }: { items: { id: string; name: st
   const item = items.find((i) => i.id === f.item_id);
   const num = (s: string) => (s.trim() ? Number(s.replace(",", ".")) : null);
   const submit = async (): Promise<void> => {
-    if (!f.item_id || !f.title.trim()) { toast.error("Choisissez un objet et indiquez l’intervention."); return; }
+    if (!item || !f.title.trim()) { toast.error("Choisissez un objet et indiquez l’intervention."); return; }
     if (f.freq === "custom" && !parseCustomMonths(f.customFreq)) { toast.error("Indiquez un nombre de mois entre 1 et 120."); return; }
     const amount = num(f.amount), covered = num(f.covered);
     if ([amount, covered].some((v) => v !== null && (!Number.isFinite(v) || v < 0)) || (amount !== null && covered !== null && covered > amount)) {

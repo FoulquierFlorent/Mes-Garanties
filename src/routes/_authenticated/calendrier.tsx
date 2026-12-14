@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, ArrowUpRight, Bell } from "lucide-react";
 import { itemsQuery, todayISO, fmt } from "@/lib/items";
 import { maintenanceQuery } from "@/routes/_authenticated/carnet";
 import { entryStatus } from "@/lib/maintenance";
-import { ALERT_LEAD_LABELS, alertDate, firstYearReminder, itemWarranties, toISO, type AlertKey } from "@/lib/warranty";
+import { ALERT_LEAD_LABELS, warrantyReminderDate, firstYearReminderForItem, itemWarranties, selectedAlertKeys, toISO, type AlertKey } from "@/lib/warranty";
 import { Button } from "@/components/ui/button";
 import { ReminderMarker, WarrantyMarker, WARRANTY_LEGEND } from "@/components/WarrantyMarker";
 import { groupByItem, type Deadline, type ItemDeadlines } from "@/lib/deadlines";
@@ -51,11 +51,15 @@ function CalendarPage() {
   const events = new Map<string, Ev[]>();
   const push = (d: string, e: Ev) => events.set(d, [...(events.get(d) ?? []), e]);
   items.forEach((i) => {
-    if (showAlerts) push(firstYearReminder(i.purchase_date), { id: i.id, name: i.name, warranty: "Rappel", warrantyKey: "base", kind: "first-year" });
+    const firstYear = firstYearReminderForItem(i);
+    if (showAlerts && firstYear) push(firstYear, { id: i.id, name: i.name, warranty: "Rappel", warrantyKey: "base", kind: "first-year" });
     itemWarranties(i).forEach((w) => {
       const warranty = WARRANTY_LEGEND.find((entry) => entry.key === w.key)?.label ?? w.label;
       push(w.end, { id: i.id, name: i.name, warranty, warrantyKey: w.key, kind: "end" });
-      if (showAlerts) (i.alerts as AlertKey[]).forEach((a) => push(alertDate(w.end, a), { id: i.id, name: i.name, warranty, warrantyKey: w.key, kind: a }));
+      if (showAlerts) selectedAlertKeys(i.alerts).forEach((a) => {
+        const date = warrantyReminderDate(i, w, a);
+        if (date) push(date, { id: i.id, name: i.name, warranty, warrantyKey: w.key, kind: a });
+      });
     });
   });
 
@@ -69,7 +73,7 @@ function CalendarPage() {
   if (showMaint) {
     const itemNames = new Map(items.map((i) => [i.id, i.name]));
     maintenance.forEach((m) => {
-      if (!m.next_date) return;
+      if (!m.next_date || !itemNames.has(m.item_id)) return;
       const ev: MaintEv = { id: m.id, itemId: m.item_id, itemName: itemNames.get(m.item_id) ?? "Objet", title: m.title, date: m.next_date, status: entryStatus(m, today) };
       maintMap.set(m.next_date, [...(maintMap.get(m.next_date) ?? []), ev]);
     });

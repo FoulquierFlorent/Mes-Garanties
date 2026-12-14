@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
-import { itemWarranties, status, type Status } from "@/lib/warranty";
+import { itemWarrantySummaries, type WarrantyItem, type Status } from "@/lib/warranty";
 import { categoryImage } from "@/lib/category-images";
 import { cn } from "@/lib/utils";
 
@@ -15,13 +15,20 @@ export function StatTile({ value, label }: { value: number; label: string }) {
   );
 }
 
-type Itemish = Parameters<typeof itemWarranties>[0] & { id: string; name: string; category: string };
+type Itemish = WarrantyItem & { id: string; name: string; category: string };
 
 /** Statut global d'un objet : la garantie qui court le plus longtemps. */
 export function itemCoverage(item: Itemish, today: string): { end: string | null; status: Status | null } {
-  const ends = itemWarranties(item).map((w) => w.end).sort();
-  const end = ends.at(-1) ?? null;
-  return { end, status: end ? status(end, today) : null };
+  const summaries = itemWarrantySummaries(item, today);
+  const datedActive = summaries.filter(w => w.end !== null && (w.status === "active" || w.status === "soon"));
+  if (datedActive.length) {
+    const longest = [...datedActive].sort((a,b) => a.end!.localeCompare(b.end!)).at(-1)!;
+    return { end: longest.end, status: longest.status === "active" ? "active" : "soon" };
+  }
+  if (summaries.length && summaries.every(w => w.status === "expired" && w.end !== null)) {
+    return { end: summaries.map(w => w.end!).sort().at(-1) ?? null, status: "expired" };
+  }
+  return { end: null, status: null };
 }
 
 const STATUS_TEXT: Record<Status, string> = { active: "Couvert", soon: "Bientôt expiré", expired: "Expiré" };

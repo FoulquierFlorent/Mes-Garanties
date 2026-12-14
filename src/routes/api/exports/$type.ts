@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 import type { Item } from "@/lib/items";
+import { isItemRemoved } from "@/lib/item-removal";
 import { canExportInsurance, PLAN_LABELS, type PlanId } from "@/lib/plans";
 import { filterItemsByPeriod, insuranceFileName, makeInsurancePdf, type ReceiptFile } from "@/lib/insurance-pdf";
 import { buildAccountingCsv, makeReceiptsZip, type AccountingEntry, type ZipReceipt } from "@/lib/accounting-export";
@@ -89,12 +90,13 @@ export const Route = createFileRoute("/api/exports/$type")({
           const { data: items, error: itemsError } = await supabase.from("items").select("*")
             .eq("household_id", householdId).order("purchase_date", { ascending: false });
           if (itemsError) return json("lecture_impossible", 500);
-          if (!items?.length) return json("inventaire_vide", 409);
+          const activeItems = ((items ?? []) as Item[]).filter((item) => !isItemRemoved(item));
+          if (!activeItems.length) return json("inventaire_vide", 409);
 
           const today = new Date().toISOString().slice(0, 10);
           const pdf = await makeInsurancePdf({
             owner: membership.households.name,
-            items: items as Item[],
+            items: activeItems,
             names: {},
             today,
             receipts: [],
@@ -149,7 +151,8 @@ export const Route = createFileRoute("/api/exports/$type")({
           ]);
           if (itemsError || membersError) return json("lecture_impossible", 500);
           const allItems = (itemData ?? []) as Item[];
-          const items = filterItemsByPeriod(allItems, from, to);
+          // Accounting keeps the historical invoices; insurance inventory uses active items.
+          const items = filterItemsByPeriod(type === "assurance-pdf" ? allItems.filter((item) => !isItemRemoved(item)) : allItems, from, to);
           const names = Object.fromEntries((memberData ?? []).map((member) => [member.user_id, member.display_name?.trim() || "Membre"]));
           const today = new Date().toISOString().slice(0, 10);
           const label = periodLabel(from, to);
