@@ -27,6 +27,6 @@ console.log("PASS: "+expected.size+" protected release blobs unchanged against "
 // fixture clients must not become an app runtime dependency.
 for(const path of sources){
   const source=readFileSync(root+path,"utf8");
-  assert.ok(!/\bmg_doc_lab\b|mg-documents-lab|(?:from\s*|import\s*\(\s*|import\s*)["'][^"'\n]*(?:experiments\/|document-storage-v2\/|document-library-v2\/)/.test(source),"Laboratory reference in runtime source: "+path);
+  assert.ok(!/\bmg_doc_lab\b|\bmg_document_bridge\b|mg-documents-lab|mg-bridge-originals|(?:from\s*|import\s*\(\s*|import\s*)["'][^"'\n]*(?:experiments\/|document-storage-v2\/|document-library-v2\/)/.test(source),"Laboratory reference in runtime source: "+path);
 }
 console.log("PASS: "+sources.length+" runtime source files checked for laboratory imports or schema identifiers");

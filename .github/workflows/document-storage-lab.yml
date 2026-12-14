@@ -4,6 +4,7 @@ on:
     branches: [work/fiabilite-audit-20261213]
     paths:
       - "experiments/document-storage-v2/**"
+      - "experiments/document-schema-bridge/**"
       - ".github/workflows/document-storage-lab.yml"
 permissions:
   contents: read
@@ -59,3 +60,77 @@ jobs:
             supabase stop --no-backup
           fi
           rm -f "$RUNNER_TEMP/mg-storage-status.env" "$RUNNER_TEMP/mg-storage-start.log"
+
+
+  legacy-schema:
+    name: Actual application schema compatibility (disposable)
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/fiabilite-audit-20261213' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.84.2
+      - name: Apply exact checked-in application migrations to a fresh local stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d "$RUNNER_TEMP/mg-schema-bridge.XXXXXX")"
+          printf '%s' "$lab" > "$RUNNER_TEMP/mg-bridge-path"
+          cd "$lab"
+          supabase init
+          mkdir -p supabase/migrations supabase/tests
+          index=0
+          for file in "$GITHUB_WORKSPACE"/drizzle/migrations/*.sql; do
+            printf -v prefix '202601010000%02d' "$index"
+            cp "$file" "supabase/migrations/$(printf '%s' "$prefix")_$(basename "$file")"
+            index=$((index+1))
+          done
+          test "$index" -eq 32
+          cp "$GITHUB_WORKSPACE"/supabase/tests/*.sql supabase/tests/
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          s,n=re.subn(r'^project_id\s*=\s*".*"$','project_id = "mg-schema-bridge"',s,count=1,flags=re.M)
+          assert n == 1
+          s,n=re.subn(r'^schemas\s*=\s*\[[^\n]*\]','schemas = ["public", "graphql_public", "mg_document_bridge"]',s,count=1,flags=re.M)
+          assert n == 1
+          p.write_text(s)
+          PY
+          # Never register the candidate as a migration. Seed the disposable
+          # stack only after the actual application's migrations have run.
+          { printf "SET mg_document_bridge.disposable = 'yes';\n"; cat "$GITHUB_WORKSPACE/experiments/document-schema-bridge/schema.sql"; } > supabase/seed.sql
+          supabase start -x studio,mailpit,edge-runtime,imgproxy,logflare,vector,supavisor > "$RUNNER_TEMP/mg-bridge-start.log" 2>&1 || { tail -n 40 "$RUNNER_TEMP/mg-bridge-start.log" | sed -E 's/(eyJ[A-Za-z0-9._-]+)/[local-token]/g'; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/mg-bridge-status.env" 2>/dev/null
+      - name: Existing database regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$(cat "$RUNNER_TEMP/mg-bridge-path")"
+          supabase test db
+      - name: Exercise candidate bridge with actual application tables and end-user JWTs
+        env:
+          MG_LOCAL_SCHEMA_BRIDGE: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BRIDGE_STATUS_PATH="$RUNNER_TEMP/mg-bridge-status.env"
+          bun experiments/document-schema-bridge/verify.mjs
+      - name: Destroy disposable stack
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/mg-bridge-path" ]; then
+            cd "$(cat "$RUNNER_TEMP/mg-bridge-path")"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/mg-bridge-status.env" "$RUNNER_TEMP/mg-bridge-start.log"
