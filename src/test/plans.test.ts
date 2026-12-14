@@ -19,7 +19,7 @@ describe("formules et prix de la page Tarifs", () => {
   });
 
   it("l'offre professionnels est Titane, présentée à part", () => {
-    expect(PRO_PLANS.map((p) => p.name)).toEqual(["Mes garanties Titane"]);
+    expect(PRO_PLANS.map((p) => p.name)).toEqual(["Titane Pro"]);
   });
 
   it("les prix mensuels et annuels sont ceux annoncés", () => {
