@@ -1151,4 +1151,49 @@ REVOKE EXECUTE ON FUNCTION mg_doc_lab.list_upload_reviews(uuid,uuid,integer),
 GRANT EXECUTE ON FUNCTION mg_doc_lab.list_upload_reviews(uuid,uuid,integer),
   mg_doc_lab.inspect_upload_review(uuid,uuid,timestamptz),mg_doc_lab.approve_upload_independent(uuid,uuid,timestamptz,bigint,text) TO service_role;
 
+
+-- LAB ONLY. Document lifecycle revision protects the new library and trash
+-- adapters from a confirmation made before a trash/restore cycle.
+ALTER TABLE mg_doc_lab.documents ADD COLUMN lifecycle_revision bigint NOT NULL DEFAULT 0
+  CHECK(lifecycle_revision BETWEEN 0 AND 9007199254740991);
+CREATE FUNCTION mg_doc_lab.advance_document_lifecycle() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $docrevision$
+BEGIN
+  IF NEW.trashed_at IS DISTINCT FROM OLD.trashed_at THEN
+    NEW.lifecycle_revision:=OLD.lifecycle_revision+1;
+  ELSE
+    NEW.lifecycle_revision:=OLD.lifecycle_revision;
+  END IF;
+  RETURN NEW;
+END $docrevision$;
+-- PostgreSQL runs triggers of the same kind in alphabetical order; the
+-- existing doc_trash_time normalizes the timestamp before this trigger.
+CREATE TRIGGER z_document_revision BEFORE UPDATE ON mg_doc_lab.documents
+  FOR EACH ROW EXECUTE FUNCTION mg_doc_lab.advance_document_lifecycle();
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.advance_document_lifecycle() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.advance_document_lifecycle() TO service_role;
+CREATE OR REPLACE VIEW mg_doc_lab.library WITH (security_invoker = true) AS
+  SELECT * FROM mg_doc_lab.documents WHERE trashed_at IS NULL;
+CREATE OR REPLACE VIEW mg_doc_lab.document_trash WITH (security_invoker = true) AS
+  SELECT * FROM mg_doc_lab.documents WHERE trashed_at IS NOT NULL;
+CREATE VIEW mg_doc_lab.workspace_library WITH (security_invoker = true) AS
+  SELECT d.id,d.original_name,d.household_id,d.byte_size,d.media_type,d.lifecycle_revision,
+    mg_doc_lab.can_manage_scope(d.owner_id,d.household_id) AS can_trash,
+    (SELECT count(*) FROM mg_doc_lab.links l WHERE l.document_id=d.id) AS visible_links
+  FROM mg_doc_lab.documents d WHERE d.trashed_at IS NULL;
+REVOKE ALL ON mg_doc_lab.workspace_library FROM PUBLIC,anon,authenticated;
+GRANT SELECT ON mg_doc_lab.workspace_library TO authenticated;
+-- Scope check is inside the same locked transaction for a tracked item.
+CREATE FUNCTION mg_doc_lab.restore_scoped_tracked_item(
+  p_actor uuid,p_item uuid,p_revision bigint,p_expected_trash timestamptz,p_household uuid
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $scopedrestore$
+DECLARE i mg_doc_lab.items%ROWTYPE;
+BEGIN
+  SELECT * INTO i FROM mg_doc_lab.items WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR i.household_id IS DISTINCT FROM p_household THEN RETURN NULL; END IF;
+  RETURN mg_doc_lab.save_tracked_item_trash(p_actor,p_item,p_revision,false,p_expected_trash);
+END $scopedrestore$;
+REVOKE EXECUTE ON FUNCTION mg_doc_lab.restore_scoped_tracked_item(uuid,uuid,bigint,timestamptz,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_doc_lab.restore_scoped_tracked_item(uuid,uuid,bigint,timestamptz,uuid) TO service_role;
+
 NOTIFY pgrst, 'reload schema';

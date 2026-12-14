@@ -5,8 +5,10 @@ import type { TrashEntry, TrashGateway } from "../../src/components/DocumentTras
 type LabOptions = {
   api: string; anonKey: string; accessToken: string; expectedUserId: string;
   pageSize?: number; maxPages?: number;
+  /** Undefined is the old all-scopes fixture; a workspace binds one scope. */
+  householdId?: string|null;
   /** Trusted local server fixture: derives actor from the verified JWT. */
-  restoreTrackedItem?: (entry: {id:string;trashedAt:string;revision:number}, accessToken:string, signal:AbortSignal)=>Promise<unknown>;
+  restoreTrackedItem?: (entry: {id:string;trashedAt:string;revision:number}, accessToken:string, signal:AbortSignal, householdId?:string|null)=>Promise<unknown>;
 };
 
 export function createLabTrashGateway(options: LabOptions): TrashGateway {
@@ -31,6 +33,11 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
     const { data, error } = await client.auth.getUser(options.accessToken);
     signal.throwIfAborted();
     if (error || data.user?.id !== options.expectedUserId) throw Error("Session unavailable");
+    if(options.householdId!=null){
+      const membership=await schema.from("members").select("household_id").eq("household_id",options.householdId).eq("user_id",options.expectedUserId).abortSignal(signal).maybeSingle();
+      signal.throwIfAborted();
+      if(membership.error||!membership.data)throw Error("Scope unavailable");
+    }
   }
 
   async function loadKind(kind: TrashEntry["kind"], signal: AbortSignal) {
@@ -40,8 +47,9 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
     let cursor: string | null = null;
     for (let page = 0; page < maxPages; page++) {
       signal.throwIfAborted();
-      const columns = "id," + nameColumn + ",household_id,trashed_at" + (kind === "item" ? ",journaled,revision" : "");
+      const columns = "id," + nameColumn + ",household_id,trashed_at" + (kind === "item" ? ",journaled,revision" : ",lifecycle_revision");
       let query = schema.from(view).select(columns).order("id").limit(pageSize + 1);
+      if(options.householdId!==undefined)query=options.householdId===null?query.is("household_id",null):query.eq("household_id",options.householdId);
       if (cursor !== null) query = query.gt("id", cursor);
       const { data, error } = await query.abortSignal(signal);
       signal.throwIfAborted();
@@ -52,6 +60,7 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
         if (typeof row.id !== "string" || typeof name !== "string" ||
             typeof row.trashed_at !== "string" ||
             (row.household_id !== null && typeof row.household_id !== "string") ||
+            (options.householdId!==undefined&&row.household_id!==options.householdId) ||
             (cursor !== null && row.id <= cursor)) throw Error("Invalid trash row");
         let revision: number | undefined;
         if (kind === "item") {
@@ -61,6 +70,11 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
           } else if (row["journaled"] !== false || row["revision"] !== null) {
             throw Error("Inconsistent tracked trash state");
           }
+        } else {
+          const value=row["lifecycle_revision"];
+          if(typeof value!=="number"||!Number.isSafeInteger(value)||value<0||value>=Number.MAX_SAFE_INTEGER)
+            throw Error("Invalid document revision");
+          revision=value;
         }
         entries.push({ id: row.id, kind, name, shared: row.household_id !== null, trashedAt: row.trashed_at,
           ...(revision === undefined ? {} : {revision}) });
@@ -86,11 +100,11 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
       if (!entry.id || !entry.trashedAt || Number.isNaN(Date.parse(entry.trashedAt))) return { status: "not_available" };
       // Journaled items are restored only through the trusted transaction.
       // Never downgrade to a direct UPDATE on missing, stale or denied receipts.
-      if (entry.revision !== undefined) {
-        if (entry.kind !== "item" || !Number.isSafeInteger(entry.revision) || entry.revision < 0 ||
+      if (entry.kind === "item" && entry.revision !== undefined) {
+        if (!Number.isSafeInteger(entry.revision) || entry.revision < 0 ||
             entry.revision >= Number.MAX_SAFE_INTEGER || !options.restoreTrackedItem) return {status:"not_available"};
         const result = await options.restoreTrackedItem(
-          {id:entry.id,trashedAt:entry.trashedAt,revision:entry.revision},options.accessToken,signal);
+          {id:entry.id,trashedAt:entry.trashedAt,revision:entry.revision},options.accessToken,signal,options.householdId);
         signal.throwIfAborted();
         await checkUser(signal);
         if (!result || typeof result !== "object") return {status:"not_available"};
@@ -103,13 +117,22 @@ export function createLabTrashGateway(options: LabOptions): TrashGateway {
       // timestamp rather than rounding it to JS milliseconds. An old dialog,
       // revoked rights, or a concurrent restore returns no updated row.
       let update = schema.from(table).update({ trashed_at: null }).eq("id", entry.id).eq("trashed_at", entry.trashedAt);
+      if(options.householdId!==undefined)update=options.householdId===null?update.is("household_id",null):update.eq("household_id",options.householdId);
       if(entry.kind === "item") update=update.eq("journaled",false);
-      const { data, error } = await update.select("id,trashed_at").abortSignal(signal);
+      else {
+        if(typeof entry.revision!=="number"||!Number.isSafeInteger(entry.revision)||entry.revision<0||entry.revision>=Number.MAX_SAFE_INTEGER)return {status:"not_available"};
+        update=update.eq("lifecycle_revision",entry.revision);
+      }
+      const { data, error } = await update.select(entry.kind==="document"?"id,trashed_at,lifecycle_revision":"id,trashed_at").abortSignal(signal);
       signal.throwIfAborted();
       if (error || !Array.isArray(data)) throw Error("Restoration unavailable");
       await checkUser(signal);
-      const row = data[0] as unknown as {id?: unknown; trashed_at?: unknown} | undefined;
+      const row = data[0] as unknown as {id?: unknown; trashed_at?: unknown; lifecycle_revision?:unknown} | undefined;
       if (data.length !== 1 || row?.id !== entry.id || row?.trashed_at !== null) return { status: "not_available" };
+      if(entry.kind==="document"){
+        if(row.lifecycle_revision!==entry.revision!+1)return {status:"not_available"};
+        return {status:"restored",id:entry.id,kind:"document",trashedAt:null,revision:entry.revision!+1};
+      }
       return { status: "restored", id: entry.id, kind: entry.kind, trashedAt: null };
     },
   };

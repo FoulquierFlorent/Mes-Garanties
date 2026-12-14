@@ -76,12 +76,12 @@ export function createLabOriginalUpload({api,client,service}){
 
 // The exact candidate panel contract, kept in the laboratory. The browser
 // would call a trusted server endpoint in production; never ship service here.
-export function createLabOriginalImportPanelGateway(options){
+export function createLabOriginalImportPanelGateway(options,householdId=undefined){
   const worker=createLabOriginalUpload(options);
   return {
     async submit(request,signal){
       signal.throwIfAborted();
-      if(!(request.file instanceof Blob)||request.file.size<1||request.file.size>max)return {status:"denied"};
+      if((householdId!==undefined&&request.householdId!==householdId)||!(request.file instanceof Blob)||request.file.size<1||request.file.size>max)return {status:"denied"};
       const bytes=new Uint8Array(await request.file.arrayBuffer());
       signal.throwIfAborted();
       return worker.importOriginal({

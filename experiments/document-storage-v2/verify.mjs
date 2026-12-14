@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { PDFDocument } from "pdf-lib";
 import { createLabTrashGateway } from "./trash-gateway.ts";
+import {createLabIndependentLibrary} from "./independent-library-gateway.mjs";
 import { createLabOriginalUpload, createLabOriginalImportPanelGateway } from "./original-upload-gateway.mjs";
 import {createLabUploadReview,createLabUploadReviewPanelGateway} from "./upload-review-gateway.mjs";
 import {syntheticHevcContainer} from "./synthetic-hevc.ts";
@@ -301,14 +302,14 @@ async function gatewayFor(user,extra={}){
   assert.ok(session?.access_token);
   // Server-only fixture: authenticate the supplied fixed JWT independently;
   // never derive the actor from the entry or from a caller-selected user ID.
-  const restoreTrackedItem=async(entry,accessToken,signal)=>{
+  const restoreTrackedItem=async(entry,accessToken,signal,householdId)=>{
     signal.throwIfAborted();
     const verified=ok(await service.auth.getUser(accessToken),"verify restoration JWT").user;
     signal.throwIfAborted();
     if(!verified?.id)return null;
-    const saved=ok(await rpc(service,"save_tracked_item_trash",{
-      p_actor:verified.id,p_item:entry.id,p_revision:entry.revision,p_trash:false,p_expected_trash:entry.trashedAt
-    }),"restore tracked item");
+    const baseArgs={p_actor:verified.id,p_item:entry.id,p_revision:entry.revision,p_expected_trash:entry.trashedAt};
+    const saved=ok(await rpc(service,householdId===undefined?"save_tracked_item_trash":"restore_scoped_tracked_item",
+      householdId===undefined?{...baseArgs,p_trash:false}:{...baseArgs,p_household:householdId}),"restore tracked item");
     signal.throwIfAborted();
     return saved;
   };
@@ -1091,5 +1092,76 @@ for(const r of reviewFinal){
   assert.ok(stored&&stored.length===r.byte_size&&hash(stored)===r.sha256);
 }
 check(true,"all original bytes retained after supervised review");
+
+
+// Workspace contract: independent originals, fixed scope, reversible trash.
+// No privileged key for library reads/downloads or document transitions.
+async function independentFor(user,householdId,pageSize=30){
+  const session=ok(await user.client.auth.getSession(),"local library session").session;
+  assert.ok(session?.access_token);
+  return createLabIndependentLibrary({api,anonKey:config.ANON_KEY,accessToken:session.access_token,expectedUserId:user.id,householdId,pageSize});
+}
+const familyLibrary=await independentFor(a,H);
+const ownLibrary=await independentFor(a,null);
+const readerLibrary=await independentFor(c,H);
+const removedLibrary=await independentFor(b,H);
+const workspacePage=await familyLibrary.list(null,signal());
+const workspacePhoto=workspacePage.entries.find(x=>x.id===photoArgs.id);
+const standalone=workspacePage.entries.find(x=>x.id===fallbackArgs.id);
+assert.ok(workspacePhoto&&standalone);
+check(workspacePhoto.visibleLinks===1&&standalone.visibleLinks===0,"independent library includes linked and unlinked original");
+check(workspacePage.entries.every(x=>x.householdId===H)&&!workspacePage.entries.some(x=>x.id===heicArgs.id),"workspace library never mixes personal and household originals");
+check((await ownLibrary.list(null,signal())).entries.some(x=>x.id===heicArgs.id),"personal library lists standalone HEIC original");
+check(!workspacePage.entries.some(x=>x.id===pendingArgs.id||x.id===revokeReviewArgs.id),"workspace excludes trashed and unpublished originals");
+check(Object.keys(workspacePhoto).sort().join(",")==="byteSize,canTrash,householdId,id,mediaType,name,revision,visibleLinks","workspace projection exposes no private path or hash");
+const fetchedPhoto=await familyLibrary.download({id:workspacePhoto.id,revision:workspacePhoto.revision},signal());
+check(Buffer.from(await fetchedPhoto.arrayBuffer()).equals(photoBytes)&&fetchedPhoto.type==="image/png","workspace download verifies exact source bytes and media type");
+await assert.rejects(ownLibrary.download({id:workspacePhoto.id,revision:workspacePhoto.revision},signal()));
+check(true,"personal gateway cannot download household document by exact ID");
+const readonlyPhoto=(await readerLibrary.list(null,signal())).entries.find(x=>x.id===photoArgs.id);
+assert.ok(readonlyPhoto);
+check(!readonlyPhoto.canTrash&&(await readerLibrary.trash({id:readonlyPhoto.id,revision:readonlyPhoto.revision,confirmed:true},signal())).status==="denied","read-only member sees original but cannot trash it");
+await assert.rejects(removedLibrary.list(null,signal()));
+check(true,"removed member cannot list selected household workspace");
+const onePageLibrary=await independentFor(a,H,1);
+let pageCursor=null,workspaceIds=[];
+do{
+  const page=await onePageLibrary.list(pageCursor,signal());
+  workspaceIds.push(...page.entries.map(x=>x.id));
+  pageCursor=page.nextCursor;
+}while(pageCursor!==null&&workspaceIds.length<100);
+check(workspaceIds.length===workspacePage.entries.length&&new Set(workspaceIds).size===workspaceIds.length,"workspace keyset pagination enumerates each active original once");
+check((await familyLibrary.trash({id:workspacePhoto.id,revision:workspacePhoto.revision,confirmed:false},signal())).status==="denied","workspace requires explicit document trash confirmation");
+const workspaceTrashRace=await Promise.all([
+  familyLibrary.trash({id:workspacePhoto.id,revision:workspacePhoto.revision,confirmed:true},signal()),
+  familyLibrary.trash({id:workspacePhoto.id,revision:workspacePhoto.revision,confirmed:true},signal())
+]);
+check(workspaceTrashRace.filter(x=>x.status==="trashed").length===1,"concurrent document trash confirms exactly one revision");
+check(!(await familyLibrary.list(null,signal())).entries.some(x=>x.id===workspacePhoto.id),"trashed document hidden from independent library");
+await expectBytes(service,photoArgs.id,photoBytes,"workspace trash preserves original bytes");
+check(!(await list(a.client,"links")).some(x=>x.document_id===photoArgs.id),"trashed document hides its active links");
+const scopedTrash=await gatewayFor(a,{householdId:H});
+const personalScopedTrash=await gatewayFor(a,{householdId:null});
+const workspaceTrashed=(await scopedTrash.list(signal())).entries.find(x=>x.id===photoArgs.id);
+assert.ok(workspaceTrashed);
+check(workspaceTrashed.revision===workspacePhoto.revision+1&&workspaceTrashed.shared,"scoped trash lists exact document lifecycle revision");
+check((await personalScopedTrash.restore(workspaceTrashed,signal())).status==="not_available","personal trash cannot restore household document");
+check((await scopedTrash.restore({...workspaceTrashed,revision:workspacePhoto.revision},signal())).status==="not_available","stale document revision cannot restore");
+check((await scopedTrash.restore(workspaceTrashed,signal())).status==="restored","workspace trash restores original with next revision");
+const restoredPhoto=(await familyLibrary.list(null,signal())).entries.find(x=>x.id===photoArgs.id);
+check(restoredPhoto?.revision===workspacePhoto.revision+2&&restoredPhoto.visibleLinks===1,"workspace restore revives visible association and increments revision");
+check((await familyLibrary.trash({id:workspacePhoto.id,revision:workspacePhoto.revision,confirmed:true},signal())).status==="denied","old active confirmation cannot trash restored document");
+await assert.rejects(familyLibrary.download({id:workspacePhoto.id,revision:workspacePhoto.revision},signal()));
+check(true,"download requires current active document revision");
+const scopedItem=await trashItem(a,targetFresh,1,true,null);
+assert.equal(scopedItem?.revision,2);
+const scopedItemEntry=(await scopedTrash.list(signal())).entries.find(x=>x.id===targetFresh&&x.kind==="item");
+assert.ok(scopedItemEntry);
+check((await personalScopedTrash.restore(scopedItemEntry,signal())).status==="not_available","scoped item transaction cannot restore from another space");
+check((await scopedTrash.restore(scopedItemEntry,signal())).status==="restored","scoped item restoration keeps item journal");
+const boundImporter=createLabOriginalImportPanelGateway({api,client:a.client,service},null);
+check((await boundImporter.submit({id:randomUUID(),token:randomUUID(),householdId:H,itemId:null,revision:null,allowIndependent:true,confirmed:true,
+  file:new File([newBytes],"fictif.pdf",{type:"application/pdf"})},signal())).status==="denied","workspace import gateway cannot change its selected scope");
+check(ok(await db("documents").select("id"),"workspace final originals").length===16,"workspace navigation and trash create no new original records");
 
 console.log("TOTAL: "+count+" real Auth/Storage checks passed, synthetic PDFs, images and HEIC container only");

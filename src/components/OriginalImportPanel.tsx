@@ -18,6 +18,7 @@ export type OriginalImportGateway={
 type Props={
   scopeKey:string;householdId:string|null;target:ImportTarget|null;
   gateway:OriginalImportGateway;
+  onPublished?:()=>void;
 };
 type Outcome=OriginalImportResult|{status:"uncertain"};
 
@@ -28,8 +29,9 @@ export function OriginalImportPanel(props:Props){
   const key=JSON.stringify([props.scopeKey,props.householdId,props.target?.id??null,props.target?.revision??null]);
   return <ImportSession key={key} {...props}/>;
 }
-function ImportSession({householdId,target,gateway}:Props){
+function ImportSession({householdId,target,gateway,onPublished}:Props){
   const [file,setFile]=useState<File|null>(null);
+  const [fileInputKey,setFileInputKey]=useState(0);
   const [allowIndependent,setAllowIndependent]=useState(target===null);
   const [busy,setBusy]=useState(false);
   const [outcome,setOutcome]=useState<Outcome|null>(null);
@@ -81,6 +83,7 @@ function ImportSession({householdId,target,gateway}:Props){
         throw Error("Unexpected upload response");
       }
       setOutcome(result);
+      if(result.status==="published")onPublished?.();
     }catch{
       if(mounted.current&&!c.signal.aborted)setOutcome({status:"uncertain"});
     }finally{
@@ -94,7 +97,7 @@ function ImportSession({householdId,target,gateway}:Props){
     <p className="text-sm">{householdId===null?"Espace personnel":"Espace du foyer"} · {target?"Objet : "+target.name:"Bibliothèque indépendante, sans objet associé"}</p>
     <p className="text-xs text-muted-foreground">PDF, JPEG, PNG, WebP, HEIC ou HEIF compatible, 8 Mio maximum. L’original est conservé sans recompression. L’aperçu ou la lecture OCR HEIC peut être indisponible. Aucun scan IA distant n’est lancé ici.</p>
     <label className="block text-sm">Sélectionner un original
-      <input type="file" className="mt-1 block w-full" aria-label="Sélectionner un original" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" disabled={locked} onChange={e=>selectFile(e.target.files?.[0]??null)}/>
+      <input key={fileInputKey} type="file" className="mt-1 block w-full" aria-label="Sélectionner un original" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" disabled={locked} onChange={e=>selectFile(e.target.files?.[0]??null)}/>
     </label>
     {file&&<p className="break-all text-sm font-medium">{file.name}</p>}
     {target&&<label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={allowIndependent} disabled={locked} onChange={e=>setAllowIndependent(e.target.checked)}/>Conserver le justificatif sans association si la fiche a changé pendant l’import.</label>}
@@ -106,6 +109,10 @@ function ImportSession({householdId,target,gateway}:Props){
     {outcome?.status==="denied"&&<p role="alert" className="text-sm">L’import n’est pas autorisé ou confirmé. Conservez votre original et vérifiez les droits avant toute nouvelle demande.</p>}
     {retry&&<p role="alert" className="text-sm">Résultat non confirmé. Vous pouvez vérifier et reprendre cette même réservation sans créer de nouvel import.</p>}
     {(!locked||retry||busy)&&<Button type="button" disabled={!file||busy} onClick={()=>void submit()}>{busy?"Import en cours…":retry?"Vérifier et reprendre le même import":"Confirmer l’import"}</Button>}
+    {outcome?.status==="published"&&<Button type="button" variant="outline" onClick={()=>{
+      if(pending.current)return;
+      request.current=null;setFile(null);setOutcome(null);setError("");setAllowIndependent(target===null);setFileInputKey(n=>n+1);
+    }}>Importer un autre justificatif</Button>}
     <p className="text-xs text-muted-foreground">Conservez votre fichier d’origine. La reprise de cette réservation dans ce formulaire n’est disponible que tant qu’il reste ouvert ; aucune persistance locale n’est activée.</p>
   </section>;
 }
