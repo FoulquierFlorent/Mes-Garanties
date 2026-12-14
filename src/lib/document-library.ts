@@ -1,7 +1,7 @@
 import type { Item } from "@/lib/items";
 import type { DocumentAccessSnapshot } from "@/lib/document-backup-access";
 import { receiptDisplayName } from "@/lib/receipt-upload";
-import { itemWarranties } from "@/lib/warranty";
+import { itemWarrantySummaries } from "@/lib/warranty";
 
 export const LIBRARY_ITEM_PAGE = 20;
 export const LIBRARY_FILE_PAGE = 100;
@@ -24,8 +24,9 @@ export type LibraryFolder = {
 export function libraryItem(item: Item, today: string): LibraryItem {
   let coverage: LibraryCoverage = "unknown";
   try {
-    const warranties = itemWarranties(item);
-    if (warranties.length) coverage = warranties.some((w) => w.end >= today) ? "active" : "expired";
+    const warranties = itemWarrantySummaries(item, today);
+    if (warranties.some(w => w.status === "active" || w.status === "soon")) coverage = "active";
+    else if (warranties.length && warranties.every(w => w.status === "expired")) coverage = "expired";
   } catch { /* Missing or malformed historic dates must not hide documents. */ }
   return {
     id: item.id, access: { id: item.id, user_id: item.user_id, household_id: item.household_id }, name: item.name, category: item.category, brand: item.brand, store: item.store,

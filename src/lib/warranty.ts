@@ -1,4 +1,8 @@
 import { adjustedLegalEnd, parseRepairs } from "@/lib/repairs";
+import { parseWarrantyDate as parse, addMonths, toISO, warrantyEnd } from "@/lib/warranty-dates";
+import { OPTIONAL_WARRANTY_KEYS, readCommercialTerm, commercialExpiry, commercialStatus, isCivilDate } from "@/lib/commercial-warranty";
+export { toISO, warrantyEnd } from "@/lib/warranty-dates";
+export { OPTIONAL_WARRANTY_KEYS } from "@/lib/commercial-warranty";
 
 export type AlertKey = "6m" | "3m" | "1m" | "1w";
 
@@ -16,29 +20,6 @@ export const ALERT_LEAD_LABELS: Record<AlertKey, string> = {
   "1m": "1 mois avant la fin",
   "1w": "1 semaine avant la fin",
 };
-
-function parse(d: string) {
-  const [y = 0, m = 1, day = 1] = d.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, day));
-}
-
-export function toISO(d: Date) {
-  return d.toISOString().slice(0, 10);
-}
-
-function addMonths(d: Date, months: number) {
-  const r = new Date(d);
-  const day = r.getUTCDate();
-  r.setUTCDate(1);
-  r.setUTCMonth(r.getUTCMonth() + months);
-  const last = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth() + 1, 0)).getUTCDate();
-  r.setUTCDate(Math.min(day, last));
-  return r;
-}
-
-export function warrantyEnd(purchaseDate: string, months: number): string {
-  return toISO(addMonths(parse(purchaseDate), months));
-}
 
 export function firstYearReminder(purchaseDate: string): string {
   return warrantyEnd(purchaseDate, 12);
@@ -58,9 +39,6 @@ export const WARRANTY_LABELS: Record<WarrantyKey, string> = {
   extension: "Garantie d’extension",
   repair: "Garantie de réparation",
 };
-
-/** Garanties facultatives, exprimées en années entières. */
-export const OPTIONAL_WARRANTY_KEYS = ["store", "brand", "constructor", "extension", "repair"] as const;
 
 export type WarrantyItem = {
   purchase_date: string;
@@ -86,23 +64,24 @@ export type Warranty = { key: WarrantyKey; label: string; end: string };
 
 /** Échéance légale initiale, avant les prolongations liées aux réparations. */
 export function baseWarrantyEnd(item: WarrantyItem): string | null {
-  if (item.warranty_months <= 0) return null;
-  return warrantyEnd(warrantyDetail(item, "base").start_date || item.purchase_date, item.warranty_months);
+  if (!Number.isSafeInteger(item.warranty_months) || item.warranty_months <= 0) return null;
+  const start = warrantyDetail(item, "base").start_date || item.purchase_date;
+  if (!isCivilDate(start)) return null;
+  try {
+    const end = warrantyEnd(start, item.warranty_months);
+    return isCivilDate(end) && end >= start ? end : null;
+  } catch { return null; }
 }
 
 export function itemWarranties(item: WarrantyItem): Warranty[] {
   const warranties: Warranty[] = [];
   const baseEnd = baseWarrantyEnd(item);
   if (baseEnd) warranties.push({ key: "base", label: WARRANTY_LABELS.base, end: adjustedLegalEnd(baseEnd, parseRepairs(item.repairs)) ?? baseEnd });
-  const optional: [WarrantyKey, number | null | undefined][] = [
-    ["store", item.store_warranty_years],
-    ["brand", item.brand_warranty_years],
-    ["constructor", item.constructor_warranty_years],
-    ["extension", item.extension_warranty_years],
-    ["repair", item.repair_warranty_years],
-  ];
-  for (const [key, years] of optional) {
-    if (years) warranties.push({ key, label: WARRANTY_LABELS[key], end: warrantyEnd(warrantyDetail(item, key).start_date || item.purchase_date, years * 12) });
+  for (const key of OPTIONAL_WARRANTY_KEYS) {
+    const value = readCommercialTerm(item, key);
+    if (value.state !== "recorded") continue;
+    const end = commercialExpiry(value.term);
+    if (end) warranties.push({ key, label: WARRANTY_LABELS[key], end });
   }
   return warranties;
 }
@@ -129,6 +108,48 @@ export function status(endDate: string, today: string): Status {
   return "active";
 }
 
+/** Includes declarations without dates; unlike the deadline list, these
+ * entries must remain visible and prevent a misleading expired-only archive. */
+export type WarrantySummaryStatus = Status | "future" | "lifetime" | "unknown";
+export type WarrantySummary = { key: WarrantyKey; label: string; end: string | null; status: WarrantySummaryStatus };
+export const WARRANTY_SUMMARY_STATUS: Record<WarrantySummaryStatus, string> = {
+  active: "Active", soon: "Bientôt expirée", expired: "Expirée",
+  future: "À venir", lifetime: "À vie déclarée", unknown: "À vérifier",
+};
+export function itemWarrantySummaries(item: WarrantyItem, today: string): WarrantySummary[] {
+  const summaries: WarrantySummary[] = [];
+  const base = baseWarrantyEnd(item);
+  if (base) {
+    const end = adjustedLegalEnd(base, parseRepairs(item.repairs)) ?? base;
+    summaries.push({ key: "base", label: WARRANTY_LABELS.base, end, status: status(end, today) });
+  } else if (item.warranty_months !== 0) {
+    summaries.push({ key: "base", label: WARRANTY_LABELS.base, end: null, status: "unknown" });
+  }
+  for (const key of OPTIONAL_WARRANTY_KEYS) {
+    const value = readCommercialTerm(item, key);
+    if (value.state === "absent") continue;
+    const end = value.state === "recorded" ? commercialExpiry(value.term) : null;
+    const state = commercialStatus(value, today);
+    const display: WarrantySummaryStatus =
+      state === "dated_active" && end ? status(end, today) :
+      state === "expired" ? "expired" : state === "future" ? "future" :
+      state === "lifetime_declared" ? "lifetime" : "unknown";
+    summaries.push({ key, label: WARRANTY_LABELS[key], end, status: display });
+  }
+  return summaries;
+}
+
+/** Do not schedule a new contract's reminder before its declared start.
+ * Preserve the historical scheduling convention for legacy entries and legal coverage. */
+export function warrantyReminderDate(item: WarrantyItem, warranty: Warranty, lead: AlertKey): string | null {
+  const date = alertDate(warranty.end, lead);
+  if (warranty.key !== "base") {
+    const value = readCommercialTerm(item, warranty.key);
+    if (value.state === "recorded" && value.source === "custom" && value.term.startDate && date < value.term.startDate) return null;
+  }
+  return date;
+}
+
 export type AlertMode = "standard" | "renforcees" | "personnalisees" | "aucune";
 export const ALERT_PRESETS: Record<"standard" | "renforcees" | "aucune", AlertKey[]> = {
   standard: ["1m", "1w"],
@@ -152,6 +173,6 @@ export function selectedAlertKeys(value: unknown): AlertKey[] {
 export function firstYearReminderForItem(item: WarrantyItem & { alerts?: unknown }): string | null {
   if (!(item.warranty_months > 12) || selectedAlertKeys(item.alerts).length === 0) return null;
   const start = warrantyDetail(item, "base").start_date || item.purchase_date;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !Number.isFinite(Date.parse(start))) return null;
+  if (!isCivilDate(start) || !baseWarrantyEnd(item)) return null;
   return firstYearReminder(start);
 }

@@ -1,4 +1,4 @@
-import { alertDate, itemWarranties, selectedAlertKeys, type AlertKey, type WarrantyItem, type WarrantyKey } from "@/lib/warranty";
+import { warrantyReminderDate, itemWarranties, selectedAlertKeys, type AlertKey, type WarrantyItem, type WarrantyKey } from "@/lib/warranty";
 
 export const DEFAULT_EMAIL_ALERT_LEAD: AlertKey = "1m";
 
@@ -32,7 +32,7 @@ export function dueWarrantyAlertsForItem(item: EmailWarrantyItem, lead: unknown,
   if (selectedAlertKeys(item.alerts).length === 0) return null;
   const alertLead = normalizeEmailAlertLead(lead);
   const warranties = itemWarranties(item)
-    .filter((warranty) => warranty.end >= today && alertDate(warranty.end, alertLead) === today)
+    .filter((warranty) => warranty.end >= today && warrantyReminderDate(item, warranty, alertLead) === today)
     .map((warranty) => ({ key: warranty.key, label: warranty.label, end: warranty.end }));
   return warranties.length ? { itemId: item.id, itemName: item.name, warranties } : null;
 }

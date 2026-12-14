@@ -10,6 +10,7 @@ import { ArrowLeft, Copy, Pencil, Printer, TriangleAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { itemsQuery, householdQuery, fmt, todayISO, RETURN_LABELS, formatPrice } from "@/lib/items";
 import { itemWarranties, yearsLabel, WARRANTY_LABELS } from "@/lib/warranty";
+import { readCommercialTerm, OPTIONAL_WARRANTY_KEYS } from "@/lib/commercial-warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { ItemPhotos, PhotoPicker } from "@/components/ItemPhotos";
@@ -155,24 +156,17 @@ function ItemPage() {
   }
 
   if (!item) return <main className="p-12 text-center">Objet introuvable.</main>;
+  const customTermsPresent = OPTIONAL_WARRANTY_KEYS.some(key => {
+    const term = readCommercialTerm(item,key);
+    return term.state === "invalid" || (term.state === "recorded" && term.source === "custom");
+  });
   const baseYearsWhole = item.warranty_months > 0 && item.warranty_months % 12 === 0;
   const originalMonths = item.warranty_months;
-  const yearsByWarranty: Record<string, number | null | undefined> = {
-    store: item.store_warranty_years,
-    brand: item.brand_warranty_years,
-    constructor: item.constructor_warranty_years,
-    extension: item.extension_warranty_years,
-    repair: item.repair_warranty_years,
-  };
-  const warrantyRows = itemWarranties(item).map((w) => ({
-    ...w,
-    duration:
-      w.key === "base"
-        ? baseYearsWhole
-          ? yearsLabel(item.warranty_months / 12)
-          : `${item.warranty_months} mois`
-        : yearsLabel(yearsByWarranty[w.key] ?? 1),
-  }));
+  const warrantyRows = itemWarranties(item).map((w) => {
+    const custom = w.key === "base" ? null : readCommercialTerm(item,w.key);
+    const months = w.key === "base" ? item.warranty_months : custom?.state === "recorded" && custom.term.mode === "months" ? custom.term.months : null;
+    return { ...w, duration: months === null ? "Date contractuelle" : months % 12 === 0 ? yearsLabel(months / 12) : months + " mois" };
+  });
   const chosenWarranty = warrantyRows.find((w) => w.key === letterWarranty);
   const letter = buildLetter({ ...l, warrantyType: letterWarranty, store: item.store ?? "", itemName: item.name, brand: item.brand, purchaseDate: fmt(item.purchase_date), orderNumber: item.order_number, warrantyEnd: chosenWarranty ? fmt(chosenWarranty.end) : "[Garantie non renseignée]", today: fmt(todayISO()), photoCount: photoNames.length });
   const showReturn = canShowReturnTracking(item.replacement_letter, item.return_sent_date);
@@ -285,6 +279,7 @@ function ItemPage() {
     finally { setSavingPrice(false); }
   }
   async function saveWarranties() {
+    if (customTermsPresent) { toast.error("Durées personnalisées : utilisez un formulaire compatible."); return; }
     setSavingWarranties(true);
     try {
       const patch: { store_warranty_years: number | null; brand_warranty_years: number | null; constructor_warranty_years: number | null; extension_warranty_years: number | null; repair_warranty_years: number | null; warranty_months?: number } = {
@@ -349,7 +344,8 @@ function ItemPage() {
         <h2 className="text-2xl">Garanties</h2>
         <ItemWarrantyDetails item={item} />
         <Rubrique compact title="Modifier les durées" open={openSections.includes("durations")} onOpenChange={(o) => setSection("durations", o)}>
-        <fieldset disabled={savingWarranties} className="mt-4 grid min-w-0 gap-4 sm:grid-cols-3 [&_button]:min-h-11">
+        {customTermsPresent && <p className="mt-3 text-sm text-muted-foreground">Cette fiche contient des durées personnalisées ou à vérifier. Les anciens sélecteurs d’années ne peuvent pas les modifier.</p>}
+        <fieldset disabled={savingWarranties || customTermsPresent} className="mt-4 grid min-w-0 gap-4 sm:grid-cols-3 [&_button]:min-h-11">
           {baseYearsWhole && <WarrantyYearSelect id="base-years" label="Garantie légale de conformité" value={baseYears} onChange={setBaseYears} optional={false} warrantyKey="base" />}
           <WarrantyYearSelect id="store-years" label="Garantie magasin" value={storeYears} onChange={setStoreYears} warrantyKey="store" />
           <WarrantyYearSelect id="brand-years" label="Garantie de marque" value={brandYears} onChange={setBrandYears} warrantyKey="brand" />
@@ -360,7 +356,7 @@ function ItemPage() {
         <div className="mt-4 space-y-1.5">
           {warrantyRows.map((w) => <p key={w.key} className="text-sm text-muted-foreground pl-8 -indent-8"><WarrantyMarker warrantyKey={w.key} className="mr-2" />{w.label} · {w.duration} · jusqu’au {fmt(w.end)}</p>)}
         </div>
-        <Button className="mt-4 h-auto min-h-11 w-full whitespace-normal sm:w-auto" disabled={savingWarranties} onClick={saveWarranties}>{savingWarranties ? "Enregistrement…" : "Enregistrer les garanties"}</Button>
+        <Button className="mt-4 h-auto min-h-11 w-full whitespace-normal sm:w-auto" disabled={savingWarranties || customTermsPresent} onClick={saveWarranties}>{savingWarranties ? "Enregistrement…" : "Enregistrer les garanties"}</Button>
         </Rubrique>
       </section>
 
