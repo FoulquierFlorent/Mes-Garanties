@@ -7,7 +7,7 @@ import {PDFDocument} from "pdf-lib";
 import {createActualSchemaLibrary} from "./gateway.mjs";
 import {createActualManagedItem} from "./managed-item-gateway.mjs";
 import {createLocalPersonalErasure} from "./personal-erasure-gateway.mjs";
-import {createLocalAccountErasureReview} from "./account-erasure-review.mjs";
+import {createLocalAccountErasureReview,createLocalSimpleDeparture} from "./account-erasure-review.mjs";
 import {saveManagedCommercial} from "../../src/lib/managed-item.ts";
 import {projectHistoryPage} from "../../src/lib/item-history.ts";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
@@ -539,7 +539,7 @@ ok(await pub("household_invitations").insert({id:invitationReviewId,household_id
 ok(await pub("support_requests").insert({name:"Fictif",email:g.email,category:"test",subject:"Fictif",message:"FICTIF PRIVATE TEXT",user_id:g.id}),"fixture support dependency");
 // Non-active local checkout row: count dependencies, never mutate an
 // entitlement or treat a database record as a cancellation of a store plan.
-ok(await pub("store_checkout_reservations").insert({household_id:reviewHouse,purchaser_id:g.id,store:"apple",product:"fictif",reservation_id:randomUUID(),reserved_until:"2020-01-01T00:00:00Z"}),"fixture checkout dependency");
+ok(await pub("store_checkout_reservations").insert({household_id:reviewHouse,purchaser_id:g.id,store:"apple",product:"solo.monthly",reservation_id:randomUUID(),opened_at:"2019-12-29T00:00:00Z",reserved_until:"2020-01-01T00:00:00Z"}),"fixture checkout dependency");
 const sharedReview=await accountReview(g.token,sig());
 check(sharedReview.current_shared===1&&sharedReview.created_households===1&&sharedReview.personal_items===1&&sharedReview.attributed_shared_items===0&&sharedReview.all_shared_items===1,"current creator review preserves other member item and separate private item");
 check(sharedReview.actor_shared_files===1&&sharedReview.all_shared_documents===1&&sharedReview.attributed_shared_documents===0,"shared source uploader dependency counted even when document and item belong to another member");
@@ -571,5 +571,60 @@ check((await bytes(service,"receipts",orphanPath))?.equals(privateOriginal)&&
  (await rows(orphanActor.client,"public","items",validItem)).length===1,"refused review has not frozen or deleted account data");
 check((await bytes(service,"receipts",oldPath))?.equals(original)&&
  (await bytes(service,"mg-bridge-originals","documents/"+dh))?.equals(original),"all prior shared originals preserved after account dependency reviews");
+
+
+// Voluntary departure with no unresolved shared attribution. A mixed
+// account can explicitly leave, then start the already tested personal
+// document phase. The household and all common originals are preserved.
+const departure=createLocalSimpleDeparture({api,service});
+const simpleMember=await account(),houseCreator=await account();
+const exitHouse=randomUUID(),exitCommonItem=randomUUID(),exitPersonalItem=randomUUID();
+ok(await pub("households").insert({id:exitHouse,name:"Foyer départ fictif",created_by:houseCreator.id}),"departure household fixture");
+ok(await pub("household_members").insert([{household_id:exitHouse,user_id:houseCreator.id},{household_id:exitHouse,user_id:simpleMember.id}]),"departure members");
+ok(await pub("items").insert([
+ {id:exitCommonItem,user_id:houseCreator.id,household_id:exitHouse,name:"Objet commun fictif",purchase_date:date},
+ {id:exitPersonalItem,user_id:simpleMember.id,household_id:null,name:"Objet personnel fictif",purchase_date:date}
+]),"departure items");
+const exitCommonDoc=await register(houseCreator,exitHouse,otherOriginal,"commun.pdf");
+const exitPersonalDoc=await register(simpleMember,null,privateOriginal,"prive.pdf");
+assert.equal(await link(houseCreator,exitCommonDoc,exitCommonItem,exitHouse),true);
+assert.equal(await link(simpleMember,exitPersonalDoc,exitPersonalItem,null),true);
+const exitSharedPath=exitCommonItem+"/commun.pdf",exitPersonalPath=exitPersonalItem+"/prive.pdf";
+ok(await houseCreator.client.storage.from("receipts").upload(exitSharedPath,otherOriginal,{contentType:"application/pdf",upsert:false}),"departure shared legacy file");
+ok(await simpleMember.client.storage.from("receipts").upload(exitPersonalPath,privateOriginal,{contentType:"application/pdf",upsert:false}),"departure personal legacy file");
+const exitBefore=await accountReview(simpleMember.token,sig());
+check(exitBefore.current_shared===1&&exitBefore.all_shared_documents===1&&exitBefore.attributed_shared_documents===0&&
+ exitBefore.personal_documents===1&&!exitBefore.personalDocumentPhaseCandidate,"mixed simple member identified without assuming ownership of common documents");
+check((await simpleMember.client.schema("mg_document_bridge").rpc("leave_simple_shared_household",
+ {p_actor:houseCreator.id,p_verified_email:houseCreator.email,p_household:exitHouse})).error!==null,"ordinary client cannot forge privileged departure");
+check((await departure({householdId:exitHouse,confirmation:"SUPPRIMER"},simpleMember.token,sig())).status==="denied","account deletion confirmation does not imply membership departure");
+check((await departure({householdId:reviewHouse,confirmation:"QUITTER"},simpleMember.token,sig())).status==="denied","wrong household cannot be selected");
+check((await departure({householdId:exitHouse,confirmation:"QUITTER"},houseCreator.token,sig())).status==="denied","creator cannot leave through simple departure");
+check((await departure({householdId:reviewHouse,confirmation:"QUITTER"},h.token,sig())).status==="denied","attributed common records prevent simple departure");
+check((await departure({householdId:reviewHouse,confirmation:"QUITTER"},g.token,sig())).status==="denied","creator and checkout dependencies prevent simple departure");
+check((await departure({householdId:H,confirmation:"QUITTER"},c.token,sig())).status==="denied","last remaining member with former creator cannot leave through simple departure");
+const exitResult=await departure({householdId:exitHouse,confirmation:"QUITTER"},simpleMember.token,sig());
+check(exitResult.status==="left"&&exitResult.accountDeleted===false,"explicit simple member departure confirmed");
+check((await rows(service,"public","households",exitHouse))[0]?.created_by===houseCreator.id&&
+ ok(await pub("household_members").select("user_id").eq("household_id",exitHouse),"remaining members").length===1,"departure preserves creator and remaining membership");
+check((await rows(simpleMember.client,"public","items",exitCommonItem)).length===0&&
+ await bytes(simpleMember.client,"receipts",exitSharedPath)===null&&
+ await bytes(simpleMember.client,"mg-bridge-originals","documents/"+exitCommonDoc)===null,"departing JWT immediately loses shared data access");
+check((await rows(simpleMember.client,"public","items",exitPersonalItem)).length===1&&
+ (await bytes(simpleMember.client,"receipts",exitPersonalPath))?.equals(privateOriginal),"departure does not erase personal data");
+check((await bytes(houseCreator.client,"receipts",exitSharedPath))?.equals(otherOriginal)&&
+ (await bytes(houseCreator.client,"mg-bridge-originals","documents/"+exitCommonDoc))?.equals(otherOriginal),"remaining member retains exact common original and legacy bytes");
+check((await departure({householdId:exitHouse,confirmation:"QUITTER"},simpleMember.token,sig())).status==="denied","old departure cannot run again or erase account");
+const exitAfter=await accountReview(simpleMember.token,sig());
+check(exitAfter.related_households===0&&exitAfter.personalDocumentPhaseCandidate&&!exitAfter.canEraseAccount,"fresh review permits personal document phase only after confirmed departure");
+const exitErase=await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},simpleMember.token,sig());
+check(exitErase.status==="documents_erased"&&exitErase.items===1&&exitErase.documents===1&&exitErase.files===2,"separate confirmation erases only former member private document phase");
+check((await rows(service,"public","items",exitPersonalItem)).length===0&&await bytes(service,"receipts",exitPersonalPath)===null&&
+ await bytes(service,"mg-bridge-originals","documents/"+exitPersonalDoc)===null,"personal item and approved private files absent");
+check((await rows(service,"public","items",exitCommonItem)).length===1&&
+ (await bytes(houseCreator.client,"receipts",exitSharedPath))?.equals(otherOriginal)&&
+ (await bytes(houseCreator.client,"mg-bridge-originals","documents/"+exitCommonDoc))?.equals(otherOriginal),
+ "mixed account document erasure preserves other member item and every shared byte");
+check((await service.auth.admin.getUserById(simpleMember.id)).data.user?.id===simpleMember.id,"departure and document cleanup do not claim whole account erased");
 
 console.log("BRIDGE TOTAL: "+count+" real legacy-schema Auth/Storage checks passed, synthetic files only");

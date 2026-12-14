@@ -1048,4 +1048,47 @@ END $review$;
 REVOKE ALL ON FUNCTION mg_document_bridge.review_account_erasure(uuid,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_document_bridge.review_account_erasure(uuid,text) TO service_role;
 
+
+-- LAB ONLY. Voluntary departure of a simple current member. This is not
+-- account erasure and never transfers attribution or an entitlement.
+-- Cases with personal data in common records require separate decisions.
+CREATE FUNCTION mg_document_bridge.leave_simple_shared_household(
+ p_actor uuid,p_verified_email text,p_household uuid
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $exit$
+DECLARE h public.households%ROWTYPE; review jsonb; removed integer;
+BEGIN
+ IF p_actor IS NULL OR p_household IS NULL OR p_verified_email IS NULL OR btrim(p_verified_email)=''
+   OR mg_document_bridge.erasure_held(p_actor) THEN RETURN NULL; END IF;
+ -- Disposable-only table locks. Production needs a scoped protocol and
+ -- coordination with in-flight Storage and external payment operations.
+ LOCK TABLE public.households,public.household_members,public.items,
+   mg_document_bridge.documents,mg_document_bridge.links,
+   mg_document_bridge.item_edit_history,mg_document_bridge.document_history,
+   public.maintenance_entries,public.household_invitations,
+   public.apple_household_entitlements,public.google_play_household_entitlements,
+   public.store_checkout_reservations,storage.objects IN SHARE ROW EXCLUSIVE MODE;
+ SELECT * INTO h FROM public.households WHERE id=p_household FOR UPDATE;
+ IF NOT FOUND OR h.created_by=p_actor OR NOT EXISTS(
+   SELECT 1 FROM public.household_members m WHERE m.household_id=p_household AND m.user_id=h.created_by
+ ) OR NOT EXISTS(
+   SELECT 1 FROM public.household_members m WHERE m.household_id=p_household AND m.user_id=p_actor
+ ) THEN RETURN NULL; END IF;
+ review:=mg_document_bridge.review_account_erasure(p_actor,p_verified_email);
+ IF review IS NULL OR review->>'related_households'<>'1' OR review->>'current_shared'<>'1'
+   OR review->>'created_households'<>'0' OR review->>'attributed_shared_items'<>'0'
+   OR review->>'attributed_shared_documents'<>'0' OR review->>'actor_shared_files'<>'0'
+   OR review->>'external_item_history'<>'0' OR review->>'external_document_history'<>'0'
+   OR review->>'external_maintenance'<>'0'
+   OR review->>'requiresInventoryReview' IS DISTINCT FROM 'false'
+   OR review->>'requiresStoreReview' IS DISTINCT FROM 'false'
+   OR review->>'requiresInvitationReview' IS DISTINCT FROM 'false'
+ THEN RETURN NULL; END IF;
+ DELETE FROM public.household_members WHERE household_id=p_household AND user_id=p_actor;
+ GET DIAGNOSTICS removed=ROW_COUNT;
+ IF removed<>1 THEN RAISE EXCEPTION 'Departure not confirmed'; END IF;
+ RETURN jsonb_build_object('status','left','householdId',p_household,'accountDeleted',false);
+END $exit$;
+REVOKE ALL ON FUNCTION mg_document_bridge.leave_simple_shared_household(uuid,text,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.leave_simple_shared_household(uuid,text,uuid) TO service_role;
+
 NOTIFY pgrst,'reload schema';

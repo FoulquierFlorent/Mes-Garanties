@@ -41,3 +41,31 @@ export function createLocalAccountErasureReview({api,service}){
     return projected;
   };
 }
+
+
+// A separate explicit membership action. Never call it automatically from
+// the account review or infer the selected household from an invitation.
+export function createLocalSimpleDeparture({api,service}){
+  if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_SCHEMA_BRIDGE!=="1"||
+    !/^http:\/\/(?:127\.0\.0\.1|localhost):54321\/?$/.test(api))throw Error("Disposable loopback bridge required");
+  const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+  return async({householdId,confirmation},token,signal)=>{
+    if(confirmation!=="QUITTER"||typeof householdId!=="string"||!uuid.test(householdId))return {status:"denied",accountDeleted:false};
+    signal.throwIfAborted();
+    const verified=await service.auth.getUser(token);
+    signal.throwIfAborted();
+    const user=verified.data.user;
+    if(verified.error||!user?.id||!user.email?.endsWith("@example.test"))throw Error("Synthetic account required");
+    const result=await service.schema("mg_document_bridge").rpc("leave_simple_shared_household",
+      {p_actor:user.id,p_verified_email:user.email,p_household:householdId});
+    signal.throwIfAborted();
+    if(result.error)throw Error("Departure not confirmed");
+    if(result.data===null)return {status:"denied",accountDeleted:false};
+    if(result.data.status!=="left"||result.data.householdId!==householdId||result.data.accountDeleted!==false)
+      throw Error("Unexpected departure receipt");
+    const fresh=await service.auth.getUser(token);
+    signal.throwIfAborted();
+    if(fresh.error||fresh.data.user?.id!==user.id||fresh.data.user.email!==user.email)throw Error("Departure not confirmed");
+    return {status:"left",accountDeleted:false};
+  };
+}
