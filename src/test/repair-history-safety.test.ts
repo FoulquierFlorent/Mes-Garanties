@@ -27,3 +27,11 @@ describe("historic repairs preservation",()=>{
     expect(repairInputError({id:"r",type:"paid",partsWarrantyMonths:1201})).not.toBeNull();
   });
 });
+
+it("keeps malformed legacy values out of the rendering model and refuses overflowing dates",()=>{
+  const broken=[{id:"old",type:"paid",problem:{private:"keep"},returnDate:123}];
+  expect(parseRepairs(broken)).toEqual([]);
+  expect(repairHistoryNeedsReview(broken)).toBe(true);
+  expect(changeRepairHistory(broken,{kind:"add",repair:{id:"new",type:"paid"}})).toEqual([...broken,{id:"new",type:"paid"}]);
+  expect(adjustedLegalEnd("9999-12-31",[{id:"r",type:"legal",returnDate:"9999-12-30"}])).toBeNull();
+});

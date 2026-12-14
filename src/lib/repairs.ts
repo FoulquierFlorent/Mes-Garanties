@@ -18,9 +18,12 @@ export function parseRepairs(v: unknown): Repair[] {
 }
 
 function isRepairRecord(r:unknown):r is Repair{
-  return !!r&&typeof r==="object"&&!Array.isArray(r)&&typeof (r as Repair).id==="string"&&
-    (r as Repair).id.length>0&&typeof (r as Repair).type==="string"&&
-    Object.prototype.hasOwnProperty.call(REPAIR_TYPES,(r as Repair).type);
+  if(!r||typeof r!=="object"||Array.isArray(r))return false;
+  const row=r as Record<string,unknown>;
+  return typeof row["id"]==="string"&&row["id"].length>0&&typeof row["type"]==="string"&&
+    Object.prototype.hasOwnProperty.call(REPAIR_TYPES,row["type"])&&
+    ["failureDate","requestDate","dropDate","returnDate","problem","repairer"].every(k=>row[k]==null||typeof row[k]==="string")&&
+    ["amount","partsWarrantyMonths"].every(k=>row[k]==null||(typeof row[k]==="number"&&Number.isFinite(row[k])));
 }
 const repairFields=["id","type","failureDate","problem","requestDate","dropDate","returnDate","repairer","amount","partsWarrantyMonths"] as const;
 /** Preserve every untouched raw entry, including data unknown to this
@@ -57,7 +60,7 @@ export function repairHistoryNeedsReview(raw:unknown):boolean{
 function repairDateError(repair:Repair):string|null{
   const dates=[repair.failureDate,repair.requestDate,repair.dropDate,repair.returnDate];
   for(const value of dates){
-    if(value!==undefined&&value!==""&&!isCivilDate(value))return "Vérifiez les dates de l’intervention.";
+    if(value!=null&&value!==""&&!isCivilDate(value))return "Vérifiez les dates de l’intervention.";
   }
   const known=dates.filter(isCivilDate);
   if(known.some((value,index)=>index>0&&value<known[index-1]!))
@@ -84,17 +87,21 @@ const days = (a: string, b: string) => Math.max(0, Math.round((d(b).getTime() - 
 export function adjustedLegalEnd(baseEnd: string | null, repairs: Repair[]): string | null {
   if (!baseEnd || !isCivilDate(baseEnd) || repairHistoryNeedsReview(repairs)) return null;
   let end = baseEnd;
-  const sorted = [...repairs].sort((a, b) => (a.returnDate ?? "").localeCompare(b.returnDate ?? ""));
-  for (const r of sorted) {
-    if (r.type === "replacement" && r.returnDate) { end = addMonths(r.returnDate, 24); continue; }
-    if (r.type !== "legal" || !r.returnDate) continue;
-    const start = r.requestDate ?? r.dropDate;
-    const immobilised = start ? days(start, r.returnDate) : 0;
-    const extended = addMonths(end, 6);
-    const withImmobilisation = addDays(end, immobilised);
-    end = extended > withImmobilisation ? extended : withImmobilisation;
-  }
-  return end;
+  const sorted = repairs.filter(r=>r.type==="legal"||r.type==="replacement").sort((a,b)=>(a.returnDate??"").localeCompare(b.returnDate??""));
+  try{
+    for(const r of sorted){
+      if(!r.returnDate)continue;
+      if(r.type==="replacement")end=addMonths(r.returnDate,24);
+      else{
+        const start=r.requestDate??r.dropDate;
+        const immobilised=start?days(start,r.returnDate):0;
+        const extended=addMonths(end,6),withImmobilisation=addDays(end,immobilised);
+        end=extended>withImmobilisation?extended:withImmobilisation;
+      }
+      if(!isCivilDate(end))return null;
+    }
+    return end;
+  }catch{return null;}
 }
 export function partsWarrantyEnd(r: Repair): string | null {
   if(r.type!=="paid"||!isCivilDate(r.returnDate)||typeof r.partsWarrantyMonths!=="number"||!Number.isSafeInteger(r.partsWarrantyMonths)||r.partsWarrantyMonths<1||r.partsWarrantyMonths>1200)return null;

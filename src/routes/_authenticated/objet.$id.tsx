@@ -174,6 +174,7 @@ function ItemPage() {
   const showReturn = canShowReturnTracking(item.replacement_letter, item.return_sent_date);
 
   async function saveLetter() {
+    if(!item){toast.error("Objet introuvable. Actualisez la fiche.");return;}
     if (!chosenWarranty) { toast.error("Renseignez cette garantie dans la section Garanties avant de rédiger la lettre"); return; }
     if (!l.senderName.trim() || !l.senderAddress.trim()) {
       toast.error("Renseignez votre nom et votre adresse avant d’enregistrer la lettre");
@@ -189,6 +190,7 @@ function ItemPage() {
   }
 
   async function confirmReturn() {
+    if(!item){toast.error("Objet introuvable. Actualisez la fiche.");return;}
     if (!savedLetter || !sentDate || confirmingReturn) return;
     const validation=returnInputError({return_status:"sent",return_sent_date:sentDate},todayISO());
     if(validation){toast.error(validation);return;}
@@ -203,6 +205,7 @@ function ItemPage() {
   }
 
   async function saveReturn() {
+    if(!item){toast.error("Objet introuvable. Actualisez la fiche.");return;}
     if(savingReturn)return;
     const patch={...ret,return_sent_date:ret.return_sent_date||null};
     const validation=returnInputError(patch,todayISO());
@@ -259,6 +262,7 @@ function ItemPage() {
     finally { setSavingDescription(false); }
   }
   async function savePurchase() {
+    if(!item){toast.error("Objet introuvable. Actualisez la fiche.");return;}
     if (!isCivilDate(purchaseDate) || (orderDate&&!isCivilDate(orderDate))) { toast.error("Vérifiez la date d’achat et la date de commande."); return; }
     setSavingPurchase(true);
     try {
@@ -287,6 +291,7 @@ function ItemPage() {
     finally { setSavingPrice(false); }
   }
   async function saveWarranties() {
+    if(!item){toast.error("Objet introuvable. Actualisez la fiche.");return;}
     if (customTermsPresent) { toast.error("Durées personnalisées : utilisez un formulaire compatible."); return; }
     setSavingWarranties(true);
     try {

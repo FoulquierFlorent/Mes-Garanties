@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { FileText, ShieldCheck } from "lucide-react";
@@ -147,18 +147,25 @@ function InsuranceCoverageEditor({ item }: { item: Item }) {
 
 function ReadOnlyContract({item,name}:{item:Item;name:string}) {
   const [busy,setBusy]=useState(false);
+  const pending=useRef<AbortController|null>(null);
+  useEffect(()=>{
+    return ()=>{pending.current?.abort();pending.current=null;};
+  },[item.id,item.user_id,item.household_id,name]);
   async function download() {
-    if(busy)return;
+    if(pending.current)return;
+    const c=new AbortController();pending.current=c;
     setBusy(true);
     try {
       if(!validLibraryPathPart(name))throw Error("Invalid contract");
       const {data,error}=await supabase.auth.getUser();
+      if(c.signal.aborted)return;
       if(error||!data.user?.id)throw Error("Access denied");
       const entry={item:libraryItem(item,todayISO()),storageName:name,name:receiptDisplayName(name),kind:libraryFileType(name),size:null};
-      const blob=await downloadLibraryEntry(data.user.id,entry);
+      const blob=await downloadLibraryEntry(data.user.id,entry,c.signal);
+      if(c.signal.aborted)return;
       await saveOrShareBlob(blob,entry.name,{title:"Contrat de garantie"});
-    } catch {toast.error("Contrat inaccessible. Actualisez la fiche avant de réessayer.");}
-    finally {setBusy(false);}
+    } catch {if(!c.signal.aborted)toast.error("Contrat inaccessible. Actualisez la fiche avant de réessayer.");}
+    finally {if(pending.current===c){pending.current=null;setBusy(false);}}
   }
   return <Button type="button" disabled={busy} size="sm" variant="outline" className="mt-2 min-h-11 w-full whitespace-normal" onClick={()=>void download()}><FileText className="h-4 w-4 shrink-0" />Consulter le contrat</Button>;
 }
@@ -187,14 +194,15 @@ function WarrantyDetailsEditor({ item, warrantyKey }: { item: Item; warrantyKey:
     try {
       if(snapshot.id!==item.id)throw Error("Item changed");
       if(draft.start_date&&!isCivilDate(draft.start_date)){setErrorMessage("Vérifiez la date de début.");return;}
-      const actor=await inspectItemEdit(snapshot,["warranty_details","purchase_date"]);
+      const termFields=["purchase_date","warranty_months","store_warranty_years","brand_warranty_years","constructor_warranty_years","extension_warranty_years","repair_warranty_years"] as const;
+      const actor=await inspectItemEdit(snapshot,["warranty_details",...termFields]);
       let fileName=warrantyDetail(snapshot,warrantyKey).contract_file;
       if(contract){
         if(uploaded?.file===contract)fileName=uploaded.name;
         else {fileName=await uploadReceipt(snapshot.id,contract);setUploaded({file:contract,name:fileName});}
       }
       const detail = { provider: draft.provider?.trim() || "", start_date: draft.start_date || "", conditions: draft.conditions?.trim() || "", ...(fileName ? { contract_file: fileName } : {}) };
-      await saveCheckedItem(snapshot,{warranty_details:mergeWarrantyDetail(snapshot.warranty_details,warrantyKey,detail)},["purchase_date"],actor);
+      await saveCheckedItem(snapshot,{warranty_details:mergeWarrantyDetail(snapshot.warranty_details,warrantyKey,detail)},termFields,actor);
       await qc.invalidateQueries({ queryKey: ["items"] });
       await qc.invalidateQueries({ queryKey: ["receipts", item.id] });
       setContract(null); setUploaded(null); setOpen(false);
