@@ -59,9 +59,18 @@ export async function loadLibraryPage(options: { owner?: string; cursor?: string
   }
 
   // Reject the whole page if authorization disappeared while loading the folders.
-  if (ids.length) await validateBackupAccess(owner, ids, signal);
+  if (ids.length) await validateBackupAccess(owner, ids, signal, items.map(({id,user_id,household_id}) => ({id,user_id,household_id})));
   else if (await requireUser(signal) !== owner) throw new BackupError("access");
   return { owner, folders, nextCursor: data.length > LIBRARY_ITEM_PAGE ? ids.at(-1) ?? null : null };
+}
+
+/** Recheck previously displayed folders as well as a newly loaded page.
+ * Split into bounded reads; a single failure invalidates the displayed cache. */
+export async function validateLibraryFolders(owner: string, folders: readonly LibraryFolder[], signal?: AbortSignal) {
+  for (let offset=0; offset<folders.length; offset+=100) {
+    const batch=folders.slice(offset,offset+100);
+    await validateBackupAccess(owner,batch.map(f=>f.item.id),signal,batch.map(f=>f.item.access));
+  }
 }
 
 /** Fetch an original through RLS; never use a public URL or a service-role key. */
@@ -70,10 +79,11 @@ export async function downloadLibraryEntry(owner: string, entry: LibraryEntry, s
       entry.storageName === ".emptyFolderPlaceholder" || entry.storageName.endsWith(".ocr.txt")) {
     throw new BackupError("selection");
   }
-  await validateBackupAccess(owner, [entry.item.id], signal);
+  await validateBackupAccess(owner, [entry.item.id], signal, [entry.item.access]);
   const { data, error } = await supabase.storage.from("receipts").download(entry.item.id + "/" + entry.storageName);
   checkBackupSignal(signal);
   if (error || !data) throw new BackupError("download");
-  await validateBackupAccess(owner, [entry.item.id], signal);
+  if (entry.size !== null && data.size !== entry.size) throw new BackupError("changed");
+  await validateBackupAccess(owner, [entry.item.id], signal, [entry.item.access]);
   return data;
 }

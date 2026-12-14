@@ -6,12 +6,12 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: {
   storage: { from: () => ({ list: mocks.list, download: mocks.download }) },
 } }));
 vi.mock("@/lib/document-backup-access", () => ({ validateBackupAccess: mocks.validate }));
-import { downloadLibraryEntry, loadLibraryPage } from "@/lib/document-library-access";
+import { downloadLibraryEntry, loadLibraryPage, validateLibraryFolders } from "@/lib/document-library-access";
 import type { LibraryEntry } from "@/lib/document-library";
 
-const item = (id: string) => ({ id, name: "Exemple", category: "Autre", purchase_date: "2020-01-01", warranty_months: 24, warranty_details: {}, repairs: [], household_id: null });
+const item = (id: string) => ({ id, user_id: "user-1", name: "Exemple", category: "Autre", purchase_date: "2020-01-01", warranty_months: 24, warranty_details: {}, repairs: [], household_id: null });
 const entry: LibraryEntry = {
-  item: { id: "item-1", name: "Exemple", category: "Autre", brand: null, store: null, purchaseDate: "2020-01-01", orderNumber: null, shared: false, coverage: "expired" },
+  item: { id: "item-1", access: {id:"item-1",user_id:"user-1",household_id:null}, name: "Exemple", category: "Autre", brand: null, store: null, purchaseDate: "2020-01-01", orderNumber: null, shared: false, coverage: "expired" },
   storageName: "facture.pdf", name: "facture.pdf", kind: "pdf", size: 3,
 };
 describe("accès réel du client à la bibliothèque (transport simulé)", () => {
@@ -30,7 +30,7 @@ describe("accès réel du client à la bibliothèque (transport simulé)", () =>
     expect(result.owner).toBe("user-1");
     expect(result.folders[0]?.entries[0]?.name).toBe("facture.pdf");
     expect(result.folders[0]?.item.coverage).toBe("expired");
-    expect(mocks.validate).toHaveBeenCalledWith("user-1", ["item-1"], undefined);
+    expect(mocks.validate).toHaveBeenCalledWith("user-1", ["item-1"], undefined, [entry.item.access]);
     expect(mocks.list).toHaveBeenCalledWith("item-1", { limit: 100, offset: 0, sortBy: { column: "name", order: "asc" } });
   });
   it("pages only the first 20 items and returns a keyset cursor", async () => {
@@ -53,6 +53,8 @@ describe("accès réel du client à la bibliothèque (transport simulé)", () =>
   it("validates access before and after retrieving original bytes", async () => {
     expect((await downloadLibraryEntry("user-1", entry)).size).toBe(3);
     expect(mocks.validate).toHaveBeenCalledTimes(2);
+    expect(mocks.validate).toHaveBeenNthCalledWith(1,"user-1",["item-1"],undefined,[entry.item.access]);
+    expect(mocks.validate).toHaveBeenNthCalledWith(2,"user-1",["item-1"],undefined,[entry.item.access]);
     expect(mocks.download).toHaveBeenCalledWith("item-1/facture.pdf");
   });
   it("never downloads on access denial and never releases a blob if revalidation fails", async () => {
@@ -62,6 +64,18 @@ describe("accès réel du client à la bibliothèque (transport simulé)", () =>
     mocks.validate.mockResolvedValueOnce(undefined).mockRejectedValueOnce({ code: "access" });
     await expect(downloadLibraryEntry("user-1", entry)).rejects.toMatchObject({ code: "access" });
     expect(mocks.download).toHaveBeenCalledTimes(1);
+  });
+  it("rechecks every previously displayed folder with its scope snapshot",async()=>{
+    const first=await loadLibraryPage();
+    mocks.validate.mockClear();
+    await validateLibraryFolders("user-1",first.folders);
+    expect(mocks.validate).toHaveBeenCalledWith("user-1",["item-1"],undefined,[entry.item.access]);
+    mocks.validate.mockRejectedValueOnce({code:"access"});
+    await expect(validateLibraryFolders("user-1",first.folders)).rejects.toMatchObject({code:"access"});
+  });
+  it("does not return changed-size originals from a stale library entry",async()=>{
+    mocks.download.mockResolvedValue({data:new Blob(["changed"]),error:null});
+    await expect(downloadLibraryEntry("user-1",entry)).rejects.toMatchObject({code:"changed"});
   });
   it("refuses path traversal and derived OCR files", async () => {
     await expect(downloadLibraryEntry("user-1", { ...entry, storageName: "../another.pdf" })).rejects.toMatchObject({ code: "selection" });

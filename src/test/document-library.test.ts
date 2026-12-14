@@ -3,7 +3,7 @@ import { collectLibraryFolder, filterLibrary, libraryFileType, libraryItem, merg
 import type { Item } from "@/lib/items";
 
 const summary: LibraryItem = {
-  id: "obj-1", name: "Téléviseur", category: "Électronique", brand: "Exemple", store: "Darty",
+  id: "obj-1", access: {id:"obj-1",user_id:"user-1",household_id:"household-1"}, name: "Téléviseur", category: "Électronique", brand: "Exemple", store: "Darty",
   purchaseDate: "2020-01-01", orderNumber: "FACT-123", shared: true, coverage: "expired",
 };
 const file = (name: string, id: string | null = name): LibraryFile => ({ name, id, size: 12 });
@@ -59,7 +59,7 @@ describe("bibliothèque de justificatifs", () => {
     expect(mergeLibraryFolders([old], [fresh])).toEqual([fresh]);
   });
   it("keeps an item without a known deadline discoverable", () => {
-    const raw = { id: "obj-1", name: "Objet offert", category: "Autre", purchase_date: "2020-01-01", warranty_months: 0, warranty_details: {}, repairs: [], household_id: null } as unknown as Item;
+    const raw = { id: "obj-1", user_id:"user-1", name: "Objet offert", category: "Autre", purchase_date: "2020-01-01", warranty_months: 0, warranty_details: {}, repairs: [], household_id: null } as unknown as Item;
     expect(libraryItem(raw, "2026-12-13").coverage).toBe("unknown");
     expect(libraryFileType("ticket.HEIC")).toBe("image");
     expect(libraryFileType("document.docx")).toBe("other");

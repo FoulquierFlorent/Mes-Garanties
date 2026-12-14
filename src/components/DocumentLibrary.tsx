@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { BackupError } from "@/lib/document-backup";
-import { downloadLibraryEntry, loadLibraryPage } from "@/lib/document-library-access";
+import { downloadLibraryEntry, loadLibraryPage, validateLibraryFolders } from "@/lib/document-library-access";
 import { filterLibrary, mergeLibraryFolders, type LibraryCoverage, type LibraryEntry, type LibraryFileType, type LibraryFolder } from "@/lib/document-library";
 import { saveOrShareBlob } from "@/lib/authenticated-download";
 
@@ -14,6 +14,7 @@ const labels = { active: "Garantie renseignée active", expired: "Garanties expi
 
 function explain(error: unknown): string {
   if (error instanceof BackupError && error.code === "access") return "La session ou vos autorisations ont changé. Actualisez la bibliothèque après reconnexion.";
+  if (error instanceof BackupError && error.code === "changed") return "Le justificatif a changé depuis la lecture. Actualisez la bibliothèque avant de réessayer.";
   if (error instanceof BackupError && error.code === "download") return "Ce fichier ne peut pas être téléchargé actuellement. Aucun document n'a été supprimé.";
   return "La lecture n'a pas abouti. Actualisez la bibliothèque ou ouvrez la fiche de l'objet.";
 }
@@ -42,7 +43,10 @@ function LibraryPanel() {
   async function load(refresh: boolean) {
     if (operation.current) return;
     if (!refresh && (!cursor || !owner)) return;
-    if (refresh) { setFolders([]); setCursor(null); setLoaded(false); setOwner(null); }
+    const previous = refresh ? [] : folders;
+    // Do not continue displaying an unverified previous page during a read.
+    setFolders([]); setLoaded(false);
+    if (refresh) { setCursor(null); setOwner(null); }
     const controller = new AbortController();
     operation.current = controller;
     setLoading(true); setMessage("");
@@ -50,13 +54,15 @@ function LibraryPanel() {
       const page = await loadLibraryPage(refresh ? { signal: controller.signal } : { owner: owner!, cursor: cursor!, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (currentOwner.current !== undefined && currentOwner.current !== page.owner) throw new BackupError("access");
+      await validateLibraryFolders(page.owner, mergeLibraryFolders(previous, page.folders), controller.signal);
+      if (controller.signal.aborted) return;
       currentOwner.current = page.owner;
       setOwner(page.owner);
-      setFolders((old) => mergeLibraryFolders(refresh ? [] : old, page.folders));
+      setFolders(mergeLibraryFolders(previous, page.folders));
       setCursor(page.nextCursor); setLoaded(true);
     } catch (error) {
       if (!controller.signal.aborted) {
-        if (error instanceof BackupError && error.code === "access") { setFolders([]); setOwner(null); setCursor(null); setLoaded(false); }
+        setFolders([]); setOwner(null); setCursor(null); setLoaded(false);
         setMessage(explain(error));
       }
     } finally { if (operation.current === controller) { operation.current = null; setLoading(false); } }
@@ -82,13 +88,14 @@ function LibraryPanel() {
     operation.current = controller;
     setDownloading(entry.item.id + "/" + entry.storageName); setMessage("");
     try {
+      await validateLibraryFolders(owner, folders, controller.signal);
       const blob = await downloadLibraryEntry(owner, entry, controller.signal);
       if (controller.signal.aborted) return;
       await saveOrShareBlob(blob, entry.name, { title: "Enregistrer mon justificatif" });
       if (!controller.signal.aborted) setMessage("Vérifiez que le fichier a bien été enregistré à l'emplacement choisi.");
     } catch (error) {
       if (!controller.signal.aborted) {
-        if (error instanceof BackupError && error.code === "access") { setFolders([]); setOwner(null); setCursor(null); setLoaded(false); }
+        setFolders([]); setOwner(null); setCursor(null); setLoaded(false);
         setMessage(explain(error));
       }
     } finally { if (operation.current === controller) { operation.current = null; setDownloading(null); } }

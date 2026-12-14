@@ -8,7 +8,7 @@ import { prepareDocumentBackup, validateBackupAccess } from "@/lib/document-back
 import { saveOrShareBlob } from "@/lib/authenticated-download";
 import type { Item } from "@/lib/items";
 
-type DisplayItem = Pick<Item, "id" | "name" | "category" | "household_id">;
+type DisplayItem = Pick<Item, "id" | "name" | "category" | "household_id" | "user_id">;
 type Prepared = Awaited<ReturnType<typeof prepareDocumentBackup>>;
 
 function explain(error: unknown): string {
@@ -68,6 +68,7 @@ function BackupPanel({ items }: { items: DisplayItem[] }) {
     try {
       const result = await prepareDocumentBackup(selected, {
         signal: controller.signal,
+        expected: items.filter(item => selected.includes(item.id)).map(({id,user_id,household_id}) => ({id,user_id,household_id})),
         onProgress: (value) => { if (!controller.signal.aborted) setProgress(value); },
       });
       if (!controller.signal.aborted) setReady(result);
@@ -82,7 +83,7 @@ function BackupPanel({ items }: { items: DisplayItem[] }) {
     operation.current = controller;
     setBusy(true); setMessage("");
     try {
-      await validateBackupAccess(ready.userId, ready.ids, controller.signal);
+      await validateBackupAccess(ready.userId, ready.ids, controller.signal, ready.scopes);
       if (controller.signal.aborted) return;
       await saveOrShareBlob(ready.blob, ready.filename, { title: "Ma sauvegarde Mes Garanties" });
       if (!controller.signal.aborted) setMessage("Vérifiez que le ZIP a bien été enregistré à l'emplacement choisi.");

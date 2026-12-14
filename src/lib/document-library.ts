@@ -1,4 +1,5 @@
 import type { Item } from "@/lib/items";
+import type { DocumentAccessSnapshot } from "@/lib/document-backup-access";
 import { receiptDisplayName } from "@/lib/receipt-upload";
 import { itemWarranties } from "@/lib/warranty";
 
@@ -9,7 +10,7 @@ export const LIBRARY_MAX_FILE_PAGES = 5;
 export type LibraryCoverage = "active" | "expired" | "unknown";
 export type LibraryFileType = "pdf" | "image" | "other";
 export type LibraryItem = {
-  id: string; name: string; category: string; brand: string | null; store: string | null;
+  id: string; access: DocumentAccessSnapshot; name: string; category: string; brand: string | null; store: string | null;
   purchaseDate: string; orderNumber: string | null; shared: boolean; coverage: LibraryCoverage;
 };
 export type LibraryFile = { name: string; id: string | null; size: number | null };
@@ -27,7 +28,7 @@ export function libraryItem(item: Item, today: string): LibraryItem {
     if (warranties.length) coverage = warranties.some((w) => w.end >= today) ? "active" : "expired";
   } catch { /* Missing or malformed historic dates must not hide documents. */ }
   return {
-    id: item.id, name: item.name, category: item.category, brand: item.brand, store: item.store,
+    id: item.id, access: { id: item.id, user_id: item.user_id, household_id: item.household_id }, name: item.name, category: item.category, brand: item.brand, store: item.store,
     purchaseDate: item.purchase_date, orderNumber: item.order_number,
     shared: Boolean(item.household_id), coverage,
   };
