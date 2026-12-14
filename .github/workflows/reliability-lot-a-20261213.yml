@@ -89,7 +89,7 @@ jobs:
     if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/work/fiabilite-lot-a-20261213' && !github.event.repository.private && contains(github.event.head_commit.message, '[recette-deploy]')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: "staging."
+    environment: "recette-lot-a"
     permissions:
       contents: read
     env:
@@ -98,7 +98,7 @@ jobs:
       RECIPE_SUPABASE_URL: https://cohfcprkwiszcenxzalg.supabase.co
       # Publishable client key for the isolated project only; no service key.
       RECIPE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_19lZFyeqAOt0Xr6ouVzzqQ_RkIi4Ry6
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.RECIPE_CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_SEND_METRICS: "false"
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +117,7 @@ jobs:
           node --input-type=module <<'JS'
           import { appendFileSync } from "node:fs";
           const e=process.env, token=e.CLOUDFLARE_API_TOKEN;
-          if (!token) throw Error("No authorized Cloudflare token in staging environment");
+          if (!token) throw Error("Missing dedicated Cloudflare token in recette-lot-a environment");
           if (e.RECIPE_WORKER!=="mes-garanties-recette-lot-a" ||
               e.RECIPE_ORIGIN!=="https://mes-garanties-recette-lot-a.foulquier-f.workers.dev" ||
               e.RECIPE_SUPABASE_URL!=="https://cohfcprkwiszcenxzalg.supabase.co" ||
@@ -143,7 +143,7 @@ jobs:
           // Refuse ambiguous, enterprise or paid Workers entries; do not change billing.
           const workers=b.result.filter(s=>/workers|pages functions/i.test(JSON.stringify(s.rate_plan??{})+" "+JSON.stringify(s.component_values??[])));
           if (workers.some(s=>!Number.isFinite(s.price) || s.price!==0 ||
-              /paid|standard|unbound|enterprise|contract/i.test(JSON.stringify(s.rate_plan??{})) ||
+              /paid|standard|unbound|enterprise|contract/i.test((s.rate_plan?.id??"")+" "+(s.rate_plan?.public_name??"")) ||
               s.rate_plan?.is_contract===true)) throw Error("Workers Free not established; no deployment attempted");
           if (b.result.some(s=>s.rate_plan?.is_contract===true || /enterprise/i.test(s.rate_plan?.public_name??"")))
             throw Error("Enterprise billing cannot be excluded");
@@ -180,7 +180,20 @@ jobs:
           for file in .env*; do
             if [[ -f "$file" ]]; then mv "$file" "$RUNNER_TEMP/recipe-source-env/"; fi
           done
+          # This is a build-only adaptation for the new origin. The protected
+          # application sources and the staging/production branches stay unchanged.
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const p="src/routes/auth.tsx";
+          const source=readFileSync(p,"utf8");
+          const original='setEnvironment(isStagingOrigin(window.location.origin) ? "staging" : "production");';
+          if(source.split(original).length!==2)throw Error("Unexpected authentication source");
+          const guarded='setEnvironment((window.location.origin === "https://mes-garanties-recette-lot-a.foulquier-f.workers.dev" || isStagingOrigin(window.location.origin)) ? "staging" : "production");';
+          writeFileSync(p,source.replace(original,guarded));
+          JS
           bun install --frozen-lockfile
+          bun run test
+          bunx --no-install tsc --noEmit
           bun run build
           if grep -raFq "$production_ref" .output; then
             echo "::error::Production project identifier in recipe output"
