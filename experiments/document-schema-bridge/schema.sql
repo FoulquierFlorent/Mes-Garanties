@@ -3,15 +3,25 @@
 DO $$ BEGIN
   IF current_setting('mg_document_bridge.disposable',true) IS DISTINCT FROM 'yes'
      OR to_regnamespace('mg_document_bridge') IS NOT NULL
-     OR to_regclass('public.items') IS NULL
+  THEN RAISE EXCEPTION 'Fresh disposable application-schema bridge required'; END IF;
+  IF to_regclass('public.items') IS NULL
      OR to_regclass('public.household_members') IS NULL
      OR to_regclass('public.store_checkout_reservations') IS NULL
-     OR NOT EXISTS(
+     OR to_regprocedure('public.can_access_item(uuid,uuid)') IS NULL
+  THEN RAISE EXCEPTION 'Expected application tables/functions missing'; END IF;
+  -- PostgreSQL deparses CASE expressions with formatting/parentheses that
+  -- vary. Check the named policy's required components, not its whitespace.
+  -- This is only a structural precondition. Existing pgTAP tests and actual
+  -- JWT tests below prove the membership-revocation behavior separately.
+  IF NOT EXISTS(
        SELECT 1 FROM pg_catalog.pg_policies
        WHERE schemaname='public' AND tablename='items' AND policyname='read own or household'
-         AND qual LIKE '%CASE WHEN (household_id IS NULL)%'
+         AND cmd='SELECT' AND 'authenticated'=ANY(roles)
+         AND qual ILIKE '%CASE%' AND qual ILIKE '%household_id%'
+         AND qual ILIKE '%IS NULL%' AND qual ILIKE '%user_id%'
+         AND qual ILIKE '%is_household_member%'
      )
-  THEN RAISE EXCEPTION 'Fresh disposable application-schema bridge required'; END IF;
+  THEN RAISE EXCEPTION 'Expected household item policy 0031 missing'; END IF;
 END $$;
 CREATE SCHEMA mg_document_bridge;
 REVOKE ALL ON SCHEMA mg_document_bridge FROM PUBLIC,anon,authenticated;
@@ -166,4 +176,41 @@ REVOKE ALL ON FUNCTION mg_document_bridge.lock_manage_scope(uuid,uuid,uuid),
 GRANT EXECUTE ON FUNCTION mg_document_bridge.lock_manage_scope(uuid,uuid,uuid),
  mg_document_bridge.link_existing_item(uuid,uuid,uuid,uuid),
  mg_document_bridge.change_document_state(uuid,uuid,uuid,bigint,timestamptz,boolean) TO service_role;
+
+-- LAB ONLY. Read-only blocker inventory for the old account deletion flow.
+-- The supplied identity is trusted server context. This is deliberately not
+-- a permission to delete: a zero count cannot prove a later operation safe.
+-- Do not modify the existing account-deletion functions or run an erasure.
+CREATE FUNCTION mg_document_bridge.inspect_legacy_erasure_blockers(p_actor uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
+DECLARE linked bigint; personal bigint; retained bigint; sole bigint; created bigint;
+BEGIN
+  IF p_actor IS NULL THEN RETURN NULL; END IF;
+  -- Match the real legacy planner's current scope: personal items or
+  -- items in a household where this user is the sole current member.
+  SELECT count(DISTINCT i.id) INTO linked
+  FROM public.items i JOIN mg_document_bridge.links l ON l.item_id=i.id
+  WHERE i.user_id=p_actor AND (i.household_id IS NULL OR (
+    EXISTS(SELECT 1 FROM public.household_members m WHERE m.household_id=i.household_id AND m.user_id=p_actor)
+    AND NOT EXISTS(SELECT 1 FROM public.household_members m WHERE m.household_id=i.household_id AND m.user_id<>p_actor)));
+  SELECT count(*) INTO personal FROM mg_document_bridge.documents d
+    WHERE d.owner_id=p_actor AND d.household_id IS NULL;
+  -- Shared documents can retain attribution/identity even when their owner
+  -- has already left the household. Account deletion needs an explicit rule.
+  SELECT count(*) INTO retained FROM mg_document_bridge.documents d
+    WHERE d.owner_id=p_actor AND d.household_id IS NOT NULL;
+  SELECT count(DISTINCT d.household_id) INTO sole FROM mg_document_bridge.documents d
+    WHERE d.household_id IS NOT NULL
+      AND EXISTS(SELECT 1 FROM public.household_members m WHERE m.household_id=d.household_id AND m.user_id=p_actor)
+      AND NOT EXISTS(SELECT 1 FROM public.household_members m WHERE m.household_id=d.household_id AND m.user_id<>p_actor);
+  SELECT count(DISTINCT h.id) INTO created FROM public.households h
+    WHERE h.created_by=p_actor AND EXISTS(SELECT 1 FROM mg_document_bridge.documents d WHERE d.household_id=h.id);
+  RETURN jsonb_build_object('linkedLegacyItems',linked,'personalOriginals',personal,
+    'sharedOriginalsWithAttribution',retained,'soleHouseholdsWithOriginals',sole,
+    'createdHouseholdsWithOriginals',created,
+    'hasKnownBlockers',(linked+personal+retained+sole+created)>0);
+END $$;
+REVOKE ALL ON FUNCTION mg_document_bridge.inspect_legacy_erasure_blockers(uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.inspect_legacy_erasure_blockers(uuid) TO service_role;
+
 NOTIFY pgrst,'reload schema';

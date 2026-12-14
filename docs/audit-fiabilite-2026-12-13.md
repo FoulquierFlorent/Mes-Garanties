@@ -31,3 +31,7 @@ Les changements structurants de schéma seront préparés séparément du lot de
 ## Revue d'intégration
 
 Voir `docs/integration-readiness-2026-12-13.md` : comparaison exacte des branches, contrôle automatique de la base Apple, lots à reprendre et points bloquants. Les tests du laboratoire ne valent pas une activation des fonctionnalités. Les 257 contrôles du run 49171036198 sont validés ; la recette de résumé nécessite encore le correctif des tests en environnement Node. Le sujet finances « analyse et scan etc » reste ouvert et réservé à la discussion demandée par Florent.
+
+## Cadre confirmé le 14 décembre 2026
+
+Le travail reste celui du bilan de fiabilité, conformément à la confirmation de Florent. Ne pas élargir le périmètre à des fonctionnalités sans lien avec les problèmes constatés. Privilégier la fermeture des anomalies, les tests de non-régression, la recette du lot A et les décisions d'intégration. Le stockage indépendant et la corbeille servent à corriger le risque d'orphelins et de perte d'accès ; leur activation est encore bloquée par les anciennes opérations, la provenance des pièces historiques, l'effacement de compte et les validations réelles. Ne pas considérer les tests fictifs comme une récupération des 7 pièces historiques. Les finances « analyse et scan etc » restent à reprendre séparément. La publication Apple/Google et le lot 0025–0031 restent indépendants.

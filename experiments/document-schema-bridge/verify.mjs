@@ -6,6 +6,7 @@ import {createClient} from "@supabase/supabase-js";
 import {PDFDocument} from "pdf-lib";
 import {createActualSchemaLibrary} from "./gateway.mjs";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
+import {planAccountDeletion} from "../../src/lib/account-deletion.ts";
 if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_SCHEMA_BRIDGE!=="1"||!process.env.BRIDGE_STATUS_PATH)throw Error("Disposable schema bridge only");
 const config=Object.fromEntries(readFileSync(process.env.BRIDGE_STATUS_PATH,"utf8").split(/\r?\n/).flatMap(line=>{
   const m=/^([A-Z_]+)=(?:"([^"]*)"|([^\r\n]*))$/.exec(line);return m?[[m[1],m[2]??m[3]]]:[];
@@ -27,7 +28,7 @@ async function account(){
   const client=createClient(api,config.ANON_KEY,opts);
   const signed=ok(await client.auth.signInWithPassword({email,password}),"authenticate synthetic user");
   assert.equal(created.user.id,signed.user.id);
-  return {id:created.user.id,client,token:signed.session.access_token};
+  return {id:created.user.id,client,token:signed.session.access_token,email};
 }
 async function pdf(text){
   const d=await PDFDocument.create();d.addPage([300,180]).drawText("FICTIF "+text,{x:20,y:80,size:12});return Buffer.from(await d.save());
@@ -105,6 +106,45 @@ check((await b.client.from("items").update({household_id:H}).eq("id",IP)).error!
 check((await rows(service,"public","items",IP))[0].household_id===null,"blocked scope change preserves original personal item");
 check((await bytes(b.client,"receipts",oldPath))?.equals(original),"legacy source unchanged after independent copy and blocked legacy operations");
 
+// Actual older RPCs automatically move personal items into a household.
+// Verify that the compatibility fence rolls the entire operation back,
+// not just the item UPDATE. No older behavior is silently enabled.
+const personalPath=IP+"/personnelle-fictive.pdf";
+ok(await b.client.storage.from("receipts").upload(personalPath,privateOriginal,{contentType:"application/pdf",upsert:false}),"legacy personal original fixture");
+const oldHouseholds=ok(await pub("households").select("id").eq("created_by",b.id),"creator inventory before attempted join");
+const createdLegacy=await b.client.rpc("create_household",{_name:"Foyer fictif non transféré"});
+check(createdLegacy.error?.code==="23503","legacy create household refuses automatic transfer of linked personal item");
+check(ok(await pub("households").select("id").eq("created_by",b.id),"creator inventory after refused create").length===oldHouseholds.length,"failed legacy create rolls back newly created household");
+const externalHousehold=(await rows(service,"public","households",K))[0];
+const joinLegacy=await b.client.rpc("join_household",{_code:externalHousehold.invite_code});
+check(joinLegacy.error?.code==="23503","legacy join household cannot silently transfer linked private item");
+check(ok(await pub("household_members").select("user_id").eq("household_id",K).eq("user_id",b.id),"membership after refused join").length===0,"failed legacy join rolls back membership");
+const inviteToken=randomUUID();
+ok(await pub("household_invitations").insert({household_id:K,email:b.email,token:inviteToken,invited_by:d.id}),"synthetic invitation");
+const acceptLegacy=await b.client.rpc("accept_household_invitation",{_token:inviteToken});
+check(acceptLegacy.error?.code==="23503","legacy invitation acceptance cannot silently transfer linked private item");
+const invitation=ok(await pub("household_invitations").select("status,accepted_by").eq("token",inviteToken).single(),"invitation after refused acceptance");
+check(invitation.status==="pending"&&invitation.accepted_by===null&&ok(await pub("household_members").select("user_id").eq("household_id",K).eq("user_id",b.id),"membership after refused invitation").length===0,"failed invitation rolls back acceptance and membership");
+check((await rows(service,"public","items",IP))[0].household_id===null&&await bytes(d.client,"receipts",personalPath)===null,"private item and legacy original never become shared implicitly");
+check((await bytes(b.client,"receipts",personalPath))?.equals(privateOriginal)&&
+ (await bytes(b.client,"mg-bridge-originals","documents/"+dp))?.equals(privateOriginal),"both copies of linked private original remain unchanged");
+
+// Test the real legacy planner without running its destructive workflow.
+// It would schedule IP for file deletion before the protected item delete
+// fails. A separate service-only point-in-time inspection exposes this
+// incompatibility; it must not be used as approval to erase a real account.
+const actualMine=ok(await pub("items").select("id,user_id,household_id").eq("user_id",b.id),"legacy account erasure input");
+const legacyErase=planAccountDeletion(b.id,actualMine,new Set());
+check(legacyErase.deleteItemIds.includes(IP)&&!legacyErase.deleteItemIds.includes(IH),"existing erasure planner selects personal item and retains shared item");
+check((await b.client.schema("mg_document_bridge").rpc("inspect_legacy_erasure_blockers",{p_actor:b.id})).error!==null,"legacy erasure diagnostic inaccessible to direct clients");
+const inspectedUser=ok(await service.auth.getUser(b.token),"verify synthetic erasure diagnostic actor").user;
+const blockers=ok(await db.rpc("inspect_legacy_erasure_blockers",{p_actor:inspectedUser.id}),"inspect erasure blockers");
+check(blockers.hasKnownBlockers===true&&blockers.linkedLegacyItems===1&&blockers.personalOriginals===1&&blockers.sharedOriginalsWithAttribution===1,"read-only erasure diagnostic identifies protected personal and retained shared originals");
+const soleBlockers=ok(await db.rpc("inspect_legacy_erasure_blockers",{p_actor:d.id}),"inspect sole-household erasure blockers");
+check(soleBlockers.hasKnownBlockers===true&&soleBlockers.soleHouseholdsWithOriginals===1&&soleBlockers.createdHouseholdsWithOriginals===1,"diagnostic identifies sole household foreign-key retention blockers");
+check((await bytes(b.client,"receipts",personalPath))?.equals(privateOriginal),"account erasure inspection never removes a file");
+
+
 async function transition(request,token,signal){
   signal.throwIfAborted();
   const verified=ok(await service.auth.getUser(token),"verify current lifecycle actor").user;
@@ -168,5 +208,5 @@ check((await rows(service,"mg_document_bridge","documents")).length===4,"all ver
 for(const [id,expected] of [[dh,original],[dp,privateOriginal],[dk,otherOriginal],[freeStanding,original]]){
   assert.ok((await bytes(service,"mg-bridge-originals","documents/"+id))?.equals(expected));
 }
-check((await bytes(service,"receipts",oldPath))?.equals(original),"all independent originals and legacy source byte-identical after scenarios");
+check((await bytes(service,"receipts",oldPath))?.equals(original)&&(await bytes(service,"receipts",personalPath))?.equals(privateOriginal),"all independent originals and both legacy sources byte-identical after scenarios");
 console.log("BRIDGE TOTAL: "+count+" real legacy-schema Auth/Storage checks passed, synthetic files only");
