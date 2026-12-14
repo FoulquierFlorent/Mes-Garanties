@@ -1,4 +1,4 @@
-import { adjustedLegalEnd, parseRepairs } from "@/lib/repairs";
+import { adjustedLegalEnd, parseRepairs, repairHistoryNeedsReview } from "@/lib/repairs";
 import { parseWarrantyDate as parse, addMonths, toISO, warrantyEnd } from "@/lib/warranty-dates";
 import { OPTIONAL_WARRANTY_KEYS, readCommercialTerm, commercialExpiry, commercialStatus, isCivilDate } from "@/lib/commercial-warranty";
 export { toISO, warrantyEnd } from "@/lib/warranty-dates";
@@ -76,7 +76,8 @@ export function baseWarrantyEnd(item: WarrantyItem): string | null {
 export function itemWarranties(item: WarrantyItem): Warranty[] {
   const warranties: Warranty[] = [];
   const baseEnd = baseWarrantyEnd(item);
-  if (baseEnd) warranties.push({ key: "base", label: WARRANTY_LABELS.base, end: adjustedLegalEnd(baseEnd, parseRepairs(item.repairs)) ?? baseEnd });
+  const adjusted=repairHistoryNeedsReview(item.repairs)?null:adjustedLegalEnd(baseEnd,parseRepairs(item.repairs));
+  if (adjusted) warranties.push({ key: "base", label: WARRANTY_LABELS.base, end: adjusted });
   for (const key of OPTIONAL_WARRANTY_KEYS) {
     const value = readCommercialTerm(item, key);
     if (value.state !== "recorded") continue;
@@ -119,8 +120,8 @@ export const WARRANTY_SUMMARY_STATUS: Record<WarrantySummaryStatus, string> = {
 export function itemWarrantySummaries(item: WarrantyItem, today: string): WarrantySummary[] {
   const summaries: WarrantySummary[] = [];
   const base = baseWarrantyEnd(item);
-  if (base) {
-    const end = adjustedLegalEnd(base, parseRepairs(item.repairs)) ?? base;
+  const end=repairHistoryNeedsReview(item.repairs)?null:adjustedLegalEnd(base,parseRepairs(item.repairs));
+  if (end) {
     summaries.push({ key: "base", label: WARRANTY_LABELS.base, end, status: status(end, today) });
   } else if (item.warranty_months !== 0) {
     summaries.push({ key: "base", label: WARRANTY_LABELS.base, end: null, status: "unknown" });
@@ -173,6 +174,6 @@ export function selectedAlertKeys(value: unknown): AlertKey[] {
 export function firstYearReminderForItem(item: WarrantyItem & { alerts?: unknown }): string | null {
   if (!(item.warranty_months > 12) || selectedAlertKeys(item.alerts).length === 0) return null;
   const start = warrantyDetail(item, "base").start_date || item.purchase_date;
-  if (!isCivilDate(start) || !baseWarrantyEnd(item)) return null;
+  if (!isCivilDate(start) || !baseWarrantyEnd(item) || repairHistoryNeedsReview(item.repairs)) return null;
   return firstYearReminder(start);
 }

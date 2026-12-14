@@ -1,3 +1,4 @@
+import { isCivilDate } from "@/lib/commercial-warranty";
 export type InsuranceCoverage = {
   contract_number: string;
   start_date: string;
@@ -24,6 +25,7 @@ export function insuranceCoverageFromDetails(details: unknown): InsuranceCoverag
 }
 
 export function insuranceCoverageError(coverage: InsuranceCoverage): string | null {
+  if ((coverage.start_date&&!isCivilDate(coverage.start_date))||(coverage.end_date&&!isCivilDate(coverage.end_date)))return "Vérifiez les dates de couverture.";
   if (coverage.start_date && coverage.end_date && coverage.end_date < coverage.start_date) {
     return "La fin de couverture doit être postérieure ou égale à sa date de début.";
   }

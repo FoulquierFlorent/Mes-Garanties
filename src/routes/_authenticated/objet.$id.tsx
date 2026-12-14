@@ -10,13 +10,14 @@ import { ArrowLeft, Copy, Pencil, Printer, TriangleAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { itemsQuery, householdQuery, fmt, todayISO, RETURN_LABELS, formatPrice } from "@/lib/items";
 import { itemWarranties, yearsLabel, WARRANTY_LABELS } from "@/lib/warranty";
-import { readCommercialTerm, OPTIONAL_WARRANTY_KEYS } from "@/lib/commercial-warranty";
+import { readCommercialTerm, OPTIONAL_WARRANTY_KEYS, isCivilDate } from "@/lib/commercial-warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { ItemPhotos, PhotoPicker } from "@/components/ItemPhotos";
 import { uploadItemPhotos } from "@/lib/item-photos";
 import { buildLetter, type LetterInput, type WarrantyLetterType } from "@/lib/letter";
-import { canShowReturnTracking, savedReplacementLetter } from "@/lib/return-flow";
+import { canShowReturnTracking, savedReplacementLetter, returnInputError } from "@/lib/return-flow";
+import { saveCheckedItem,itemEditMessage } from "@/lib/checked-item-edit";
 import { Receipts } from "@/components/Receipts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -85,6 +86,7 @@ function ItemPage() {
     item && item.warranty_months > 0 && item.warranty_months % 12 === 0 ? item.warranty_months / 12 : null,
   );
   const [savingWarranties, setSavingWarranties] = useState(false);
+  const [savingReturn,setSavingReturn]=useState(false);
   useEffect(() => {
     setStoreYears(item?.store_warranty_years ?? null);
     setBrandYears(item?.brand_warranty_years ?? null);
@@ -179,8 +181,7 @@ function ItemPage() {
     }
     setSavingLetter(true);
     try {
-      const { error } = await supabase.from("items").update({ replacement_letter: { ...l, warrantyType: letterWarranty, text: letter } }).eq("id", id);
-      if (error) throw error;
+      await saveCheckedItem(item,{replacement_letter:{...l,warrantyType:letterWarranty,text:letter}},["purchase_date","warranty_details","warranty_months","repairs"]);
       await qc.invalidateQueries({ queryKey: ["items"] });
       toast.success("Lettre enregistrée");
     } catch { toast.error("Impossible d’enregistrer la lettre"); }
@@ -188,11 +189,12 @@ function ItemPage() {
   }
 
   async function confirmReturn() {
-    if (!savedLetter || !sentDate) return;
+    if (!savedLetter || !sentDate || confirmingReturn) return;
+    const validation=returnInputError({return_status:"sent",return_sent_date:sentDate},todayISO());
+    if(validation){toast.error(validation);return;}
     setConfirmingReturn(true);
     try {
-      const { error } = await supabase.from("items").update({ return_status: "sent", return_sent_date: sentDate }).eq("id", id);
-      if (error) throw error;
+      await saveCheckedItem(item,{return_status:"sent",return_sent_date:sentDate},["replacement_letter"]);
       setRet((value) => ({ ...value, return_status: "sent", return_sent_date: sentDate }));
       await qc.invalidateQueries({ queryKey: ["items"] });
       toast.success("Renvoi confirmé");
@@ -201,10 +203,17 @@ function ItemPage() {
   }
 
   async function saveReturn() {
-    const { error } = await supabase.from("items").update({ ...ret, return_sent_date: ret.return_sent_date || null }).eq("id", id);
-    if (error) { toast.error("Enregistrement impossible"); return; }
-    qc.invalidateQueries({ queryKey: ["items"] });
-    toast.success("Suivi enregistré");
+    if(savingReturn)return;
+    const patch={...ret,return_sent_date:ret.return_sent_date||null};
+    const validation=returnInputError(patch,todayISO());
+    if(validation){toast.error(validation);return;}
+    setSavingReturn(true);
+    try{
+      await saveCheckedItem(item,patch,["replacement_letter"]);
+      await qc.invalidateQueries({queryKey:["items"]});
+      toast.success("Suivi enregistré");
+    }catch(error){toast.error(itemEditMessage(error));}
+    finally{setSavingReturn(false);}
   }
   async function assignMember(userId: string) {
     const { error } = await supabase.from("items").update({ user_id: userId }).eq("id", id);
@@ -250,11 +259,10 @@ function ItemPage() {
     finally { setSavingDescription(false); }
   }
   async function savePurchase() {
-    if (!purchaseDate) { toast.error("La date d’achat est obligatoire"); return; }
+    if (!isCivilDate(purchaseDate) || (orderDate&&!isCivilDate(orderDate))) { toast.error("Vérifiez la date d’achat et la date de commande."); return; }
     setSavingPurchase(true);
     try {
-      const { error } = await supabase.from("items").update({ order_number: orderNumber.trim() || null, order_date: orderDate || null, purchase_date: purchaseDate }).eq("id", id);
-      if (error) throw error;
+      await saveCheckedItem(item,{order_number:orderNumber.trim()||null,order_date:orderDate||null,purchase_date:purchaseDate},["warranty_details","warranty_months"]);
       await qc.invalidateQueries({ queryKey: ["items"] });
       setEditingInfo(null);
       toast.success("Informations d’achat enregistrées");
@@ -290,11 +298,10 @@ function ItemPage() {
         repair_warranty_years: repairYears,
       };
       if (baseYearsWhole && baseYears !== null && baseYears * 12 !== originalMonths) patch.warranty_months = baseYears * 12;
-      const { error } = await supabase.from("items").update(patch).eq("id", id);
-      if (error) throw error;
+      await saveCheckedItem(item,patch,["warranty_details","purchase_date","warranty_months"]);
       await qc.invalidateQueries({ queryKey: ["items"] });
       toast.success("Garanties enregistrées");
-    } catch { toast.error("Impossible d’enregistrer les garanties"); }
+    } catch(error) { toast.error(itemEditMessage(error)); }
     finally { setSavingWarranties(false); }
   }
   async function attachDamagePhotos() {
@@ -502,7 +509,7 @@ function ItemPage() {
                 <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="return-tracking">N° de suivi / dossier</Label><Input id="return-tracking" value={ret.return_tracking} onChange={(e) => setRet({ ...ret, return_tracking: e.target.value })} /></div>
                 <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="return-notes">Notes</Label><Textarea id="return-notes" value={ret.return_notes} onChange={(e) => setRet({ ...ret, return_notes: e.target.value })} /></div>
               </div>
-              <Button className="mt-4" onClick={saveReturn}>Enregistrer</Button>
+              <Button className="mt-4" disabled={savingReturn} onClick={saveReturn}>{savingReturn?"Enregistrement…":"Enregistrer"}</Button>
             </section>}
           </Rubrique>
         </div>

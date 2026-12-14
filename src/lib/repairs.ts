@@ -1,3 +1,5 @@
+import type { Json } from "@/integrations/supabase/types";
+import { isCivilDate } from "@/lib/commercial-warranty";
 export type RepairType = "legal" | "commercial" | "paid" | "replacement" | "other";
 export const REPAIR_TYPES: Record<RepairType, string> = {
   legal: "Réparation sous garantie légale de conformité",
@@ -12,8 +14,57 @@ export interface Repair {
 }
 export function parseRepairs(v: unknown): Repair[] {
   if (!Array.isArray(v)) return [];
-  return v.filter((r): r is Repair => !!r && typeof r === "object" && typeof (r as Repair).id === "string" && (r as Repair).type in REPAIR_TYPES);
+  return v.filter(isRepairRecord);
 }
+
+function isRepairRecord(r:unknown):r is Repair{
+  return !!r&&typeof r==="object"&&!Array.isArray(r)&&typeof (r as Repair).id==="string"&&
+    (r as Repair).id.length>0&&typeof (r as Repair).type==="string"&&
+    Object.prototype.hasOwnProperty.call(REPAIR_TYPES,(r as Repair).type);
+}
+const repairFields=["id","type","failureDate","problem","requestDate","dropDate","returnDate","repairer","amount","partsWarrantyMonths"] as const;
+/** Preserve every untouched raw entry, including data unknown to this
+ * version. An edit changes only one unambiguous known intervention. */
+export function changeRepairHistory(raw:unknown,change:{kind:"add"|"edit";repair:Repair}|{kind:"remove";id:string}):NonNullable<Json>{
+  if(!Array.isArray(raw))throw Error("Historique à vérifier");
+  const id=change.kind==="remove"?change.id:change.repair.id;
+  if(!id)throw Error("Intervention non identifiée");
+  const indexes=raw.flatMap((row,index)=>row&&typeof row==="object"&&!Array.isArray(row)&&row.id===id?[index]:[]);
+  if(change.kind==="add"){
+    if(indexes.length||!isRepairRecord(change.repair)||repairInputError(change.repair))throw Error("Intervention invalide");
+    return [...raw,JSON.parse(JSON.stringify(change.repair))] as NonNullable<Json>;
+  }
+  if(indexes.length!==1||!isRepairRecord(raw[indexes[0]!]))throw Error("Intervention ambiguë");
+  const index=indexes[0]!;
+  if(change.kind==="remove")return raw.filter((_row,i)=>i!==index) as NonNullable<Json>;
+  if(!isRepairRecord(change.repair)||repairInputError(change.repair))throw Error("Intervention invalide");
+  const next={...raw[index]};
+  // Explicit clearing must clear known fields, but never unrelated metadata.
+  for(const field of repairFields){delete next[field];const value=change.repair[field];if(value!==undefined)next[field]=value;}
+  return raw.map((row,i)=>i===index?next:row) as NonNullable<Json>;
+}
+export function repairHistoryNeedsReview(raw:unknown):boolean{
+  if(raw==null)return false;
+  if(!Array.isArray(raw))return true;
+  const seen=new Set<string>();
+  for(const row of raw){
+    if(!isRepairRecord(row)||seen.has(row.id))return true;
+    seen.add(row.id);
+    if((row.type==="legal"||row.type==="replacement")&&repairDateError(row))return true;
+  }
+  return false;
+}
+function repairDateError(repair:Repair):string|null{
+  const dates=[repair.failureDate,repair.requestDate,repair.dropDate,repair.returnDate];
+  for(const value of dates){
+    if(value!==undefined&&value!==""&&!isCivilDate(value))return "Vérifiez les dates de l’intervention.";
+  }
+  const known=dates.filter(isCivilDate);
+  if(known.some((value,index)=>index>0&&value<known[index-1]!))
+    return "Les dates de l’intervention ne sont pas dans l’ordre chronologique.";
+  return null;
+}
+
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const iso = (x: Date) => x.toISOString().slice(0, 10);
 function addMonths(s: string, m: number) {
@@ -31,7 +82,7 @@ const days = (a: string, b: string) => Math.max(0, Math.round((d(b).getTime() - 
 /** Fin ajustée de la garantie légale : +6 mois par réparation légale (période d'immobilisation incluse, non cumulée),
  * nouveau délai de 24 mois après un remplacement. Les réparations payantes ne prolongent jamais l'appareil. */
 export function adjustedLegalEnd(baseEnd: string | null, repairs: Repair[]): string | null {
-  if (!baseEnd) return null;
+  if (!baseEnd || !isCivilDate(baseEnd) || repairHistoryNeedsReview(repairs)) return null;
   let end = baseEnd;
   const sorted = [...repairs].sort((a, b) => (a.returnDate ?? "").localeCompare(b.returnDate ?? ""));
   for (const r of sorted) {
@@ -46,20 +97,14 @@ export function adjustedLegalEnd(baseEnd: string | null, repairs: Repair[]): str
   return end;
 }
 export function partsWarrantyEnd(r: Repair): string | null {
-  return r.type === "paid" && r.returnDate && r.partsWarrantyMonths ? addMonths(r.returnDate, r.partsWarrantyMonths) : null;
+  if(r.type!=="paid"||!isCivilDate(r.returnDate)||typeof r.partsWarrantyMonths!=="number"||!Number.isSafeInteger(r.partsWarrantyMonths)||r.partsWarrantyMonths<1||r.partsWarrantyMonths>1200)return null;
+  try{const end=addMonths(r.returnDate,r.partsWarrantyMonths);return isCivilDate(end)?end:null;}catch{return null;}
 }
 
 /** Validate new/edited entries without changing existing legal calculations or history. */
 export function repairInputError(repair: Repair): string | null {
-  const dates = [repair.failureDate, repair.requestDate, repair.dropDate, repair.returnDate];
-  for (const value of dates) {
-    if (!value) continue;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
-      return "Vérifiez les dates de l’intervention.";
-    }
-  }
-  if (repair.returnDate && dates.slice(0, 3).some((value) => value && value > repair.returnDate!)) return "La restitution ne peut pas précéder la panne, la demande ou le dépôt.";
+  const dateError=repairDateError(repair);if(dateError)return dateError;
   if (repair.amount !== undefined && (!Number.isFinite(repair.amount) || repair.amount < 0)) return "Le montant payé doit être positif ou nul.";
-  if (repair.partsWarrantyMonths !== undefined && (!Number.isSafeInteger(repair.partsWarrantyMonths) || repair.partsWarrantyMonths <= 0)) return "Indiquez une durée de réparation en mois entiers positifs.";
+  if (repair.partsWarrantyMonths !== undefined && (!Number.isSafeInteger(repair.partsWarrantyMonths) || repair.partsWarrantyMonths <= 0 || repair.partsWarrantyMonths > 1200)) return "Indiquez une durée de réparation en mois entiers positifs.";
   return null;
 }
