@@ -35,3 +35,9 @@ it("keeps malformed legacy values out of the rendering model and refuses overflo
   expect(changeRepairHistory(broken,{kind:"add",repair:{id:"new",type:"paid"}})).toEqual([...broken,{id:"new",type:"paid"}]);
   expect(adjustedLegalEnd("9999-12-31",[{id:"r",type:"legal",returnDate:"9999-12-30"}])).toBeNull();
 });
+
+it("refuses overflowing replacement and paid repair dates, but preserves a valid end of month",()=>{
+  expect(adjustedLegalEnd("9998-12-31",[{id:"r",type:"replacement",returnDate:"9999-01-31"}])).toBeNull();
+  expect(partsWarrantyEnd({id:"r",type:"paid",returnDate:"9999-12-31",partsWarrantyMonths:1})).toBeNull();
+  expect(partsWarrantyEnd({id:"r",type:"paid",returnDate:"2028-01-31",partsWarrantyMonths:1})).toBe("2028-02-29");
+});

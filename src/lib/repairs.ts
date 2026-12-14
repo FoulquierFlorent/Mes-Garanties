@@ -69,7 +69,13 @@ function repairDateError(repair:Repair):string|null{
 }
 
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
-const iso = (x: Date) => x.toISOString().slice(0, 10);
+// Validate both candidate dates before comparing them. ISO extended-year
+// strings begin with '+' and must not participate in civil-date ordering.
+const iso = (x: Date) => {
+  const value=x.toISOString().split("T")[0];
+  if(!isCivilDate(value))throw Error("Date hors plage");
+  return value;
+};
 function addMonths(s: string, m: number) {
   const x = d(s);
   const day = x.getUTCDate();
