@@ -24,6 +24,14 @@ Le test couvre les deux origines HTTPS autorisées, les trois noms de fournisseu
 
 ## Conditions avant essai sur appareil
 
+### Restauration Apple sans nouvelle vente
+
+Pour la recette de restauration uniquement, utiliser `VITE_ENABLE_APPLE_RESTORE=true` avec `VITE_ENABLE_APPLE_PURCHASES=false` et `APPLE_STORE_PURCHASES_ENABLED=false`. Laisser les autres stores désactivés. Le client iOS affiche « Restaurer mes achats » sur Tarifs sans charger les offres ni lancer de vérification avant le geste de l’utilisateur. Le réglage de restauration est désactivé par défaut. Une version avec achats Apple activés conserve le bouton de restauration.
+
+Vérifier le compte propriétaire du foyer et la configuration serveur avant cet essai. Utiliser uniquement le Sandbox et la préproduction dédiée pour un reçu de test. Le projet de Paris n’est pas le serveur Sandbox et ne doit recevoir aucun reçu de démonstration. La restauration peut actualiser le droit du foyer si le serveur confirme une transaction. Vérifier également l’absence de nouvel achat et de réservation. Une simulation locale ne vaut pas un test sur iPhone.
+
+### Connexions
+
 Sur la base de test de Paris, la création de comptes et le fournisseur Google sont désactivés. L'écran masque ces choix par défaut. Pour les proposer ultérieurement, vérifier chaque réglage côté serveur et son parcours complet avant d'activer respectivement `VITE_MG_PARIS_SIGNUPS` et `VITE_MG_PARIS_GOOGLE` à `true` lors de la compilation. Le masquage côté interface ne remplace pas les autorisations du serveur.
 
 Après une interruption de la connexion Lovable sur iOS, le bouton « Choisir mon compte Lovable » ouvre uniquement la page d'accueil de Lovable dans le navigateur iOS. Le retour ne déclenche aucune connexion automatique. Vérifier le choix du compte puis relancer explicitement la connexion. La version installée doit être testée sur appareil après configuration des retours.

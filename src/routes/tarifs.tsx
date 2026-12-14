@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { readStoreCheckoutState } from "@/lib/purchase-context";
 import { buyGooglePlayProduct, hasGooglePlayPurchases, listGooglePlayProducts, syncGooglePlayPurchases } from "@/lib/google-play-purchases";
-import { appleProductId, buyAppleProduct, hasApplePurchases, listAppleProducts, syncApplePurchases } from "@/lib/apple-purchases";
+import { appleProductId, buyAppleProduct, hasApplePurchases, hasAppleRestore, listAppleProducts, syncApplePurchases } from "@/lib/apple-purchases";
 import {
   INDIVIDUAL_PLANS,
   SOLO_PLAN,
@@ -152,6 +152,7 @@ function Tarifs() {
   const [period, setPeriod] = useState<Period>("monthly");
   const [store, setStore] = useState<Store | null>(null);
   const native = store !== null;
+  const restoreOnly = store === "apple" && !hasApplePurchases();
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -160,9 +161,12 @@ function Tarifs() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    const currentStore = hasApplePurchases() ? "apple" : hasGooglePlayPurchases() ? "google" : null;
+    const currentStore = hasAppleRestore() ? "apple" : hasGooglePlayPurchases() ? "google" : null;
     if (!currentStore) return;
     setStore(currentStore);
+    // In a restoration-only build, do not list offers or inspect receipts
+    // until the user explicitly requests a restore.
+    if (currentStore === "apple" && !hasApplePurchases()) return;
     let current = true;
     const listProducts = currentStore === "apple" ? listAppleProducts : listGooglePlayProducts;
     void listProducts().then(({ products }) => {
@@ -199,7 +203,7 @@ function Tarifs() {
   }, [queryClient]);
 
   async function runPurchase(productId?: string) {
-    if (!store || inProgress.current) return;
+    if (!store || inProgress.current || (productId && restoreOnly)) return;
     inProgress.current = true;
     setBusy(true);
     setMessage("");
@@ -229,7 +233,9 @@ function Tarifs() {
         setMessage(error.message);
         return;
       }
-      setMessage("Impossible de confirmer l’achat. Vérifiez que vous êtes connecté au compte propriétaire de votre foyer, puis utilisez Restaurer mes achats.");
+      setMessage(!productId && store === "apple"
+        ? "Restauration impossible. Vérifiez votre connexion et le compte propriétaire du foyer, puis réessayez."
+        : "Impossible de confirmer l’achat. Vérifiez que vous êtes connecté au compte propriétaire de votre foyer, puis utilisez Restaurer mes achats.");
     } finally {
       setBusy(false);
       inProgress.current = false;
@@ -249,12 +255,12 @@ function Tarifs() {
       <h1 className="text-5xl">Tarifs</h1>
       <RightBanner variant="whisper" offset={4} className="mt-3" />
       <p className="mt-4 max-w-2xl text-muted-foreground">
-        {store
+        {restoreOnly ? "Vous avez déjà un abonnement Apple ? Restaurez vos achats avec le compte propriétaire du foyer. Aucun nouvel achat ne sera lancé." : store
           ? `Les abonnements se renouvellent automatiquement. Vous pouvez les gérer depuis ${storeName[store]}.`
           : "Le compte Gratuit peut être créé sur le site. Les achats d’abonnement se font dans l’application mobile lorsque la formule est disponible dans votre boutique."}
       </p>
 
-      <PeriodToggle period={period} onChange={setPeriod} native={native} />
+      {!restoreOnly && <PeriodToggle period={period} onChange={setPeriod} native={native} />}
       {native && (
         <div className="mt-4 space-y-2">
           <Button variant="outline" disabled={busy} onClick={() => { void runPurchase(); }}>Restaurer mes achats</Button>
@@ -286,6 +292,7 @@ function Tarifs() {
         </div>
       )}
 
+      {!restoreOnly && <>
       <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {INDIVIDUAL_PLANS.map((p) => (
           <PlanCard key={p.name} plan={p} period={period} apple={p === SOLO_PLAN ? nativeOffer("solo") : p === FAMILY_PLAN ? nativeOffer("famille") : undefined} />
@@ -312,6 +319,7 @@ function Tarifs() {
           </ul>
         </div>
       </section>
+      </>}
     </main>
   );
 }
