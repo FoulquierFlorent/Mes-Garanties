@@ -15,7 +15,7 @@ jobs:
     environment: staging.
     timeout-minutes: 5
     steps:
-      - name: Identifier la démo et la version de repli en lecture seule
+      - name: Contrôler la démo et la validité de l’accès de préproduction sans écriture
         env:
           CF_ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -36,6 +36,13 @@ jobs:
             check(response.ok && data.success,'Cloudflare HTTP '+response.status+' codes '+JSON.stringify(data.errors?.map(e=>Number(e.code))));
             return data.result;
           }
+          const served=await entry();
+          console.log('PARIS_DEMO',served,'expected='+String(served==='/assets/index-CNDs9SKa.js'));
+          const verify=await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify',{headers:{Authorization:'Bearer '+CF_TOKEN},redirect:'error',signal:AbortSignal.timeout(15000)});
+          const r=await verify.json();
+          const status=String(r.result?.status);
+          console.log('PARIS_ACCESS','HTTP='+verify.status,'state='+(['active','expired','disabled'].includes(status)?status:'unknown'),'codes='+JSON.stringify(r.errors?.map(e=>Number(e.code))),'account_var='+Boolean(CF_ACCOUNT));
+          check(verify.ok && r.success && status==='active','Staging authorization not confirmed');
           let account=CF_ACCOUNT;
           if (!account) { const list=await api('accounts?per_page=2'); check(list.length===1,'account'); account=list[0].id; }
           check(/^[a-f0-9]{32}$/.test(account),'account');
