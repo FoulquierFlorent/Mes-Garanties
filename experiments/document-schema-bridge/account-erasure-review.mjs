@@ -1,12 +1,12 @@
 // LOCAL ONLY. Read-only dependency review; never execute an erasure, choose
 // a successor, transfer a subscription, or return household details.
 const counts=["personal_items","personal_documents","related_households","current_shared","current_sole",
-  "former_with_members","no_remaining_members","created_households","all_shared_items","all_shared_documents",
+  "nonmember_with_members","no_remaining_members","created_households","all_shared_items","all_shared_documents",
   "attributed_shared_items","attributed_shared_documents","apple_rows","google_rows","checkout_rows",
   "actor_personal_files","actor_shared_files","actor_unresolved_files","ambiguous_personal_files",
   "external_item_history","external_document_history","external_maintenance","other_person_maintenance",
   "invitations","profiles","support_requests"];
-const flags=["requiresSharedReview","requiresInventoryReview","requiresStoreReview","personalDocumentPhaseCandidate"];
+const flags=["requiresSharedReview","requiresInventoryReview","requiresStoreReview","requiresInvitationReview","personalDocumentPhaseCandidate"];
 export function createLocalAccountErasureReview({api,service}){
   if(process.env.GITHUB_ACTIONS!=="true"||process.env.MG_LOCAL_SCHEMA_BRIDGE!=="1"||
     !/^http:\/\/(?:127\.0\.0\.1|localhost):54321\/?$/.test(api))throw Error("Disposable loopback bridge required");
@@ -29,11 +29,12 @@ export function createLocalAccountErasureReview({api,service}){
       if(typeof value[key]!=="boolean")throw Error("Invalid review flag");
       projected[key]=value[key];
     }
-    if(projected.current_shared+projected.current_sole+projected.former_with_members+projected.no_remaining_members!==projected.related_households||
+    if(projected.current_shared+projected.current_sole+projected.nonmember_with_members+projected.no_remaining_members!==projected.related_households||
       projected.attributed_shared_items>projected.all_shared_items||projected.attributed_shared_documents>projected.all_shared_documents||
       projected.requiresStoreReview!==(projected.apple_rows+projected.google_rows+projected.checkout_rows>0)||
-      (projected.personalDocumentPhaseCandidate&&(projected.requiresSharedReview||projected.requiresInventoryReview||projected.requiresStoreReview)))
+      (projected.personalDocumentPhaseCandidate&&(projected.requiresSharedReview||projected.requiresInventoryReview||projected.requiresStoreReview||projected.requiresInvitationReview)))
       throw Error("Inconsistent review");
+    if(projected.requiresInvitationReview!==(projected.invitations>0))throw Error("Inconsistent invitation review");
     const fresh=await service.auth.getUser(token);
     signal.throwIfAborted();
     if(fresh.error||fresh.data.user?.id!==user.id||fresh.data.user.email!==user.email)throw Error("Identity changed");

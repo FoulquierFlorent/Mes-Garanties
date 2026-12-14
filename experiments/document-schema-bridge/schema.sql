@@ -985,11 +985,6 @@ BEGIN
       WHERE h.actor_id=p_actor AND d.household_id IS NOT NULL
    UNION SELECT i.household_id FROM public.maintenance_entries m JOIN public.items i ON i.id=m.item_id
       WHERE m.created_by=p_actor AND i.household_id IS NOT NULL
-   UNION SELECT household_id FROM public.household_invitations
-      WHERE invited_by=p_actor OR accepted_by=p_actor OR lower(email)=lower(p_verified_email)
-   UNION SELECT household_id FROM public.apple_household_entitlements WHERE purchaser_id=p_actor
-   UNION SELECT household_id FROM public.google_play_household_entitlements WHERE purchaser_id=p_actor
-   UNION SELECT household_id FROM public.store_checkout_reservations WHERE purchaser_id=p_actor
    UNION SELECT household_id FROM actor_files WHERE household_id IS NOT NULL
  ),
  scope_counts AS (
@@ -999,10 +994,7 @@ BEGIN
      (SELECT count(*) FROM public.items i WHERE i.household_id=s.id) AS all_items,
      (SELECT count(*) FROM mg_document_bridge.documents d WHERE d.household_id=s.id) AS all_documents,
      (SELECT count(*) FROM actor_items i WHERE i.household_id=s.id) AS attributed_items,
-     (SELECT count(*) FROM actor_docs d WHERE d.household_id=s.id) AS attributed_documents,
-     (SELECT count(*) FROM public.apple_household_entitlements e WHERE e.household_id=s.id AND e.purchaser_id=p_actor) AS apple_rows,
-     (SELECT count(*) FROM public.google_play_household_entitlements e WHERE e.household_id=s.id AND e.purchaser_id=p_actor) AS google_rows,
-     (SELECT count(*) FROM public.store_checkout_reservations e WHERE e.household_id=s.id AND e.purchaser_id=p_actor) AS checkout_rows
+     (SELECT count(*) FROM actor_docs d WHERE d.household_id=s.id) AS attributed_documents
    FROM scopes s LEFT JOIN public.households h ON h.id=s.id
  ),
  counts AS (
@@ -1012,16 +1004,16 @@ BEGIN
     (SELECT count(*) FROM scope_counts) AS related_households,
     (SELECT count(*) FROM scope_counts WHERE member AND other_members>0) AS current_shared,
     (SELECT count(*) FROM scope_counts WHERE member AND other_members=0) AS current_sole,
-    (SELECT count(*) FROM scope_counts WHERE NOT member AND other_members>0) AS former_with_members,
+    (SELECT count(*) FROM scope_counts WHERE NOT member AND other_members>0) AS nonmember_with_members,
     (SELECT count(*) FROM scope_counts WHERE NOT member AND other_members=0) AS no_remaining_members,
     (SELECT count(*) FROM scope_counts WHERE creator) AS created_households,
     (SELECT coalesce(sum(all_items),0) FROM scope_counts) AS all_shared_items,
     (SELECT coalesce(sum(all_documents),0) FROM scope_counts) AS all_shared_documents,
     (SELECT coalesce(sum(attributed_items),0) FROM scope_counts) AS attributed_shared_items,
     (SELECT coalesce(sum(attributed_documents),0) FROM scope_counts) AS attributed_shared_documents,
-    (SELECT coalesce(sum(apple_rows),0) FROM scope_counts) AS apple_rows,
-    (SELECT coalesce(sum(google_rows),0) FROM scope_counts) AS google_rows,
-    (SELECT coalesce(sum(checkout_rows),0) FROM scope_counts) AS checkout_rows,
+    (SELECT count(*) FROM public.apple_household_entitlements WHERE purchaser_id=p_actor) AS apple_rows,
+    (SELECT count(*) FROM public.google_play_household_entitlements WHERE purchaser_id=p_actor) AS google_rows,
+    (SELECT count(*) FROM public.store_checkout_reservations WHERE purchaser_id=p_actor) AS checkout_rows,
     (SELECT count(*) FROM actor_files WHERE classification='personal') AS actor_personal_files,
     (SELECT count(*) FROM actor_files WHERE classification='shared') AS actor_shared_files,
     (SELECT count(*) FROM actor_files WHERE classification='unresolved') AS actor_unresolved_files,
@@ -1044,11 +1036,12 @@ BEGIN
    'reviewOnly',true,
    'canEraseAccount',false,
    'requiresSharedReview', c.related_households>0 OR c.external_item_history>0 OR c.external_document_history>0 OR c.external_maintenance>0,
+   'requiresInvitationReview', c.invitations>0,
    'requiresInventoryReview', c.actor_unresolved_files>0 OR c.ambiguous_personal_files>0 OR c.other_person_maintenance>0,
    'requiresStoreReview', c.apple_rows>0 OR c.google_rows>0 OR c.checkout_rows>0,
    'personalDocumentPhaseCandidate', mg_document_bridge.personal_erasure_scope_clear(p_actor)
        AND c.related_households=0 AND c.actor_unresolved_files=0 AND c.ambiguous_personal_files=0
-       AND c.other_person_maintenance=0
+       AND c.other_person_maintenance=0 AND c.invitations=0 AND c.apple_rows=0 AND c.google_rows=0 AND c.checkout_rows=0
  ) INTO result FROM counts c;
  RETURN result;
 END $review$;

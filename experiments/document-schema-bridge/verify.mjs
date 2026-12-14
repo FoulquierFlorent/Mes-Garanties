@@ -512,10 +512,11 @@ check((await bytes(service,"receipts",oldPath))?.equals(original)&&
 const accountReview=createLocalAccountErasureReview({api,service});
 check((await b.client.schema("mg_document_bridge").rpc("review_account_erasure",{p_actor:a.id,p_verified_email:a.email})).error!==null,"account review cannot be invoked by client for another identity");
 const former=await accountReview(b.token,sig());
-check(former.current_shared===0&&former.current_sole===0&&former.former_with_members===1&&former.attributed_shared_items===1&&former.attributed_shared_documents===1&&former.requiresSharedReview,"departed member still has shared item and document attribution");
+check(former.current_shared===0&&former.current_sole===0&&former.nonmember_with_members===1&&former.attributed_shared_items===1&&former.attributed_shared_documents===1&&former.requiresSharedReview,"departed member still has shared item and document attribution");
+check(former.related_households===1&&former.invitations>=1&&former.requiresInvitationReview,"unaccepted invitation counted separately, not as past household membership");
 check(former.personal_items>=2&&former.personal_documents===1&&former.external_item_history>0&&former.external_document_history>=0,"review separates retained personal inventory and shared edit history");
 const creatorReview=await accountReview(a.token,sig());
-check(creatorReview.created_households===1&&creatorReview.former_with_members===1&&creatorReview.requiresSharedReview,"former creator dependency remains even without membership");
+check(creatorReview.created_households===1&&creatorReview.nonmember_with_members===1&&creatorReview.requiresSharedReview,"former creator dependency remains even without membership");
 const remainingReview=await accountReview(c.token,sig());
 check(remainingReview.current_sole===1&&remainingReview.all_shared_documents===2&&remainingReview.all_shared_items===2&&remainingReview.attributed_shared_documents===0,"sole remaining member review includes originals and objects attributed to departed members");
 check(remainingReview.personalDocumentPhaseCandidate===false&&remainingReview.canEraseAccount===false,"sole household is not automatically equivalent to a personal account");
@@ -550,6 +551,13 @@ check(retained.current_shared===1&&retained.attributed_shared_items===1&&retaine
 check((await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},g.token,sig())).status==="denied","mixed account remains unchanged by personal erasure worker");
 check((await bytes(h.client,"receipts",uploaderPath))?.equals(original)&&
  (await bytes(h.client,"mg-bridge-originals","documents/"+sharedByOther))?.equals(otherOriginal),"read-only review and refused erasure retain current shared originals");
+const invitedOnly=await account();
+ok(await pub("household_invitations").insert({household_id:reviewHouse,email:invitedOnly.email,invited_by:h.id}),"unaccepted external invitation fixture");
+const inviteOnlyReview=await accountReview(invitedOnly.token,sig());
+check(inviteOnlyReview.related_households===0&&inviteOnlyReview.all_shared_items===0&&inviteOnlyReview.all_shared_documents===0&&
+ inviteOnlyReview.invitations===1&&inviteOnlyReview.requiresInvitationReview&&!inviteOnlyReview.personalDocumentPhaseCandidate,
+ "invitation alone never exposes another household inventory or proves prior membership");
+
 // Actor-owned orphan must never disappear into the personal scope inventory.
 const orphanActor=await account(),orphanItem=randomUUID(),validItem=randomUUID();
 ok(await pub("items").insert([{id:orphanItem,user_id:orphanActor.id,name:"Source fictive",purchase_date:date},{id:validItem,user_id:orphanActor.id,name:"Objet restant",purchase_date:date}]),"orphan review fixtures");
