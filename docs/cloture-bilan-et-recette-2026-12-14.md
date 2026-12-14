@@ -154,3 +154,34 @@ Florent a explicitement autorisé l'installation du schéma exclusivement dans l
 - Adresse prévue : `https://mes-garanties-recette-lot-a.foulquier-f.workers.dev`. **Non déployée et non vérifiée à cette étape.** Ne pas présenter l'adresse comme disponible ni envoyer un nouveau build TestFlight avant la preuve de déploiement et la vérification d'un compte de recette. Les comptes existants du projet isolé n'ont pas de mot de passe configuré ; la recette physique nécessitera une connexion de test valide, sans reprendre les identifiants de production. Aucun achat, e-mail ou demande de récupération déclenché. Aucun nouvel IPA signé.
 
 Prochaine action strictement limitée : configurer l'autorisation dédiée, déclencher et vérifier le Worker, puis recette Safari sur iPhone/iPad. La version native existante pointe vers une autre origine ; elle ne doit pas être présentée comme une version native de ce lot. Prévoir un TestFlight distinct seulement si nécessaire et compatible avec la signature et les moyens gratuits autorisés.
+
+
+## 9. Décision de clôture du bilan global — 14 décembre 2026
+
+**Décision demandée par Florent : fermer le bilan général des défauts et incohérences de Mes Garanties comme chantier autonome.** Ne plus lancer de nouveaux audits globaux, de prototypes, de perfectionnements facultatifs ou de rapports intermédiaires Work 4 sur les mêmes sujets. Les résultats existants sont conservés. Cette décision n'est ni une attestation de sécurité exhaustive ni une déclaration de mise en production.
+
+Références : [bilan initial du 13 décembre](https://github.com/FoulquierFlorent/Mes-Garanties/blob/work/fiabilite-audit-20261213/docs/audit-fiabilite-2026-12-13.md), candidat applicatif du lot A [d4d0198](https://github.com/FoulquierFlorent/Mes-Garanties/commit/d4d0198b746f58f156d069c40e3886300e01738b), [recette 49317691227](https://github.com/FoulquierFlorent/Mes-Garanties/actions/runs/49317691227) : 507 tests et 34 groupes de recette réelle de stockage/authentification sur données fictives, compilation et protections réussies. La dernière branche du lot A relue avant clôture est 17b5e8fac6c423ba9d8b9373e85124a08a8b4dd4. Aucun changement de code applicatif dans ce commit de clôture.
+
+### Classement final des points de l'audit
+
+| Sujet | Décision |
+|---|---|
+| Recherche, dates, références, filtres, cohérence des rappels et saisie des interventions | Correctifs du lot A validés automatiquement ; reprendre uniquement les échecs concrets de recette finale. |
+| Accès aux justificatifs, téléchargement et sauvegarde ZIP, doublons | Correctifs validés en recette ; vérifier l'enregistrement et le partage sur appareils, sans relancer la conception. |
+| Retrait d'objet et conservation des preuves | Retrait réversible et restauration validés en environnement isolé ; pas de suppression définitive dans cette corbeille. Le quota gratuit inclut encore les fiches conservées. Ne pas masquer cette limitation. |
+| Confidentialité des foyers | Correctifs et contrôles de révocation existants à conserver. Vérifier les droits effectifs sur la cible finale, y compris les aperçus privés et les liens déjà délivrés. Aucun droit de partage ne doit être élargi pour faciliter la sortie. |
+| Durées et garanties commerciales | Lecteurs et calculs corrigés ; éditeur avancé et évolution du modèle juridique reportés. Aucune durée légale nouvelle déduite ou appliquée sans validation. |
+| Cycle de vie complet des biens, rôles avancés, stockage indépendant, historique transactionnel, refonte de l'effacement des comptes | Travaux isolés, non activés ; pas de reprise ni de fusion globale du laboratoire. Ne pas présenter ces refontes comme livrées. La suppression de compte existante et son droit à l'effacement doivent rester fonctionnels. |
+| Sept pièces historiques (cinq images, deux textes OCR) | Incident de données distinct, non résolu ni déclaré récupéré. Conserver les preuves, ne rien déplacer, attribuer ou effacer sans provenance vérifiée. Le dossier n'impose pas de recommencer l'audit général. |
+| Achats, authentification, exploitation et publication | Repris dans le chantier de finalisation et de sortie déjà existant, non dans une nouvelle phase d'audit. Les branches Paris et démonstration Apple sont distinctes et ne doivent pas être supposées fusionnées ou déployées. |
+| Analyse et scan dans les finances | Sujet réservé à une décision séparée de Florent, sans modification de prix, de quotas ni de services payants. |
+
+### Suite unique : finalisation de la version, sans nouveau bilan
+
+1. Intégrer le candidat et les corrections déjà validées à la cible de test autorisée, en coordination avec le chantier Paris/Lovable existant ; ne pas multiplier les environnements ou les tentatives concurrentes. Le déploiement séparé reste non confirmé ; ne pas considérer la préparation du workflow comme un déploiement.
+2. Exécuter une seule recette finale sur les appareils prévus (iPhone et iPad) avec données fictives, incluant la conservation des documents, le retrait/restauration, les droits de foyer, les rappels et les parcours de connexion/abonnements pertinents. Distinguer une recette réelle des simulations. Conserver la séparation des projets et des achats Sandbox.
+3. Corriger uniquement une anomalie reproductible qui empêche une fonction essentielle, menace la confidentialité ou la conservation des données, ou bloque la publication. Présenter la décision de sortie et les limitations restantes à Florent, sans nouvelle boucle d'améliorations générales.
+
+Les risques critiques non résolus ne sont pas déclarés acceptés par cette clôture. Les points structurels peuvent rester désactivés tant qu'ils ne constituent pas une régression ou un danger pour la version publiée. Toute fusion, migration distante de production, dépense ou publication reste soumise aux autorisations convenues. Aucune modification de main ou de données dans cette opération.
+
+**Le bilan initial est clos comme phase de travail distincte. La suite concerne uniquement la finalisation et la publication de Mes Garanties.**
