@@ -6,6 +6,7 @@ import {createClient} from "@supabase/supabase-js";
 import {PDFDocument} from "pdf-lib";
 import {createActualSchemaLibrary} from "./gateway.mjs";
 import {createActualManagedItem} from "./managed-item-gateway.mjs";
+import {createLocalPersonalErasure} from "./personal-erasure-gateway.mjs";
 import {saveManagedCommercial} from "../../src/lib/managed-item.ts";
 import {projectHistoryPage} from "../../src/lib/item-history.ts";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
@@ -440,4 +441,67 @@ for(const [id,expected] of [[dh,original],[dp,privateOriginal],[dk,otherOriginal
   assert.ok((await bytes(service,"mg-bridge-originals","documents/"+id))?.equals(expected));
 }
 check((await bytes(service,"receipts",oldPath))?.equals(original)&&(await bytes(service,"receipts",personalPath))?.equals(privateOriginal),"all independent originals and both legacy sources byte-identical after scenarios");
+
+// Disposable synthetic personal-document erasure only. The original shared
+// fixtures above are retained. The actual account endpoint is never called.
+const erasure=createLocalPersonalErasure({api,service});
+const e=await account(),f=await account();
+const personalItem=randomUUID(),otherItem=randomUUID();
+ok(await pub("items").insert([
+ {id:personalItem,user_id:e.id,household_id:null,name:"Dossier personnel fictif",purchase_date:date},
+ {id:otherItem,user_id:f.id,household_id:null,name:"Autre dossier fictif",purchase_date:date}
+]),"private erasure fixtures");
+const privatePath=personalItem+"/facture-a-effacer.pdf",foreignPath=otherItem+"/facture-a-conserver.pdf";
+ok(await e.client.storage.from("receipts").upload(privatePath,privateOriginal,{contentType:"application/pdf",upsert:false}),"personal legacy file");
+ok(await f.client.storage.from("receipts").upload(foreignPath,otherOriginal,{contentType:"application/pdf",upsert:false}),"foreign legacy file");
+const privateDoc=await register(e,null,privateOriginal,"facture-a-effacer.pdf");
+const privateDoc2=await register(e,null,original,"original-sans-objet.pdf");
+const keepDoc=await register(f,null,otherOriginal,"autre-original.pdf");
+check(await link(e,privateDoc,personalItem,null)===true,"personal erasure fixture has verified original link");
+ok(await pub("items").update({bridge_managed_edits:true}).eq("id",personalItem),"managed personal erasure fixture");
+const request={jobId:randomUUID(),confirmation:"SUPPRIMER"};
+check((await erasure.run({...request,confirmation:"NON"},e.token,sig())).status==="denied","personal erasure requires explicit confirmation");
+check((await e.client.schema("mg_document_bridge").rpc("prepare_personal_erasure",{p_actor:e.id,p_job:request.jobId})).error!==null,"client cannot invoke privileged preparation");
+check((await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},c.token,sig())).status==="denied","shared household cannot enter personal-only erasure");
+check((await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},b.token,sig())).status==="denied","former shared attribution cannot enter personal-only erasure");
+check((await bytes(service,"receipts",oldPath))?.equals(original),"shared rejection leaves original bytes untouched");
+const prepared=await erasure.run({...request,prepareOnly:true},e.token,sig());
+check(prepared.status==="prepared"&&prepared.files===3&&prepared.items===1&&prepared.documents===2,"frozen inventory covers legacy and linked/unlinked independent originals");
+check((await bytes(service,"receipts",privatePath))?.equals(privateOriginal)&&
+ (await bytes(service,"mg-bridge-originals","documents/"+privateDoc))?.equals(privateOriginal),"preparation does not remove a single original");
+check((await rows(e.client,"public","items",personalItem)).length===0&&await bytes(e.client,"receipts",privatePath)===null&&
+ await bytes(e.client,"mg-bridge-originals","documents/"+privateDoc)===null,"held account cannot read frozen originals even with old JWT");
+check((await e.client.from("items").insert({user_id:e.id,name:"Tentative fictive",purchase_date:date})).error!==null,"held account cannot add an item");
+check((await e.client.rpc("create_household",{_name:"Foyer interdit"})).error!==null,"held account cannot create a household through old RPC");
+check((await e.client.storage.from("receipts").upload(personalItem+"/nouveau.pdf",original,{contentType:"application/pdf",upsert:false})).error!==null,"held account cannot upload to legacy bucket");
+check((await pub("items").delete().eq("id",personalItem)).error?.code==="42501","old privileged item deletion is refused before verified storage cleanup");
+check((await db.from("documents").delete().eq("id",privateDoc)).error?.code==="42501","old privileged original metadata deletion is refused");
+check((await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},e.token,sig())).status==="denied","another request cannot replace frozen erasure job");
+check((await e.client.schema("mg_document_bridge").from("personal_erasure_jobs").select("*")).error!==null,"private manifest not exposed to browser");
+const premature=ok(await db.rpc("finish_personal_erasure",{p_actor:e.id,p_job:request.jobId}),"premature finish");
+check(premature===null,"relational cleanup cannot precede verified file removal");
+const interrupted=await erasure.run({...request,interruptAfterOne:true},e.token,sig());
+check(interrupted.status==="interrupted","interruption simulated after one exact file removal");
+const intermediate=ok(await db.from("personal_erasure_jobs").select("phase,files").eq("id",request.jobId).single(),"private frozen job");
+check(intermediate.phase==="removing"&&intermediate.files.length===3&&intermediate.files.every(x=>/^[a-f0-9]{64}$/.test(x.verifiedHash)),"all fingerprints sealed before first removal");
+check((await rows(service,"public","items",personalItem)).length===1&&(await rows(service,"mg_document_bridge","documents",privateDoc)).length===1,"interruption retains relational metadata until all files confirmed absent");
+const remaining=ok(await db.rpc("remaining_personal_erasure",{p_actor:e.id,p_job:request.jobId}),"remaining frozen files");
+check(remaining.length===2,"resume can distinguish already removed file from remaining originals");
+check(ok(await db.rpc("finish_personal_erasure",{p_actor:e.id,p_job:request.jobId}),"interrupted finish")===null,"incomplete storage phase cannot finalize metadata");
+const done=await erasure.run(request,e.token,sig());
+check(done.status==="documents_erased"&&done.files===3&&done.items===1&&done.documents===2,"same confirmed job resumes and completes personal document cleanup");
+check((await rows(service,"public","items",personalItem)).length===0&&(await rows(service,"mg_document_bridge","documents",privateDoc)).length===0&&
+ (await rows(service,"mg_document_bridge","documents",privateDoc2)).length===0,"exact personal item and independent records removed only after storage verification");
+check(await bytes(service,"receipts",privatePath)===null&&await bytes(service,"mg-bridge-originals","documents/"+privateDoc)===null&&
+ await bytes(service,"mg-bridge-originals","documents/"+privateDoc2)===null,"all approved personal fixture bytes absent");
+check(!(await rows(service,"mg_document_bridge","links")).some(l=>l.item_id===personalItem||l.document_id===privateDoc),"only related link removed");
+const finalJob=ok(await db.from("personal_erasure_jobs").select("*").eq("id",request.jobId).single(),"minimal completion receipt");
+check(finalJob.phase==="documents_erased"&&finalJob.files.length===0&&finalJob.item_ids.length===0&&finalJob.document_ids.length===0,"completion receipt no longer stores file paths, hashes or item identifiers");
+check((await erasure.run(request,e.token,sig())).status==="documents_erased","completed job is idempotent and does not erase again");
+check((await service.auth.admin.getUserById(e.id)).data.user?.id===e.id,"document-phase success does not claim deletion of Auth account");
+check((await bytes(f.client,"receipts",foreignPath))?.equals(otherOriginal)&&
+ (await bytes(f.client,"mg-bridge-originals","documents/"+keepDoc))?.equals(otherOriginal),"unrelated personal account keeps exact original bytes");
+check((await bytes(service,"receipts",oldPath))?.equals(original)&&
+ (await bytes(service,"mg-bridge-originals","documents/"+dh))?.equals(original),"shared household original and legacy source preserved");
+
 console.log("BRIDGE TOTAL: "+count+" real legacy-schema Auth/Storage checks passed, synthetic files only");

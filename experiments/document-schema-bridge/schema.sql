@@ -126,7 +126,7 @@ CREATE FUNCTION mg_document_bridge.lock_manage_scope(p_actor uuid,p_owner uuid,p
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
 DECLARE creator uuid;
 BEGIN
-  IF p_actor IS NULL OR p_owner IS NULL THEN RETURN false; END IF;
+  IF p_actor IS NULL OR p_owner IS NULL OR mg_document_bridge.erasure_held(p_actor) OR mg_document_bridge.erasure_held(p_owner) THEN RETURN false; END IF;
   IF p_household IS NULL THEN RETURN p_actor=p_owner; END IF;
   SELECT created_by INTO creator FROM public.households WHERE id=p_household FOR SHARE;
   IF NOT FOUND THEN RETURN false; END IF;
@@ -605,5 +605,335 @@ REVOKE ALL ON FUNCTION mg_document_bridge.change_actual_item_state(uuid,uuid,uui
  mg_document_bridge.set_actual_possession(uuid,uuid,uuid,uuid,bigint,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_document_bridge.change_actual_item_state(uuid,uuid,uuid,bigint,timestamptz,boolean),
  mg_document_bridge.set_actual_possession(uuid,uuid,uuid,uuid,bigint,text,text) TO service_role;
+
+
+-- LAB ONLY: resumable DOCUMENT erasure phase for a strictly personal-only
+-- synthetic account. Shared/ambiguous scopes stop BEFORE any mutation.
+-- Not the account erasure endpoint; Auth, billing, legal retention, shared
+-- attribution and external records are outside this experiment.
+CREATE TABLE mg_document_bridge.erasure_holds(
+  actor_id uuid PRIMARY KEY
+);
+ALTER TABLE mg_document_bridge.erasure_holds ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_document_bridge.erasure_holds FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON mg_document_bridge.erasure_holds TO authenticated;
+GRANT SELECT,INSERT ON mg_document_bridge.erasure_holds TO service_role;
+CREATE POLICY bridge_own_erasure_hold ON mg_document_bridge.erasure_holds FOR SELECT TO authenticated
+ USING(actor_id=auth.uid());
+
+CREATE TABLE mg_document_bridge.personal_erasure_jobs(
+  id uuid PRIMARY KEY,
+  actor_id uuid UNIQUE NOT NULL REFERENCES mg_document_bridge.erasure_holds(actor_id) ON DELETE RESTRICT,
+  phase text NOT NULL CHECK(phase IN ('prepared','removing','cleaning','documents_erased')),
+  item_ids uuid[] NOT NULL,
+  document_ids uuid[] NOT NULL,
+  files jsonb NOT NULL CHECK(jsonb_typeof(files)='array'),
+  file_count integer NOT NULL CHECK(file_count>=0),
+  item_count integer NOT NULL CHECK(item_count>=0),
+  document_count integer NOT NULL CHECK(document_count>=0)
+);
+ALTER TABLE mg_document_bridge.personal_erasure_jobs ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_document_bridge.personal_erasure_jobs FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT,INSERT ON mg_document_bridge.personal_erasure_jobs TO service_role;
+GRANT UPDATE(phase,item_ids,document_ids,files) ON mg_document_bridge.personal_erasure_jobs TO service_role;
+
+CREATE FUNCTION mg_document_bridge.erasure_held(p_actor uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+ SELECT EXISTS(SELECT 1 FROM mg_document_bridge.erasure_holds h WHERE h.actor_id=p_actor)
+$hold$;
+REVOKE ALL ON FUNCTION mg_document_bridge.erasure_held(uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.erasure_held(uuid) TO authenticated,service_role;
+
+-- Stop the held synthetic account reading/writing the affected personal
+-- area, even with its still-live JWT. Existing permissions for every other
+-- user are unchanged. The bridge never revokes Auth or deletes an account.
+CREATE POLICY bridge_hold_items ON public.items AS RESTRICTIVE FOR ALL TO authenticated
+ USING(NOT mg_document_bridge.erasure_held(auth.uid()))
+ WITH CHECK(NOT mg_document_bridge.erasure_held(auth.uid()));
+CREATE POLICY bridge_hold_documents ON mg_document_bridge.documents AS RESTRICTIVE FOR SELECT TO authenticated
+ USING(NOT mg_document_bridge.erasure_held(auth.uid()));
+CREATE POLICY bridge_hold_storage ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated
+ USING(bucket_id NOT IN ('receipts','item-photos','mg-bridge-originals') OR NOT mg_document_bridge.erasure_held(auth.uid()))
+ WITH CHECK(bucket_id NOT IN ('receipts','item-photos','mg-bridge-originals') OR NOT mg_document_bridge.erasure_held(auth.uid()));
+
+CREATE FUNCTION mg_document_bridge.erasure_cleanup_allowed(p_actor uuid,p_kind text,p_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+ SELECT current_user='service_role' AND EXISTS(
+ SELECT 1 FROM mg_document_bridge.personal_erasure_jobs j WHERE j.actor_id=p_actor AND j.phase='cleaning'
+ AND ((p_kind='item' AND p_id=ANY(j.item_ids)) OR (p_kind='document' AND p_id=ANY(j.document_ids))))
+$hold$;
+REVOKE ALL ON FUNCTION mg_document_bridge.erasure_cleanup_allowed(uuid,text,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.erasure_cleanup_allowed(uuid,text,uuid) TO service_role;
+
+-- All old SQL writers to the affected rows, including SECURITY DEFINER
+-- join/create routines, meet these triggers. The private-only fixture has
+-- no membership, and cannot join or create a household during the hold.
+CREATE FUNCTION mg_document_bridge.guard_held_item() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+BEGIN
+ IF TG_OP='DELETE' THEN
+   IF mg_document_bridge.erasure_held(OLD.user_id) THEN
+     IF current_user='service_role' THEN
+       IF mg_document_bridge.erasure_cleanup_allowed(OLD.user_id,'item',OLD.id) THEN RETURN OLD; END IF;
+     END IF;
+     RAISE EXCEPTION 'item_erasure_pending' USING ERRCODE='42501';
+   END IF;
+   RETURN OLD;
+ END IF;
+ IF mg_document_bridge.erasure_held(NEW.user_id) OR (TG_OP='UPDATE' AND mg_document_bridge.erasure_held(OLD.user_id)) THEN
+   RAISE EXCEPTION 'item_erasure_pending' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $hold$;
+CREATE TRIGGER a_bridge_guard_held_item BEFORE INSERT OR UPDATE OR DELETE ON public.items
+ FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.guard_held_item();
+
+CREATE FUNCTION mg_document_bridge.guard_held_document() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+BEGIN
+ IF TG_OP='DELETE' THEN
+   IF mg_document_bridge.erasure_held(OLD.owner_id) THEN
+     IF current_user='service_role' THEN
+       IF mg_document_bridge.erasure_cleanup_allowed(OLD.owner_id,'document',OLD.id) THEN RETURN OLD; END IF;
+     END IF;
+     RAISE EXCEPTION 'document_erasure_pending' USING ERRCODE='42501';
+   END IF;
+   RETURN OLD;
+ END IF;
+ IF mg_document_bridge.erasure_held(NEW.owner_id) OR (TG_OP='UPDATE' AND mg_document_bridge.erasure_held(OLD.owner_id)) THEN
+   RAISE EXCEPTION 'document_erasure_pending' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $hold$;
+CREATE TRIGGER a_bridge_guard_held_document BEFORE INSERT OR UPDATE OR DELETE ON mg_document_bridge.documents
+ FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.guard_held_document();
+
+CREATE FUNCTION mg_document_bridge.guard_held_membership() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+BEGIN
+ IF mg_document_bridge.erasure_held(NEW.user_id) THEN RAISE EXCEPTION 'account_erasure_pending' USING ERRCODE='42501'; END IF;
+ RETURN NEW;
+END $hold$;
+CREATE TRIGGER a_bridge_guard_held_membership BEFORE INSERT OR UPDATE ON public.household_members
+ FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.guard_held_membership();
+CREATE FUNCTION mg_document_bridge.guard_held_household() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+BEGIN
+ IF mg_document_bridge.erasure_held(NEW.created_by) THEN RAISE EXCEPTION 'account_erasure_pending' USING ERRCODE='42501'; END IF;
+ RETURN NEW;
+END $hold$;
+CREATE TRIGGER a_bridge_guard_held_household BEFORE INSERT OR UPDATE ON public.households
+ FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.guard_held_household();
+REVOKE ALL ON FUNCTION mg_document_bridge.guard_held_item(),mg_document_bridge.guard_held_document(),
+ mg_document_bridge.guard_held_membership(),mg_document_bridge.guard_held_household() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.guard_held_item(),mg_document_bridge.guard_held_document(),
+ mg_document_bridge.guard_held_membership(),mg_document_bridge.guard_held_household() TO service_role;
+
+-- Also refuse new associations to a held item or document. This prevents
+-- privileged fixture link writers from changing the frozen inventory.
+CREATE FUNCTION mg_document_bridge.guard_held_link() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.items i WHERE i.id=NEW.item_id AND mg_document_bridge.erasure_held(i.user_id))
+ OR EXISTS(SELECT 1 FROM mg_document_bridge.documents d WHERE d.id=NEW.document_id AND mg_document_bridge.erasure_held(d.owner_id))
+ THEN RAISE EXCEPTION 'link_erasure_pending' USING ERRCODE='42501'; END IF;
+ RETURN NEW;
+END $hold$;
+CREATE TRIGGER a_bridge_guard_held_link BEFORE INSERT OR UPDATE ON mg_document_bridge.links
+ FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.guard_held_link();
+REVOKE ALL ON FUNCTION mg_document_bridge.guard_held_link() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.guard_held_link() TO service_role;
+
+-- Only the isolated cleanup transaction may physically remove an exactly
+-- inventoried managed item. The old deletion endpoint still cannot do so.
+CREATE OR REPLACE FUNCTION mg_document_bridge.prevent_managed_item_delete()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $hold$
+BEGIN
+ IF OLD.bridge_managed_edits THEN
+   IF current_user='service_role' THEN
+     IF mg_document_bridge.erasure_cleanup_allowed(OLD.user_id,'item',OLD.id) THEN RETURN OLD; END IF;
+   END IF;
+   RAISE EXCEPTION 'managed_item_requires_reversible_removal' USING ERRCODE='42501';
+ END IF;
+ RETURN OLD;
+END $hold$;
+
+-- Strict scope gate: any shared attribution, existing or former household,
+-- or cross-account intervention/journal blocks the personal-only path.
+CREATE FUNCTION mg_document_bridge.personal_erasure_scope_clear(p_actor uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $erase$
+ SELECT p_actor IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM public.household_members m WHERE m.user_id=p_actor)
+ AND NOT EXISTS(SELECT 1 FROM public.households h WHERE h.created_by=p_actor)
+ AND NOT EXISTS(SELECT 1 FROM public.items i WHERE i.user_id=p_actor AND i.household_id IS NOT NULL)
+ AND NOT EXISTS(SELECT 1 FROM mg_document_bridge.documents d WHERE d.owner_id=p_actor AND d.household_id IS NOT NULL)
+ AND NOT EXISTS(SELECT 1 FROM mg_document_bridge.item_edit_history h JOIN public.items i ON i.id=h.item_id
+   WHERE h.actor_id=p_actor AND (i.user_id<>p_actor OR i.household_id IS NOT NULL))
+ AND NOT EXISTS(SELECT 1 FROM mg_document_bridge.document_history h JOIN mg_document_bridge.documents d ON d.id=h.document_id
+   WHERE h.actor_id=p_actor AND (d.owner_id<>p_actor OR d.household_id IS NOT NULL))
+ AND NOT EXISTS(SELECT 1 FROM public.maintenance_entries m JOIN public.items i ON i.id=m.item_id
+   WHERE m.created_by=p_actor AND (i.user_id<>p_actor OR i.household_id IS NOT NULL))
+ AND NOT EXISTS(SELECT 1 FROM public.maintenance_entries m JOIN public.items i ON i.id=m.item_id
+   WHERE i.user_id=p_actor AND i.household_id IS NULL AND m.created_by<>p_actor)
+$erase$;
+
+-- Inventory is derived from actual storage metadata, not client paths.
+-- For legacy files, a foreign/unknown uploader is ambiguous and blocks
+-- preparation. Independent documents have a verified owner and hash.
+-- The local service worker re-reads and hashes every file before removal.
+CREATE FUNCTION mg_document_bridge.personal_erasure_inventory(p_actor uuid,p_items uuid[],p_documents uuid[])
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $erase$
+DECLARE result jsonb;
+BEGIN
+ IF p_actor IS NULL OR p_items IS NULL OR p_documents IS NULL THEN RETURN NULL; END IF;
+ -- Actor-owned storage outside the enumerated private folders is not guessed.
+ IF EXISTS(SELECT 1 FROM storage.objects o
+   WHERE coalesce(to_jsonb(o)->>'owner_id',to_jsonb(o)->>'owner')=p_actor::text
+    AND NOT ((o.bucket_id IN ('receipts','item-photos') AND public.safe_uuid(split_part(o.name,'/',1))=ANY(p_items))
+       OR (o.bucket_id='mg-bridge-originals' AND o.name LIKE 'documents/%' AND public.safe_uuid(split_part(o.name,'/',2))=ANY(p_documents))))
+ THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM storage.objects o WHERE o.bucket_id IN ('receipts','item-photos')
+   AND public.safe_uuid(split_part(o.name,'/',1))=ANY(p_items)
+   AND (split_part(o.name,'/',2) IN ('','.','..') OR split_part(o.name,'/',3)<>'' OR o.name~'[[:cntrl:]]'
+    OR position(chr(92) IN o.name)>0 OR o.name LIKE '%/' OR length(o.name)>1024
+    OR coalesce(to_jsonb(o)->>'owner_id',to_jsonb(o)->>'owner','')<>p_actor::text))
+ THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM storage.objects o JOIN mg_document_bridge.documents d ON d.storage_key=o.name
+   WHERE o.bucket_id='mg-bridge-originals' AND d.id=ANY(p_documents)
+   AND coalesce(to_jsonb(o)->>'owner_id',to_jsonb(o)->>'owner',p_actor::text)<>p_actor::text)
+ THEN RETURN NULL; END IF;
+ SELECT coalesce(jsonb_agg(jsonb_build_object('bucket',x.bucket,'path',x.path,'objectId',x.object_id,
+   'version',x.version,'expectedSize',x.byte_size,'expectedHash',x.sha256) ORDER BY x.bucket,x.path),'[]'::jsonb)
+ INTO result FROM (
+  SELECT o.bucket_id AS bucket,o.name AS path,o.id AS object_id,o.updated_at AS version,
+   CASE WHEN (o.metadata->>'size')~'^[0-9]{1,10}$' THEN (o.metadata->>'size')::bigint ELSE NULL END AS byte_size,
+   NULL::text AS sha256
+  FROM storage.objects o WHERE o.bucket_id IN ('receipts','item-photos') AND public.safe_uuid(split_part(o.name,'/',1))=ANY(p_items)
+  UNION ALL
+  SELECT o.bucket_id,o.name,o.id,o.updated_at,d.byte_size,d.sha256
+  FROM storage.objects o JOIN mg_document_bridge.documents d ON d.storage_key=o.name
+   WHERE o.bucket_id='mg-bridge-originals' AND d.id=ANY(p_documents)
+ ) x;
+ IF jsonb_array_length(result)>500 OR EXISTS(SELECT 1 FROM jsonb_array_elements(result) r
+   WHERE (r->>'expectedSize') IS NULL OR (r->>'expectedSize')::bigint NOT BETWEEN 1 AND 33554432
+   OR r->>'objectId' IS NULL OR r->>'version' IS NULL)
+ THEN RETURN NULL; END IF;
+ RETURN result;
+END $erase$;
+
+CREATE FUNCTION mg_document_bridge.prepare_personal_erasure(p_actor uuid,p_job uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $erase$
+DECLARE its uuid[]; docs uuid[]; files jsonb; prior mg_document_bridge.personal_erasure_jobs%ROWTYPE;
+BEGIN
+ IF p_actor IS NULL OR p_job IS NULL THEN RETURN NULL; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('personal-erasure:'||p_actor::text,0));
+ SELECT * INTO prior FROM mg_document_bridge.personal_erasure_jobs WHERE actor_id=p_actor;
+ IF FOUND THEN
+   IF prior.id<>p_job THEN RETURN NULL; END IF;
+   RETURN to_jsonb(prior);
+ END IF;
+ -- Local rehearsal only: table-level locks keep the exact row inventory
+ -- consistent. A production rollout needs a scoped cutover/write freeze.
+ LOCK TABLE public.households,public.household_members,public.items,
+   mg_document_bridge.documents,mg_document_bridge.links IN SHARE ROW EXCLUSIVE MODE;
+ IF NOT mg_document_bridge.personal_erasure_scope_clear(p_actor) THEN RETURN NULL; END IF;
+ SELECT coalesce(array_agg(id ORDER BY id),'{}') INTO its FROM public.items WHERE user_id=p_actor AND household_id IS NULL;
+ SELECT coalesce(array_agg(id ORDER BY id),'{}') INTO docs FROM mg_document_bridge.documents WHERE owner_id=p_actor AND household_id IS NULL;
+ IF cardinality(its)>100 OR cardinality(docs)>250 THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM mg_document_bridge.links l WHERE (l.item_id=ANY(its)) IS DISTINCT FROM (l.document_id=ANY(docs)))
+ THEN RETURN NULL; END IF;
+ files:=mg_document_bridge.personal_erasure_inventory(p_actor,its,docs);
+ IF files IS NULL OR (SELECT count(*) FROM jsonb_array_elements(files) r WHERE r->>'bucket'='mg-bridge-originals')<>cardinality(docs)
+ THEN RETURN NULL; END IF;
+ INSERT INTO mg_document_bridge.erasure_holds(actor_id) VALUES(p_actor);
+ INSERT INTO mg_document_bridge.personal_erasure_jobs(id,actor_id,phase,item_ids,document_ids,files,file_count,item_count,document_count)
+ VALUES(p_job,p_actor,'prepared',its,docs,files,jsonb_array_length(files),cardinality(its),cardinality(docs)) RETURNING * INTO prior;
+ RETURN to_jsonb(prior);
+END $erase$;
+
+-- Seal all byte fingerprints before any irreversible storage removal.
+-- A lost response after sealing can be resumed from the same manifest.
+CREATE FUNCTION mg_document_bridge.seal_personal_erasure(p_actor uuid,p_job uuid,p_verified jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $erase$
+DECLARE j mg_document_bridge.personal_erasure_jobs%ROWTYPE; inv jsonb; n integer;
+BEGIN
+ SELECT * INTO j FROM mg_document_bridge.personal_erasure_jobs WHERE id=p_job AND actor_id=p_actor FOR UPDATE;
+ IF NOT FOUND OR j.phase<>'prepared' OR jsonb_typeof(p_verified) IS DISTINCT FROM 'array'
+   OR jsonb_array_length(p_verified)<>j.file_count OR NOT mg_document_bridge.personal_erasure_scope_clear(p_actor)
+ THEN RETURN NULL; END IF;
+ inv:=mg_document_bridge.personal_erasure_inventory(p_actor,j.item_ids,j.document_ids);
+ IF inv IS DISTINCT FROM j.files THEN RETURN NULL; END IF;
+ FOR n IN 0..j.file_count-1 LOOP
+  IF (p_verified->n)-'verifiedHash' IS DISTINCT FROM j.files->n
+   OR coalesce(p_verified->n->>'verifiedHash','') !~ '^[a-f0-9]{64}$'
+   OR (j.files->n->>'expectedHash' IS NOT NULL AND p_verified->n->>'verifiedHash' IS DISTINCT FROM j.files->n->>'expectedHash')
+  THEN RETURN NULL; END IF;
+ END LOOP;
+ UPDATE mg_document_bridge.personal_erasure_jobs SET files=p_verified,phase='removing' WHERE id=p_job RETURNING * INTO j;
+ RETURN to_jsonb(j);
+END $erase$;
+
+-- Reconcile the remaining storage inventory against the sealed manifest.
+-- Missing planned files may represent a confirmed or interrupted removal.
+-- An unexpected path/metadata version invalidates the plan.
+CREATE FUNCTION mg_document_bridge.remaining_personal_erasure(p_actor uuid,p_job uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $erase$
+DECLARE j mg_document_bridge.personal_erasure_jobs%ROWTYPE; inv jsonb;
+BEGIN
+ SELECT * INTO j FROM mg_document_bridge.personal_erasure_jobs WHERE id=p_job AND actor_id=p_actor;
+ IF NOT FOUND OR j.phase<>'removing' OR NOT mg_document_bridge.personal_erasure_scope_clear(p_actor) THEN RETURN NULL; END IF;
+ inv:=mg_document_bridge.personal_erasure_inventory(p_actor,j.item_ids,j.document_ids);
+ IF inv IS NULL OR EXISTS(SELECT 1 FROM jsonb_array_elements(inv) r
+  WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(j.files) f WHERE f-'verifiedHash'=r))
+ THEN RETURN NULL; END IF;
+ RETURN inv;
+END $erase$;
+
+-- No direct SQL deletion of storage.objects. Remove bytes through the
+-- Storage API, then require zero matching storage metadata. All relational
+-- cleanup is atomic and only affects the exact frozen personal inventory.
+GRANT DELETE ON mg_document_bridge.links,mg_document_bridge.document_history,
+ mg_document_bridge.item_edit_history,mg_document_bridge.documents TO service_role;
+CREATE FUNCTION mg_document_bridge.finish_personal_erasure(p_actor uuid,p_job uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $erase$
+DECLARE j mg_document_bridge.personal_erasure_jobs%ROWTYPE; its uuid[]; docs uuid[]; inv jsonb;
+BEGIN
+ SELECT * INTO j FROM mg_document_bridge.personal_erasure_jobs WHERE id=p_job AND actor_id=p_actor FOR UPDATE;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ IF j.phase='documents_erased' THEN RETURN to_jsonb(j); END IF;
+ IF j.phase<>'removing' THEN RETURN NULL; END IF;
+ LOCK TABLE public.households,public.household_members,public.items,
+   mg_document_bridge.documents,mg_document_bridge.links IN SHARE ROW EXCLUSIVE MODE;
+ inv:=mg_document_bridge.remaining_personal_erasure(p_actor,p_job);
+ IF inv IS DISTINCT FROM '[]'::jsonb THEN RETURN NULL; END IF;
+ SELECT coalesce(array_agg(id ORDER BY id),'{}') INTO its FROM public.items WHERE user_id=p_actor AND household_id IS NULL;
+ SELECT coalesce(array_agg(id ORDER BY id),'{}') INTO docs FROM mg_document_bridge.documents WHERE owner_id=p_actor AND household_id IS NULL;
+ IF its IS DISTINCT FROM j.item_ids OR docs IS DISTINCT FROM j.document_ids THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM mg_document_bridge.links l WHERE (l.item_id=ANY(its)) IS DISTINCT FROM (l.document_id=ANY(docs)))
+ THEN RETURN NULL; END IF;
+ UPDATE mg_document_bridge.personal_erasure_jobs SET phase='cleaning' WHERE id=p_job;
+ DELETE FROM mg_document_bridge.links WHERE item_id=ANY(its) AND document_id=ANY(docs);
+ DELETE FROM mg_document_bridge.item_edit_history WHERE item_id=ANY(its);
+ DELETE FROM mg_document_bridge.document_history WHERE document_id=ANY(docs);
+ DELETE FROM mg_document_bridge.documents WHERE id=ANY(docs) AND owner_id=p_actor AND household_id IS NULL;
+ DELETE FROM public.items WHERE id=ANY(its) AND user_id=p_actor AND household_id IS NULL;
+ -- Keep only counts and request state for the still-pending account-level
+ -- procedure. No paths, fingerprints or item identifiers after completion.
+ UPDATE mg_document_bridge.personal_erasure_jobs SET phase='documents_erased',files='[]',item_ids='{}',document_ids='{}'
+  WHERE id=p_job RETURNING * INTO j;
+ RETURN to_jsonb(j);
+END $erase$;
+REVOKE ALL ON FUNCTION mg_document_bridge.personal_erasure_scope_clear(uuid),
+ mg_document_bridge.personal_erasure_inventory(uuid,uuid[],uuid[]),
+ mg_document_bridge.prepare_personal_erasure(uuid,uuid),
+ mg_document_bridge.seal_personal_erasure(uuid,uuid,jsonb),
+ mg_document_bridge.remaining_personal_erasure(uuid,uuid),
+ mg_document_bridge.finish_personal_erasure(uuid,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.personal_erasure_scope_clear(uuid),
+ mg_document_bridge.personal_erasure_inventory(uuid,uuid[],uuid[]),
+ mg_document_bridge.prepare_personal_erasure(uuid,uuid),
+ mg_document_bridge.seal_personal_erasure(uuid,uuid,jsonb),
+ mg_document_bridge.remaining_personal_erasure(uuid,uuid),
+ mg_document_bridge.finish_personal_erasure(uuid,uuid) TO service_role;
 
 NOTIFY pgrst,'reload schema';
