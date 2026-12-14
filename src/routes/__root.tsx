@@ -1,3 +1,4 @@
+import { clearPrivatePreviews } from "@/hooks/usePrivatePreview";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -24,7 +25,10 @@ function NotFoundComponent() {
       <div className="max-w-md text-center">
         <h1 className="text-7xl text-foreground">404</h1>
         <p className="mt-2 text-sm text-muted-foreground">Cette page n'existe pas.</p>
-        <Link to="/" className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">
+        <Link
+          to="/"
+          className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground"
+        >
           Accueil
         </Link>
       </div>
@@ -37,7 +41,8 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   useEffect(() => {
     const msg = String((error as Error | undefined)?.message ?? "");
-    const recover = (window as { __chunkRecover?: (m: string, f?: string) => boolean }).__chunkRecover;
+    const recover = (window as { __chunkRecover?: (m: string, f?: string) => boolean })
+      .__chunkRecover;
     if (recover?.(msg, String((error as Error | undefined)?.stack ?? ""))) return;
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
   }, [error]);
@@ -46,7 +51,10 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
       <div className="max-w-md text-center">
         <h1 className="text-2xl text-foreground">Cette page n'a pas pu se charger</h1>
         <button
-          onClick={() => { router.invalidate(); reset(); }}
+          onClick={() => {
+            router.invalidate();
+            reset();
+          }}
           className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground"
         >
           Réessayer
@@ -61,7 +69,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { title: "Mes garanties — vos garanties sous contrôle" },
-      { name: "description", content: "Suivez la durée de garantie de vos objets et recevez une alerte avant expiration." },
+      {
+        name: "description",
+        content:
+          "Suivez la durée de garantie de vos objets et recevez une alerte avant expiration.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -72,7 +84,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "manifest", href: "/manifest.webmanifest" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Work+Sans:wght@400;500;600&display=swap" },
+      {
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Work+Sans:wght@400;500;600&display=swap",
+      },
     ],
   }),
   shellComponent: RootShell,
@@ -122,7 +137,9 @@ function RootShell({ children }: { children: ReactNode }) {
       <head>
         <script dangerouslySetInnerHTML={{ __html: CHUNK_GUARD }} />
         <HeadContent />
-        <script dangerouslySetInnerHTML={{ __html: `
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
           (function () {
             var cap = window.Capacitor;
             var ios = cap && cap.isNativePlatform && cap.isNativePlatform() && cap.getPlatform() === "ios";
@@ -134,7 +151,9 @@ function RootShell({ children }: { children: ReactNode }) {
             viewport.content = "width=device-width, initial-scale=1" + (ios ? ", viewport-fit=cover" : "");
             document.head.appendChild(viewport);
           })();
-        ` }} />
+        `,
+          }}
+        />
       </head>
       <body>
         {children}
@@ -161,8 +180,17 @@ function RootComponent() {
       const changed = activeUserId !== undefined && activeUserId !== nextUserId;
       activeUserId = nextUserId;
       // Never retain household or signed file queries from a previous identity.
-      if (changed || event === "SIGNED_OUT" || event === "PASSWORD_RECOVERY") queryClient.clear();
-      if (!changed && event !== "SIGNED_OUT" && event !== "USER_UPDATED" && event !== "PASSWORD_RECOVERY") return;
+      if (changed || event === "SIGNED_OUT" || event === "PASSWORD_RECOVERY") {
+        window.dispatchEvent(new Event(clearPrivatePreviews));
+        queryClient.clear();
+      }
+      if (
+        !changed &&
+        event !== "SIGNED_OUT" &&
+        event !== "USER_UPDATED" &&
+        event !== "PASSWORD_RECOVERY"
+      )
+        return;
       if (pending !== undefined) clearTimeout(pending);
       // Avoid re-entering Supabase auth while its event callback holds a lock.
       pending = setTimeout(() => {
