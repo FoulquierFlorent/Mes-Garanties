@@ -1,4 +1,4 @@
-name: TestFlight Paris temporaire
+name: Préparation Paris · lecture des versions
 on:
   push:
     branches: [fix/ios-staging-auth-20261202]
@@ -15,7 +15,7 @@ jobs:
     environment: staging.
     timeout-minutes: 66
     steps:
-      - name: Démo iOS temporaire avec vérification et retour automatique
+      - name: Comparer en lecture seule les versions de la démo
         env:
           READ_ONLY_REPO: ${{ github.token }}
           MG_PARIS_WEB: ${{ vars.MG_PARIS_PROBE_14 }}
@@ -33,7 +33,7 @@ jobs:
           check(CF_TOKEN && STAGE_DB===db,'staging only');
           const uuid=x=>/^[a-f0-9-]{36}$/.test(x);
           async function api(url,body) {
-            const write=body!==undefined;
+            check(body===undefined,'read only'); const write=false;
             const form=write && body instanceof FormData;
             const response=await fetch('https://api.cloudflare.com/client/v4/'+url,{method:write?'POST':'GET',headers:{Authorization:'Bearer '+CF_TOKEN,...(form?{}:{'Content-Type':'application/json'})},body:form?body:write?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(35000)});
             const data=await response.json();
@@ -108,167 +108,18 @@ jobs:
            return {bytes:Buffer.from(main).toString('base64'),digest};
           }
           const modules=v=>Object.fromEntries(v.modules.map(m=>[m.name,[m.content_type,m.content_base64]]));
-          function compareVersion(ref,value,header,expect){
-           check(value.id===expect && Array.isArray(value.modules) && value.modules.length===ref.modules.length && new Set(value.modules.map(x=>x.name)).size===ref.modules.length,'different module count or id');
-           check(same(modules(ref),modules(value)) && same(original.resources.script_runtime,header.resources.script_runtime),'different runtime or modules');
-           for(const k of ['main_module','assets','compatibility_date','compatibility_flags','limits','placement','usage_model'])check(same(ref[k],value[k]),'different '+k);
-           check(header.resources.bindings.length===original.resources.bindings.length && same(old,map(header)),'bindings changed');
-          }
-          if(latest!==id){
-           check(latest===prior,'unexpected newer version');
-           const known=structuredClone(source);
-           known.modules.find(part=>part.name===known.main_module).content_base64=compileAt(Date.parse('2026-12-14T11:55:29.064Z'),false).bytes;
-           compareVersion(known,await sourceVersion(prior),await details(prior),prior);
-           console.log('PARIS_INACTIVE_VERIFIED');
-          }
-          const until=Date.now()+55*60000;
-          check(until<Date.parse('2026-12-14T22:49:00Z'),'expiry too close');
-          const built=compileAt(until,true);
-          const integrity=built.digest;
-          const html=async()=>{const r=await fetch(site+'/auth',{headers:{'User-Agent':'Mozilla/5.0 (iPhone) AppleWebKit Mobile','Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(10000)});check(r.ok,'auth status');return r.text()};
-          const getAsset=async(path)=>{const a=await fetch(site+path,{redirect:'error',signal:AbortSignal.timeout(10000)});check(a.ok && a.headers.get('content-type')?.includes('javascript'),'asset failed');return a.text()};
-          const prevAsset=sha(await getAsset(oldAsset));
-          check((await html()).includes(oldAsset),'invalid iOS auth');
-          m.content_base64=built.bytes;
-          const bindings=source.bindings.map(b=>({name:b.name,type:'inherit'}));
-          const metadata={main_module:source.main_module,compatibility_date:source.compatibility_date,compatibility_flags:source.compatibility_flags,bindings,keep_assets:true,annotations:{'workers/message':'Test iOS 8 Paris, fin '+new Date(until).toISOString()}};
-          const form=new FormData();
-          form.set('metadata',new Blob([JSON.stringify(metadata)],{type:'application/json'}),'metadata.json');
-          for(const part of source.modules) form.set(part.name,new Blob([Buffer.from(part.content_base64,'base64')],{type:part.content_type}),part.name);
-          check(await active()===id,'concurrent change');
-          const newest=async()=>(await api(script+'/versions?per_page=1')).items?.[0]?.id;
-          check(await newest()===latest && await currentCommit(),'draft changed');
-          const draft=await api(script+'/versions',form);
-          check(uuid(draft.id)&&draft.id!==id,'no draft id');
-          const next=await details(draft.id);
-          const candidate=await sourceVersion(draft.id);
-          compareVersion(source,candidate,next,draft.id);
-          console.log('PARIS_VALIDATED',draft.id,'assets and bindings preserved');
-          async function deploy(from,to,label){
-           check(await active()===from,'concurrent change');
-           await api(script+'/deployments',{strategy:'percentage',versions:[{version_id:to,percentage:100}],annotations:{'workers/message':label}});
-          }
-          async function checkStage(test){
-           const page=await html();
-           check(page.includes(oldAsset) && page.includes('mg-essai-paris-8.js')===test,'page mismatch');
-           check(await entry()===oldAsset && sha(await getAsset(oldAsset))===prevAsset,'entry changed');
-           if(test){
-            check(page.includes('sha256-'+integrity) && page.includes('data-mg-until="'+until+'"'),'unexpected integrity attribute');
-            const js='/mg-essai-paris-8.js';
-            const r=await fetch(site+js+'?controle',{redirect:'error',signal:AbortSignal.timeout(7000)});
-            check(r.ok && await r.text()==='MG8 DEMO_OK','health check failed');
-            check(sha(await getAsset(js),'base64')===integrity,'client altered');
-           }
-          }
-          async function confirm(test){
-           let fail;
-           for(let i=0;i<8;i++){
-             try{await checkStage(test);return}catch(error){fail=error;await pause(4000)}
-           }
-           throw fail;
-          }
-          async function independent(){
-           const rid=process.env.GITHUB_RUN_ID;
-           check(/^\d+$/.test(rid)&&process.env.GITHUB_RUN_ATTEMPT==='1','unexpected run');
-           const stop=Math.min(Date.now()+250000,until-60000);
-           while(Date.now()<stop){
-            const u='https://api.github.com/repos/FoulquierFlorent/Mes-Garanties/actions/runs/'+rid+'/attempts/1/jobs?per_page=10';
-            const r=await fetch(u,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(10000),headers:{'User-Agent':'MG-Public-Status','Cache-Control':'no-cache'}});
-            check(r.ok,'PARIS_JOB_HTTP_'+r.status);
-            const items=(await r.json()).jobs?.filter(j=>j.name==='controle');
-            check(items?.length===1 && String(items[0].run_id)===rid && (!('head_sha' in items[0])||items[0].head_sha===process.env.GITHUB_SHA) && (!('run_attempt' in items[0])||items[0].run_attempt===1),'PARIS_JOB_ID');
-            if(items[0].status==='completed'){
-             check(items[0].conclusion==='success','PARIS_JOB_REFUSED');
-             return;
-            }
-            await pause(12000);
-           }
-           throw Error('PARIS_JOB_TIMEOUT');
-          }
-          try{
-           check(await newest()===draft.id && await currentCommit(),'branch changed');
-           await deploy(id,draft.id,'Essai temporaire TestFlight Paris');
-           check(await active()===draft.id,'active version');
-           await confirm(true);
-           await independent();
-           await confirm(true);
-           check(await active()===draft.id && await currentCommit() && Date.now()+60000<until,'stale test');
-           console.log('PARIS_LIVE',draft.id,new Date(until).toISOString());
-           while(Date.now()<until){
-            await pause(Math.min(30000,until-Date.now()));
-            if(!await currentCommit().catch(()=>false))throw Error('branch changed during test');
-            if(await active()!==draft.id)break;
-           }
-          }finally{
-           for(let i=0;i<4;i++){
-            try{
-             const current=await active();
-             if(current===draft.id)await deploy(draft.id,id,'Fin du test Paris, retour à la démo précédente');
-             if(await active()===id)break;
-            }catch(e){if(i===3)throw e}
-            await pause(4500);
-           }
-           check(await active()===id,'concurrent change - verify active version');
-           await confirm(false);
-           console.log('PARIS_RESTORED',id);
-          }
-          JS
 
-  controle:
-    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/ios-staging-auth-20261202' && github.event.repository.private == false && github.run_attempt == 1
-    runs-on: ubuntu-latest
-    permissions: {}
-    timeout-minutes: 4
-    steps:
-      - name: Vérifier la réponse HTTP simulant un iPhone sans accès privilégié
-        run: |
-          node --input-type=module <<'JS'
-          import {createHash} from 'node:crypto';
-          const origin='https://mes-garanties-staging.foulquier-f.workers.dev';
-          const path='/mg-essai-paris-8.js';
-          const tag = (ok,code) => {if(!ok) throw new Error(code)};
-          async function get(name,route,type){
-           let res, body;
-           try{
-            res=await fetch(origin+route,{headers:{'User-Agent':'Mozilla/5.0 (iPhone) AppleWebKit Mobile','Cache-Control':'no-cache'},
-             redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(6000)});
-            body=await res.text();
-           }catch(e){throw Error(name+(['TimeoutError','AbortError'].includes(e.name)?'_TIMEOUT':'_NETWORK'))}
-           if(name==='HEALTH' && /^MG8 (ASSETS_ABSENTS|ASSETS_INCONNUS|CONFIG_INCONNUE|VERIFICATION_IMPOSSIBLE)$/.test(body))
-            throw Error('HEALTH_'+body.slice(4));
-           tag(res.status===200,name+'_HTTP_'+res.status);
-           tag(type.test(res.headers.get('content-type')||''),name+'_TYPE');
-           return body;
+          check(latest===prior,'unexpected inactive');
+          const inactive=await sourceVersion(prior);
+          const header=await details(prior);
+          const reference=structuredClone(source);
+          reference.modules.find(part=>part.name===reference.main_module).content_base64=compileAt(Date.parse('2026-12-14T11:55:29.064Z'),false).bytes;
+          function audit(value,expect,info){
+            const keys=value.modules.map(x=>x.name);
+            const pairs=value.modules.map(x=>sha(JSON.stringify([x.name,x.content_type,x.content_base64])));
+            const names=info.resources.bindings.map(x=>x.name);
+            console.log('MG_META',JSON.stringify({id:value.id===expect,info:info.id===expect,modules:keys.length,names:new Set(keys).size,unique:new Set(pairs).size,main:keys.filter(x=>x===value.main_module).length,onlyStrings:keys.every(x=>typeof x==='string'),bindings:names.length,differentBindings:new Set(names).size}));
           }
-          async function ready(){
-           const page=await get('PAGE','/auth',/^text\/html(?:;|$)/i);
-           tag(page.includes('/assets/index-CNDs9SKa.js'),'PAGE_BASE');
-           const refs=(page.match(/<script\b[^>]*>/gi)||[]).filter(s=>s.includes('src="'+path+'"'));
-           tag(refs.length===1,'PAGE_MARKER');
-           const sri=refs[0].match(/\sintegrity="sha256-([a-zA-Z0-9+/]{43}=)"/)?.[1];
-           tag(sri,'PAGE_INTEGRITY');
-           const until=Number(refs[0].match(/\sdata-mg-until="(\d{13})"/)?.[1]);
-           tag(Number.isSafeInteger(until),'PAGE_CLOCK');
-           tag(until>Date.now()&&until-Date.now()<=55*60000,'PAGE_EXPIRED');
-           tag(await get('HEALTH',path+'?controle',/^text\/plain(?:;|$)/i)==='MG8 DEMO_OK','HEALTH_BODY');
-           const js=await get('SCRIPT',path,/^(?:text|application)\/javascript(?:;|$)/i);
-           tag(createHash('sha256').update(js).digest('base64')===sri,'SCRIPT_INTEGRITY');
-           tag(js.includes('com.mesgaranties.app.review://paris-pkce/'),'SCRIPT_RETURN');
-           tag(js.includes(String(until))&&until>Date.now(),'SCRIPT_DEADLINE');
-           return until;
-          }
-          let last='PENDING';
-          for(let i=1;i<=26;i++){
-           try{
-             const until=await ready();
-             console.log('PARIS_HTTP_OK',new Date(until).toISOString());
-             last=null;
-             break;
-           }catch(e){
-             last=/^(PAGE|HEALTH|SCRIPT)_[A-Z0-9_]{1,48}$/.test(e.message)?e.message:'CHECK_ERROR';
-             console.log('PARIS_HTTP',i,last);
-             if(i<26)await new Promise(resolve=>setTimeout(resolve,4500));
-           }
-          }
-          if(last)throw Error('PARIS_HTTP_FAILED '+last);
+          audit(source,id,original);audit(inactive,prior,header);
+          console.log('MG_MATCH',JSON.stringify({modules:same(modules(reference),modules(inactive)),bindings:same(old,map(header)),runtime:same(original.resources.script_runtime,header.resources.script_runtime),config:['main_module','assets','compatibility_date','compatibility_flags','limits','placement','usage_model'].every(k=>same(source[k],inactive[k])),unchanged:await active()===id}));
           JS
