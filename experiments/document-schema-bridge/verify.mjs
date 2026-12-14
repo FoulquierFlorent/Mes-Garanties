@@ -192,6 +192,106 @@ await assert.rejects(family.download({id:dh,revision:0},sig()));
 check(true,"old download revision rejected after lifecycle change");
 check((await bytes(a.client,"receipts",oldPath))?.equals(original),"legacy source is not changed by independent trash or restore");
 check(ok(await a.client.rpc("get_household_effective_plan",{_household_id:H}),"effective plan after bridge")===beforePlan,"subscription entitlement unaffected by bridge");
+
+// New checked edits on actual public.items. Only a disposable row is
+// explicitly marked managed, after testing compatibility of old writers.
+const trackedInitial=(await rows(service,"public","items",IH))[0];
+assert.ok(trackedInitial);
+const oldEdit=ok(await b.client.from("items").update({notes:"Ancienne modification fictive"}).eq("id",IH).select("bridge_edit_revision").single(),"untracked older client write");
+check(oldEdit.bridge_edit_revision===trackedInitial.bridge_edit_revision+1,"every legacy update advances the actual item revision before management");
+check((await b.client.from("items").update({bridge_managed_edits:true}).eq("id",IH)).error?.code==="42501","client cannot activate managed editing");
+check((await b.client.from("items").update({bridge_edit_revision:0}).eq("id",IH)).error?.code==="42501","client cannot forge revision");
+const seededRepairId=randomUUID(),unknownRepair={id:"historical-unknown",type:"old-format",evidence:"keep"};
+const seededDetails={store:{provider:"Vendeur fictif",contract_file:"contrat-fictif.pdf",historic_note:"keep"},
+  purchase_context:{seller:"professionnel"},other:{unknown:"keep"}};
+const seeded=ok(await pub("items").update({bridge_managed_edits:true,warranty_details:seededDetails,
+  store_warranty_years:3,brand_warranty_years:2,repairs:[{id:seededRepairId,type:"paid",amount:10,historicEvidence:"keep"},unknownRepair]})
+  .eq("id",IH).select("*").single(),"explicit local managed fixture");
+let editRevision=seeded.bridge_edit_revision;
+check(seeded.bridge_managed_edits===true&&editRevision===oldEdit.bridge_edit_revision+1,"trusted fixture activates exact row and new revision");
+check((await a.client.from("items").update({warranty_details:{}}).eq("id",IH)).error?.code==="42501","old authenticated JSON writer cannot overwrite managed item");
+check((await b.client.from("items").update({store_warranty_years:7}).eq("id",IH)).error?.code==="42501","old scalar editor cannot overwrite managed warranty");
+check((await b.client.from("items").update({bridge_managed_edits:false}).eq("id",IH)).error?.code==="42501","old client cannot switch management off");
+const edits=(actor,fn,extra,revision=editRevision,scope=H,owner=b.id)=>({
+  p_actor:actor,p_item:IH,p_owner:owner,p_household:scope,p_revision:revision,...extra
+});
+async function checkedEdit(user,fn,extra,revision=editRevision,scope=H,owner=b.id){
+  const verified=ok(await service.auth.getUser(user.token),"verify current edit actor").user;
+  assert.equal(verified.id,user.id);
+  return ok(await db.rpc(fn,edits(verified.id,fn,extra,revision,scope,owner)),"checked actual item edit");
+}
+const storeTerm={store:{mode:"months",startDate:"2026-01-31",months:3}};
+const brandTerm={brand:{mode:"lifetime",startDate:"2026-01-31"}};
+const saveTerms="save_actual_commercial_terms",saveMeta="save_actual_warranty_metadata",saveRepair="save_actual_repair";
+check((await b.client.schema("mg_document_bridge").rpc(saveTerms,edits(a.id,saveTerms,{p_changes:storeTerm}))).error!==null,"client cannot invoke privileged edit or supply a forged actor");
+check(await checkedEdit(c,saveTerms,{p_changes:storeTerm})===null&&await checkedEdit(d,saveTerms,{p_changes:storeTerm})===null,"ordinary other member and foreign account cannot edit managed item");
+check(await checkedEdit(b,saveTerms,{p_changes:storeTerm},editRevision,null)===null&&await checkedEdit(a,saveTerms,{p_changes:storeTerm},editRevision,H,a.id)===null,"stale owner or scope expectation refused");
+for(const invalid of [{base:{mode:"months",startDate:"2026-01-31",months:6}},{store:{mode:"months",startDate:"2026-02-31",months:3}},{store:{mode:"months",startDate:"9999-12-31",months:1}}]){
+  assert.equal(await checkedEdit(b,saveTerms,{p_changes:invalid}),null);
+}
+check(true,"legal field and malformed or overflowing commercial dates rejected");
+const simultaneous=await Promise.all([
+  checkedEdit(b,saveTerms,{p_changes:storeTerm},editRevision),
+  checkedEdit(a,saveTerms,{p_changes:brandTerm},editRevision)
+]);
+check(simultaneous.filter(Boolean).length===1,"two genuine household accounts cannot both commit the same item revision");
+const firstEdit=simultaneous.find(Boolean);
+assert.equal(firstEdit.revision,editRevision+1);
+editRevision=firstEdit.revision;
+const stale=await checkedEdit(a,saveTerms,{p_changes:brandTerm},editRevision-1);
+check(stale===null,"older confirmation rejected even when editing another warranty category");
+const remainingTerm=simultaneous[0]?brandTerm:storeTerm;
+const afterRefresh=await checkedEdit(a,saveTerms,{p_changes:remainingTerm});
+assert.equal(afterRefresh?.revision,editRevision+1);
+editRevision=afterRefresh.revision;
+const afterTerms=(await rows(service,"public","items",IH))[0];
+check(afterTerms.warranty_months===seeded.warranty_months&&afterTerms.store_warranty_years===null&&afterTerms.brand_warranty_years===null&&
+  afterTerms.warranty_details.commercial_terms_v1.store.mode==="months"&&afterTerms.warranty_details.commercial_terms_v1.store.months===3&&
+  afterTerms.warranty_details.commercial_terms_v1.store.startDate==="2026-01-31"&&afterTerms.warranty_details.commercial_terms_v1.brand.mode==="lifetime",
+  "refreshed edit preserves both declared terms and existing legal duration");
+check(afterTerms.warranty_details.store.contract_file==="contrat-fictif.pdf"&&afterTerms.warranty_details.store.historic_note==="keep"&&afterTerms.warranty_details.other.unknown==="keep","actual term update preserves contract path and unknown metadata");
+check(await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{contract_file:"foreign.pdf"}})===null,"metadata writer cannot replace document reference");
+check(await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{start_date:"2026-01-01"}})===null,"legacy start date cannot override declared custom term");
+check(await checkedEdit(b,saveMeta,{p_section:"damage_theft_insurance",p_changes:{start_date:"2026-02-01",end_date:"2026-01-01"}})===null,"inverted insurance coverage dates rejected inside transaction");
+const meta=await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{provider:"Nouveau vendeur fictif"}});
+assert.equal(meta?.revision,editRevision+1);
+editRevision=meta.revision;
+const insuranceEdit=await checkedEdit(a,saveMeta,{p_section:"damage_theft_insurance",p_changes:{contract_number:"FICTIF",start_date:"2026-01-01",end_date:"2027-01-01"}});
+assert.equal(insuranceEdit?.revision,editRevision+1);
+editRevision=insuranceEdit.revision;
+const changedMeta=(await rows(service,"public","items",IH))[0];
+check(changedMeta.warranty_details.store.provider==="Nouveau vendeur fictif"&&changedMeta.warranty_details.store.contract_file==="contrat-fictif.pdf"&&
+ changedMeta.warranty_details.store.historic_note==="keep"&&changedMeta.warranty_details.commercial_terms_v1.brand.mode==="lifetime"&&
+ changedMeta.warranty_details.damage_theft_insurance.contract_number==="FICTIF","atomic metadata and insurance patches retain all other warranty fields");
+const editRepairArgs={p_action:"edit",p_repair_id:seededRepairId,p_repair:{id:seededRepairId,type:"paid",amount:12,returnDate:"2026-01-15"}};
+const newRepairId=randomUUID();
+const addRepairArgs={p_action:"add",p_repair_id:newRepairId,p_repair:{id:newRepairId,type:"commercial",requestDate:"2026-02-01",returnDate:"2026-02-02"}};
+const repairRace=await Promise.all([
+  checkedEdit(b,saveRepair,editRepairArgs,editRevision),checkedEdit(a,saveRepair,addRepairArgs,editRevision)
+]);
+check(repairRace.filter(Boolean).length===1,"concurrent repair edits serialize on actual item revision");
+editRevision=repairRace.find(Boolean).revision;
+const repairRetry=await checkedEdit(a,saveRepair,repairRace[0]?addRepairArgs:editRepairArgs);
+assert.equal(repairRetry?.revision,editRevision+1);
+editRevision=repairRetry.revision;
+const repaired=(await rows(service,"public","items",IH))[0];
+check(repaired.repairs.length===3&&repaired.repairs.find(r=>r.id===seededRepairId).amount===12&&
+ repaired.repairs.find(r=>r.id===seededRepairId).historicEvidence==="keep"&&
+ repaired.repairs.find(r=>r.id==="historical-unknown").evidence==="keep","repair transaction preserves unknown fields and raw historic entries");
+check(await checkedEdit(b,saveRepair,{p_action:"remove",p_repair_id:"historical-unknown",p_repair:null})===null,"unrecognized historical repair cannot be removed by ordinary edit");
+check(await checkedEdit(b,saveRepair,{...editRepairArgs,p_repair:{...editRepairArgs.p_repair,amount:-1}})===null,"invalid negative repair amount rejected");
+check(await checkedEdit(b,saveRepair,{...addRepairArgs})===null,"same repair id cannot be added twice");
+const removeRepair=await checkedEdit(a,saveRepair,{p_action:"remove",p_repair_id:newRepairId,p_repair:null});
+assert.equal(removeRepair?.revision,editRevision+1);
+editRevision=removeRepair.revision;
+const safeHistory=(await rows(a.client,"mg_document_bridge","item_edit_history")).filter(r=>r.item_id===IH);
+check(safeHistory.length===7&&safeHistory.every(r=>r.revision>seeded.bridge_edit_revision)&&
+ safeHistory.some(r=>r.actor_id===a.id)&&safeHistory.some(r=>r.actor_id===b.id),"one journal entry per confirmed actual item edit");
+check(!JSON.stringify(safeHistory).includes("contrat-fictif")&&!JSON.stringify(safeHistory).includes("Nouveau vendeur")&&!JSON.stringify(safeHistory).includes("FICTIF"),"journal does not duplicate private terms or contract data");
+check((await rows(d.client,"mg_document_bridge","item_edit_history")).length===0,"other household cannot read item edit history");
+check((await b.client.schema("mg_document_bridge").from("item_edit_history").insert({item_id:IH,revision:9999,actor_id:a.id,action:"commercial_terms",changed_keys:["base"]})).error!==null,"clients cannot forge journal events");
+check((await rows(service,"public","items",IH))[0].bridge_edit_revision===editRevision,"refused requests do not advance actual revision");
+
 ok(await pub("household_members").delete().eq("household_id",H).eq("user_id",b.id),"revoke original uploader membership");
 check((await rows(b.client,"public","items",IH)).length===0&&await bytes(b.client,"receipts",oldPath)===null,"legacy item and receipt access lost after membership revocation");
 await assert.rejects(member.list(null,sig()));
@@ -200,6 +300,8 @@ check(await bytes(b.client,"mg-bridge-originals","documents/"+dh)===null,"new in
 check((await personal.list(null,sig())).entries.some(x=>x.id===dp),"former member retains own personal independent original");
 check((await family.list(null,sig())).entries.some(x=>x.id===dh),"current household retains original uploaded by departed member");
 check(await link(b,dh,IH,H)===false,"revoked uploader cannot create link using old session");
+check(await checkedEdit(b,saveMeta,{p_section:"store",p_changes:{provider:"Interdit"}})===null,"revoked uploader cannot commit a previously opened managed edit");
+check((await rows(b.client,"mg_document_bridge","item_edit_history")).length===0,"revoked uploader loses access to item edit journal");
 ok(await pub("household_members").delete().eq("household_id",H).eq("user_id",a.id),"revoke original household creator membership");
 await assert.rejects(family.list(null,sig()));
 check(await bytes(a.client,"mg-bridge-originals","documents/"+freeStanding)===null,"creator status cannot bypass revoked membership");

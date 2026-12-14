@@ -213,4 +213,288 @@ END $$;
 REVOKE ALL ON FUNCTION mg_document_bridge.inspect_legacy_erasure_blockers(uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION mg_document_bridge.inspect_legacy_erasure_blockers(uuid) TO service_role;
 
+
+-- LAB ONLY. Reuse the actual public.items row, not a second warranty
+-- record. A server-owned revision detects all legacy UPDATEs. Only
+-- explicitly managed synthetic rows reject writes by older clients.
+ALTER TABLE public.items ADD COLUMN bridge_edit_revision bigint NOT NULL DEFAULT 0
+  CHECK(bridge_edit_revision BETWEEN 0 AND 9007199254740991),
+  ADD COLUMN bridge_managed_edits boolean NOT NULL DEFAULT false;
+
+CREATE FUNCTION mg_document_bridge.guard_item_edit_revision()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $rev$
+BEGIN
+  IF TG_OP='INSERT' THEN
+    IF NEW.bridge_managed_edits OR NEW.bridge_edit_revision<>0 THEN
+      RAISE EXCEPTION 'item_edit_revision_server_owned' USING ERRCODE='42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.bridge_managed_edits AND (current_user<>'service_role' OR NOT NEW.bridge_managed_edits) THEN
+    RAISE EXCEPTION 'managed_item_requires_verified_edit' USING ERRCODE='42501';
+  END IF;
+  IF NEW.bridge_managed_edits IS DISTINCT FROM OLD.bridge_managed_edits AND current_user<>'service_role' THEN
+    RAISE EXCEPTION 'item_edit_management_server_owned' USING ERRCODE='42501';
+  END IF;
+  IF NEW.bridge_edit_revision IS DISTINCT FROM OLD.bridge_edit_revision THEN
+    RAISE EXCEPTION 'item_edit_revision_server_owned' USING ERRCODE='42501';
+  END IF;
+  NEW.bridge_edit_revision:=OLD.bridge_edit_revision+1;
+  RETURN NEW;
+END $rev$;
+CREATE TRIGGER z_bridge_guard_item_edit_revision BEFORE INSERT OR UPDATE ON public.items
+  FOR EACH ROW EXECUTE FUNCTION mg_document_bridge.guard_item_edit_revision();
+REVOKE EXECUTE ON FUNCTION mg_document_bridge.guard_item_edit_revision() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.guard_item_edit_revision() TO service_role;
+
+CREATE TABLE mg_document_bridge.item_edit_history(
+  item_id uuid NOT NULL REFERENCES public.items(id) ON DELETE RESTRICT,
+  revision bigint NOT NULL CHECK(revision>0),
+  actor_id uuid NOT NULL,
+  action text NOT NULL CHECK(action IN ('commercial_terms','warranty_metadata','repair_added','repair_edited','repair_removed')),
+  changed_keys text[] NOT NULL CHECK(cardinality(changed_keys) BETWEEN 1 AND 10),
+  changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY(item_id,revision)
+);
+ALTER TABLE mg_document_bridge.item_edit_history ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mg_document_bridge.item_edit_history FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON mg_document_bridge.item_edit_history TO authenticated;
+GRANT SELECT,INSERT ON mg_document_bridge.item_edit_history TO service_role;
+CREATE POLICY bridge_item_edit_history_read ON mg_document_bridge.item_edit_history FOR SELECT TO authenticated
+ USING(EXISTS(SELECT 1 FROM public.items i WHERE i.id=item_edit_history.item_id
+   AND mg_document_bridge.can_read_scope(i.user_id,i.household_id)));
+
+-- A privileged caller derives p_actor from Auth. The submitted item owner
+-- and household are only expectations, never evidence of authority.
+-- The exact item, scope, revision and current membership are locked together.
+CREATE FUNCTION mg_document_bridge.lock_edit_item(
+  p_actor uuid,p_item uuid,p_owner uuid,p_household uuid,p_revision bigint
+) RETURNS public.items LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $edit$
+DECLARE i public.items%ROWTYPE;
+BEGIN
+  IF p_actor IS NULL OR p_item IS NULL OR p_owner IS NULL OR p_revision IS NULL
+    OR p_revision<0 OR p_revision>=9007199254740991 THEN RETURN NULL; END IF;
+  SELECT * INTO i FROM public.items WHERE id=p_item FOR UPDATE;
+  IF NOT FOUND OR NOT i.bridge_managed_edits OR i.user_id IS DISTINCT FROM p_owner
+    OR i.household_id IS DISTINCT FROM p_household OR i.bridge_edit_revision<>p_revision
+    OR NOT mg_document_bridge.lock_manage_scope(p_actor,i.user_id,i.household_id)
+    THEN RETURN NULL; END IF;
+  RETURN i;
+END $edit$;
+
+CREATE FUNCTION mg_document_bridge.valid_civil_date(p_text text) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+BEGIN
+  RETURN p_text IS NOT NULL AND p_text ~ '^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$'
+    AND to_char(p_text::date,'YYYY-MM-DD')=p_text;
+EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN RETURN false;
+END $fn$;
+
+CREATE FUNCTION mg_document_bridge.valid_commercial_term(p_term jsonb) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+DECLARE mode text; start_date date; months integer;
+BEGIN
+  IF jsonb_typeof(p_term) IS DISTINCT FROM 'object' THEN RETURN false; END IF;
+  IF jsonb_typeof(p_term->'mode') IS DISTINCT FROM 'string' THEN RETURN false; END IF;
+  mode := p_term->>'mode';
+  IF mode='unknown' THEN
+    RETURN p_term-ARRAY['mode','startDate']::text[]='{}'::jsonb AND
+      (NOT (p_term?'startDate') OR (jsonb_typeof(p_term->'startDate')='string' AND mg_document_bridge.valid_civil_date(p_term->>'startDate')));
+  END IF;
+  IF jsonb_typeof(p_term->'startDate') IS DISTINCT FROM 'string' OR NOT mg_document_bridge.valid_civil_date(p_term->>'startDate') THEN RETURN false; END IF;
+  start_date := (p_term->>'startDate')::date;
+  IF mode='lifetime' THEN RETURN p_term-ARRAY['mode','startDate']::text[]='{}'::jsonb; END IF;
+  IF mode='date' THEN
+    RETURN p_term-ARRAY['mode','startDate','endDate']::text[]='{}'::jsonb AND
+      jsonb_typeof(p_term->'endDate')='string' AND mg_document_bridge.valid_civil_date(p_term->>'endDate')
+      AND (p_term->>'endDate')::date>=start_date;
+  END IF;
+  IF mode='months' THEN
+    IF p_term-ARRAY['mode','startDate','months']::text[]<>'{}'::jsonb OR
+       jsonb_typeof(p_term->'months') IS DISTINCT FROM 'number' OR
+       (p_term->>'months') !~ '^[1-9][0-9]{0,3}$' THEN RETURN false; END IF;
+    months := (p_term->>'months')::integer;
+    RETURN months BETWEEN 1 AND 1200 AND start_date+make_interval(months=>months)<=date '9999-12-31';
+  END IF;
+  RETURN false;
+EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow OR numeric_value_out_of_range THEN RETURN false;
+END $fn$;
+
+
+-- Change declared commercial terms without replacing contract details or
+-- legal warranty columns. Journal only changed categories, not values.
+CREATE FUNCTION mg_document_bridge.save_actual_commercial_terms(
+  p_actor uuid,p_item uuid,p_owner uuid,p_household uuid,p_revision bigint,p_changes jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $edit$
+DECLARE i public.items%ROWTYPE; saved public.items%ROWTYPE; terms jsonb; e record; changed text[]:='{}';
+BEGIN
+  IF jsonb_typeof(p_changes) IS DISTINCT FROM 'object' OR p_changes='{}'::jsonb
+    OR octet_length(p_changes::text)>16000 THEN RETURN NULL; END IF;
+  i:=mg_document_bridge.lock_edit_item(p_actor,p_item,p_owner,p_household,p_revision);
+  IF i.id IS NULL OR jsonb_typeof(i.warranty_details) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  terms:=coalesce(i.warranty_details->'commercial_terms_v1','{}'::jsonb);
+  IF jsonb_typeof(terms) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  FOR e IN SELECT key,value FROM jsonb_each(p_changes) ORDER BY key LOOP
+    IF e.key NOT IN ('store','brand','constructor','extension','repair')
+       OR mg_document_bridge.valid_commercial_term(e.value) IS DISTINCT FROM true THEN RETURN NULL; END IF;
+    IF terms->e.key IS DISTINCT FROM e.value OR to_jsonb(i)->(e.key||'_warranty_years') IS DISTINCT FROM 'null'::jsonb THEN
+      changed:=array_append(changed,e.key);
+    END IF;
+  END LOOP;
+  IF cardinality(changed)=0 THEN RETURN NULL; END IF;
+  UPDATE public.items SET warranty_details=jsonb_set(i.warranty_details,ARRAY['commercial_terms_v1'],terms||p_changes,true),
+    store_warranty_years=CASE WHEN p_changes?'store' THEN NULL ELSE i.store_warranty_years END,
+    brand_warranty_years=CASE WHEN p_changes?'brand' THEN NULL ELSE i.brand_warranty_years END,
+    constructor_warranty_years=CASE WHEN p_changes?'constructor' THEN NULL ELSE i.constructor_warranty_years END,
+    extension_warranty_years=CASE WHEN p_changes?'extension' THEN NULL ELSE i.extension_warranty_years END,
+    repair_warranty_years=CASE WHEN p_changes?'repair' THEN NULL ELSE i.repair_warranty_years END
+    WHERE id=i.id AND bridge_edit_revision=p_revision RETURNING * INTO saved;
+  IF NOT FOUND OR saved.bridge_edit_revision<>p_revision+1 THEN RAISE EXCEPTION 'Revision not confirmed'; END IF;
+  INSERT INTO mg_document_bridge.item_edit_history(item_id,revision,actor_id,action,changed_keys)
+    VALUES(i.id,saved.bridge_edit_revision,p_actor,'commercial_terms',changed);
+  RETURN jsonb_build_object('id',i.id,'revision',saved.bridge_edit_revision,'status','saved');
+END $edit$;
+
+-- Existing warranty/insurance text is patched within one section. The
+-- old contract_file and unknown fields are never replaced by this RPC.
+-- File attachment and storage transitions remain a distinct operation.
+CREATE FUNCTION mg_document_bridge.save_actual_warranty_metadata(
+  p_actor uuid,p_item uuid,p_owner uuid,p_household uuid,p_revision bigint,p_section text,p_changes jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $edit$
+DECLARE i public.items%ROWTYPE; saved public.items%ROWTYPE; previous jsonb; next jsonb; e record;
+  allowed text[]; changed text[]:='{}'; terms jsonb;
+BEGIN
+  IF p_section IS NULL OR p_section NOT IN ('store','brand','constructor','extension','repair','damage_theft_insurance')
+    OR jsonb_typeof(p_changes) IS DISTINCT FROM 'object' OR p_changes='{}'::jsonb
+    OR octet_length(p_changes::text)>32000 THEN RETURN NULL; END IF;
+  i:=mg_document_bridge.lock_edit_item(p_actor,p_item,p_owner,p_household,p_revision);
+  IF i.id IS NULL OR jsonb_typeof(i.warranty_details) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  previous:=coalesce(i.warranty_details->p_section,'{}'::jsonb);
+  IF jsonb_typeof(previous) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  terms:=coalesce(i.warranty_details->'commercial_terms_v1','{}'::jsonb);
+  IF jsonb_typeof(terms) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  allowed:=CASE WHEN p_section='damage_theft_insurance' THEN ARRAY['contract_number','start_date','end_date']
+                ELSE ARRAY['provider','start_date','conditions'] END;
+  FOR e IN SELECT key,value FROM jsonb_each(p_changes) ORDER BY key LOOP
+    IF NOT (e.key=ANY(allowed)) OR jsonb_typeof(e.value) IS DISTINCT FROM 'string'
+      OR length(e.value#>>'{}')>CASE WHEN e.key='conditions' THEN 8000 ELSE 255 END THEN RETURN NULL; END IF;
+    IF e.key IN ('start_date','end_date') AND e.value#>>'{}'<>'' AND
+      mg_document_bridge.valid_civil_date(e.value#>>'{}') IS DISTINCT FROM true THEN RETURN NULL; END IF;
+    IF e.key='start_date' AND p_section<>'damage_theft_insurance' AND terms?p_section THEN RETURN NULL; END IF;
+    IF previous->e.key IS DISTINCT FROM e.value THEN changed:=array_append(changed,e.key); END IF;
+  END LOOP;
+  next:=previous||p_changes;
+  IF p_section='damage_theft_insurance' THEN
+    IF (coalesce(next->>'start_date','')<>'' AND mg_document_bridge.valid_civil_date(next->>'start_date') IS DISTINCT FROM true)
+      OR (coalesce(next->>'end_date','')<>'' AND mg_document_bridge.valid_civil_date(next->>'end_date') IS DISTINCT FROM true)
+      OR (coalesce(next->>'start_date','')<>'' AND coalesce(next->>'end_date','')<>'' AND next->>'end_date'<next->>'start_date')
+      THEN RETURN NULL; END IF;
+  END IF;
+  IF cardinality(changed)=0 THEN RETURN NULL; END IF;
+  UPDATE public.items SET warranty_details=jsonb_set(i.warranty_details,ARRAY[p_section],next,true)
+    WHERE id=i.id AND bridge_edit_revision=p_revision RETURNING * INTO saved;
+  IF NOT FOUND OR saved.bridge_edit_revision<>p_revision+1 THEN RAISE EXCEPTION 'Revision not confirmed'; END IF;
+  INSERT INTO mg_document_bridge.item_edit_history(item_id,revision,actor_id,action,changed_keys)
+    VALUES(i.id,saved.bridge_edit_revision,p_actor,'warranty_metadata',ARRAY[p_section]);
+  RETURN jsonb_build_object('id',i.id,'revision',saved.bridge_edit_revision,'status','saved');
+END $edit$;
+
+-- Keep the currently supported repair fields and preserve every other
+-- original property and unrelated raw entry. The full known-field draft
+-- must be submitted for add/edit; omitted optional known fields are cleared.
+CREATE FUNCTION mg_document_bridge.valid_actual_repair(p_repair jsonb)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog AS $edit$
+DECLARE k text; v text; previous date; parsed date;
+BEGIN
+  IF jsonb_typeof(p_repair) IS DISTINCT FROM 'object' OR octet_length(p_repair::text)>32000
+    OR p_repair-ARRAY['id','type','failureDate','problem','requestDate','dropDate','returnDate','repairer','amount','partsWarrantyMonths']::text[]<>'{}'::jsonb
+    OR jsonb_typeof(p_repair->'id') IS DISTINCT FROM 'string'
+    OR length(p_repair->>'id') NOT BETWEEN 1 AND 128
+    OR jsonb_typeof(p_repair->'type') IS DISTINCT FROM 'string'
+    OR p_repair->>'type' NOT IN ('legal','commercial','paid','replacement','other')
+    THEN RETURN false; END IF;
+  FOREACH k IN ARRAY ARRAY['failureDate','requestDate','dropDate','returnDate'] LOOP
+    IF p_repair?k THEN
+      IF jsonb_typeof(p_repair->k) IS DISTINCT FROM 'string' OR mg_document_bridge.valid_civil_date(p_repair->>k) IS DISTINCT FROM true
+      THEN RETURN false; END IF;
+      parsed:=(p_repair->>k)::date;
+      IF previous IS NOT NULL AND parsed<previous THEN RETURN false; END IF;
+      previous:=parsed;
+    END IF;
+  END LOOP;
+  FOREACH k IN ARRAY ARRAY['problem','repairer'] LOOP
+    IF p_repair?k AND (jsonb_typeof(p_repair->k) IS DISTINCT FROM 'string' OR length(p_repair->>k)>8000) THEN RETURN false; END IF;
+  END LOOP;
+  IF p_repair?'amount' THEN
+    IF jsonb_typeof(p_repair->'amount') IS DISTINCT FROM 'number'
+      OR (p_repair->>'amount') !~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' THEN RETURN false; END IF;
+  END IF;
+  IF p_repair?'partsWarrantyMonths' THEN
+    IF jsonb_typeof(p_repair->'partsWarrantyMonths') IS DISTINCT FROM 'number'
+      OR (p_repair->>'partsWarrantyMonths') !~ '^[1-9][0-9]{0,3}$' THEN RETURN false; END IF;
+    IF (p_repair->>'partsWarrantyMonths')::integer>1200 THEN RETURN false; END IF;
+  END IF;
+  RETURN true;
+EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow OR numeric_value_out_of_range THEN RETURN false;
+END $edit$;
+
+CREATE FUNCTION mg_document_bridge.save_actual_repair(
+  p_actor uuid,p_item uuid,p_owner uuid,p_household uuid,p_revision bigint,p_action text,p_repair_id text,p_repair jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $edit$
+DECLARE i public.items%ROWTYPE; saved public.items%ROWTYPE; n integer; previous jsonb; replacement jsonb; next jsonb;
+  known text[]:=ARRAY['id','type','failureDate','problem','requestDate','dropDate','returnDate','repairer','amount','partsWarrantyMonths'];
+  action_name text;
+BEGIN
+  IF p_action IS NULL OR p_action NOT IN ('add','edit','remove') OR p_repair_id IS NULL
+    OR length(p_repair_id) NOT BETWEEN 1 AND 128 THEN RETURN NULL; END IF;
+  IF p_action='remove' THEN
+    IF p_repair IS NOT NULL THEN RETURN NULL; END IF;
+  ELSE
+    IF mg_document_bridge.valid_actual_repair(p_repair) IS DISTINCT FROM true OR p_repair->>'id' IS DISTINCT FROM p_repair_id THEN RETURN NULL; END IF;
+  END IF;
+  i:=mg_document_bridge.lock_edit_item(p_actor,p_item,p_owner,p_household,p_revision);
+  IF i.id IS NULL OR jsonb_typeof(i.repairs) IS DISTINCT FROM 'array' THEN RETURN NULL; END IF;
+  SELECT count(*) INTO n FROM jsonb_array_elements(i.repairs) r WHERE r->>'id'=p_repair_id;
+  IF p_action='add' THEN
+    IF n<>0 OR jsonb_array_length(i.repairs)>=500 THEN RETURN NULL; END IF;
+    next:=i.repairs||jsonb_build_array(p_repair);action_name:='repair_added';
+  ELSE
+    IF n<>1 THEN RETURN NULL; END IF;
+    SELECT r INTO previous FROM jsonb_array_elements(i.repairs) r WHERE r->>'id'=p_repair_id;
+    IF jsonb_typeof(previous) IS DISTINCT FROM 'object' OR jsonb_typeof(previous->'id') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(previous->'type') IS DISTINCT FROM 'string'
+      OR previous->>'type' NOT IN ('legal','commercial','paid','replacement','other') THEN RETURN NULL; END IF;
+    IF p_action='remove' THEN
+      SELECT coalesce(jsonb_agg(r.value ORDER BY r.ordinality),'[]'::jsonb) INTO next
+        FROM jsonb_array_elements(i.repairs) WITH ORDINALITY r(value,ordinality) WHERE r.value->>'id' IS DISTINCT FROM p_repair_id;
+      action_name:='repair_removed';
+    ELSE
+      replacement:=(previous-known)||p_repair;
+      IF replacement=previous THEN RETURN NULL; END IF;
+      SELECT coalesce(jsonb_agg(CASE WHEN r.value->>'id'=p_repair_id THEN replacement ELSE r.value END ORDER BY r.ordinality),'[]'::jsonb) INTO next
+        FROM jsonb_array_elements(i.repairs) WITH ORDINALITY r(value,ordinality);
+      action_name:='repair_edited';
+    END IF;
+  END IF;
+  UPDATE public.items SET repairs=next WHERE id=i.id AND bridge_edit_revision=p_revision RETURNING * INTO saved;
+  IF NOT FOUND OR saved.bridge_edit_revision<>p_revision+1 THEN RAISE EXCEPTION 'Revision not confirmed'; END IF;
+  INSERT INTO mg_document_bridge.item_edit_history(item_id,revision,actor_id,action,changed_keys)
+    VALUES(i.id,saved.bridge_edit_revision,p_actor,action_name,ARRAY['repairs']);
+  RETURN jsonb_build_object('id',i.id,'revision',saved.bridge_edit_revision,'status','saved');
+END $edit$;
+
+REVOKE ALL ON FUNCTION mg_document_bridge.lock_edit_item(uuid,uuid,uuid,uuid,bigint),
+  mg_document_bridge.valid_civil_date(text),mg_document_bridge.valid_commercial_term(jsonb),
+  mg_document_bridge.valid_actual_repair(jsonb),
+  mg_document_bridge.save_actual_commercial_terms(uuid,uuid,uuid,uuid,bigint,jsonb),
+  mg_document_bridge.save_actual_warranty_metadata(uuid,uuid,uuid,uuid,bigint,text,jsonb),
+  mg_document_bridge.save_actual_repair(uuid,uuid,uuid,uuid,bigint,text,text,jsonb)
+  FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.lock_edit_item(uuid,uuid,uuid,uuid,bigint),
+  mg_document_bridge.valid_civil_date(text),mg_document_bridge.valid_commercial_term(jsonb),
+  mg_document_bridge.valid_actual_repair(jsonb),
+  mg_document_bridge.save_actual_commercial_terms(uuid,uuid,uuid,uuid,bigint,jsonb),
+  mg_document_bridge.save_actual_warranty_metadata(uuid,uuid,uuid,uuid,bigint,text,jsonb),
+  mg_document_bridge.save_actual_repair(uuid,uuid,uuid,uuid,bigint,text,text,jsonb) TO service_role;
+
 NOTIFY pgrst,'reload schema';
