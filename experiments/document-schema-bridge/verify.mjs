@@ -7,6 +7,7 @@ import {PDFDocument} from "pdf-lib";
 import {createActualSchemaLibrary} from "./gateway.mjs";
 import {createActualManagedItem} from "./managed-item-gateway.mjs";
 import {createLocalPersonalErasure} from "./personal-erasure-gateway.mjs";
+import {createLocalAccountErasureReview} from "./account-erasure-review.mjs";
 import {saveManagedCommercial} from "../../src/lib/managed-item.ts";
 import {projectHistoryPage} from "../../src/lib/item-history.ts";
 import {classifyOriginal} from "../../src/lib/original-media.ts";
@@ -503,5 +504,64 @@ check((await bytes(f.client,"receipts",foreignPath))?.equals(otherOriginal)&&
  (await bytes(f.client,"mg-bridge-originals","documents/"+keepDoc))?.equals(otherOriginal),"unrelated personal account keeps exact original bytes");
 check((await bytes(service,"receipts",oldPath))?.equals(original)&&
  (await bytes(service,"mg-bridge-originals","documents/"+dh))?.equals(original),"shared household original and legacy source preserved");
+
+
+// Shared-account review. No erasure or role transfer in this section.
+// Existing fixtures include a former creator, a former uploader, one
+// remaining member and a sole-member household. Preserve all originals.
+const accountReview=createLocalAccountErasureReview({api,service});
+check((await b.client.schema("mg_document_bridge").rpc("review_account_erasure",{p_actor:a.id,p_verified_email:a.email})).error!==null,"account review cannot be invoked by client for another identity");
+const former=await accountReview(b.token,sig());
+check(former.current_shared===0&&former.current_sole===0&&former.former_with_members===1&&former.attributed_shared_items===1&&former.attributed_shared_documents===1&&former.requiresSharedReview,"departed member still has shared item and document attribution");
+check(former.personal_items>=2&&former.personal_documents===1&&former.external_item_history>0&&former.external_document_history>=0,"review separates retained personal inventory and shared edit history");
+const creatorReview=await accountReview(a.token,sig());
+check(creatorReview.created_households===1&&creatorReview.former_with_members===1&&creatorReview.requiresSharedReview,"former creator dependency remains even without membership");
+const remainingReview=await accountReview(c.token,sig());
+check(remainingReview.current_sole===1&&remainingReview.all_shared_documents===2&&remainingReview.all_shared_items===2&&remainingReview.attributed_shared_documents===0,"sole remaining member review includes originals and objects attributed to departed members");
+check(remainingReview.personalDocumentPhaseCandidate===false&&remainingReview.canEraseAccount===false,"sole household is not automatically equivalent to a personal account");
+const personalReview=await accountReview(f.token,sig());
+check(personalReview.personal_items===1&&personalReview.personal_documents===1&&personalReview.actor_personal_files===1&&personalReview.personalDocumentPhaseCandidate&&!personalReview.canEraseAccount,"personal document eligibility is never whole-account authorization");
+const g=await account(),h=await account();
+const reviewHouse=randomUUID(),reviewSharedItem=randomUUID(),reviewPersonalItem=randomUUID();
+ok(await pub("households").insert({id:reviewHouse,name:"Foyer revue fictif",created_by:g.id}),"shared review household");
+ok(await pub("household_members").insert([{household_id:reviewHouse,user_id:g.id},{household_id:reviewHouse,user_id:h.id}]),"shared review members");
+ok(await pub("items").insert([
+ {id:reviewSharedItem,user_id:h.id,household_id:reviewHouse,name:"Objet d'un autre membre",purchase_date:date},
+ {id:reviewPersonalItem,user_id:g.id,household_id:null,name:"Objet privé du créateur",purchase_date:date}
+]),"shared review mixed scopes");
+const sharedByOther=await register(h,reviewHouse,otherOriginal,"autre-membre.pdf");
+assert.equal(await link(h,sharedByOther,reviewSharedItem,reviewHouse),true);
+const uploaderPath=reviewSharedItem+"/fichier-ajoute-par-createur.pdf";
+ok(await g.client.storage.from("receipts").upload(uploaderPath,original,{contentType:"application/pdf",upsert:false}),"creator-uploaded shared source");
+const invitationReviewId=randomUUID();
+ok(await pub("household_invitations").insert({id:invitationReviewId,household_id:reviewHouse,email:g.email,invited_by:h.id}),"fixture invitation dependency");
+ok(await pub("support_requests").insert({name:"Fictif",email:g.email,category:"test",subject:"Fictif",message:"FICTIF PRIVATE TEXT",user_id:g.id}),"fixture support dependency");
+// Non-active local checkout row: count dependencies, never mutate an
+// entitlement or treat a database record as a cancellation of a store plan.
+ok(await pub("store_checkout_reservations").insert({household_id:reviewHouse,purchaser_id:g.id,store:"apple",product:"fictif",reservation_id:randomUUID(),reserved_until:"2020-01-01T00:00:00Z"}),"fixture checkout dependency");
+const sharedReview=await accountReview(g.token,sig());
+check(sharedReview.current_shared===1&&sharedReview.created_households===1&&sharedReview.personal_items===1&&sharedReview.attributed_shared_items===0&&sharedReview.all_shared_items===1,"current creator review preserves other member item and separate private item");
+check(sharedReview.actor_shared_files===1&&sharedReview.all_shared_documents===1&&sharedReview.attributed_shared_documents===0,"shared source uploader dependency counted even when document and item belong to another member");
+check(sharedReview.checkout_rows===1&&sharedReview.requiresStoreReview&&sharedReview.invitations===1&&sharedReview.support_requests===1,"store reservation, invitation and support data discovered separately");
+check(sharedReview.requiresSharedReview&&!sharedReview.personalDocumentPhaseCandidate&&!sharedReview.canEraseAccount,"mixed account cannot enter automatic personal-only path");
+check(!JSON.stringify(sharedReview).includes(reviewHouse)&&!JSON.stringify(sharedReview).includes(g.email)&&!JSON.stringify(sharedReview).includes("FICTIF PRIVATE TEXT")&&!JSON.stringify(sharedReview).includes(uploaderPath),"review response contains counts not household IDs, paths, email or support text");
+const retained=await accountReview(h.token,sig());
+check(retained.current_shared===1&&retained.attributed_shared_items===1&&retained.attributed_shared_documents===1&&retained.actor_shared_files===0,"another member's report derives only their own attribution");
+check((await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},g.token,sig())).status==="denied","mixed account remains unchanged by personal erasure worker");
+check((await bytes(h.client,"receipts",uploaderPath))?.equals(original)&&
+ (await bytes(h.client,"mg-bridge-originals","documents/"+sharedByOther))?.equals(otherOriginal),"read-only review and refused erasure retain current shared originals");
+// Actor-owned orphan must never disappear into the personal scope inventory.
+const orphanActor=await account(),orphanItem=randomUUID(),validItem=randomUUID();
+ok(await pub("items").insert([{id:orphanItem,user_id:orphanActor.id,name:"Source fictive",purchase_date:date},{id:validItem,user_id:orphanActor.id,name:"Objet restant",purchase_date:date}]),"orphan review fixtures");
+const orphanPath=orphanItem+"/orphelin.pdf";
+ok(await orphanActor.client.storage.from("receipts").upload(orphanPath,privateOriginal,{contentType:"application/pdf",upsert:false}),"synthetic orphan original");
+ok(await pub("items").delete().eq("id",orphanItem),"remove synthetic untracked source metadata only");
+const orphanReview=await accountReview(orphanActor.token,sig());
+check(orphanReview.actor_unresolved_files===1&&orphanReview.requiresInventoryReview&&!orphanReview.personalDocumentPhaseCandidate,"actor-owned orphan cannot be guessed into another private item");
+check((await erasure.run({jobId:randomUUID(),confirmation:"SUPPRIMER"},orphanActor.token,sig())).status==="denied","unknown source provenance blocks actual erasure preparation");
+check((await bytes(service,"receipts",orphanPath))?.equals(privateOriginal)&&
+ (await rows(orphanActor.client,"public","items",validItem)).length===1,"refused review has not frozen or deleted account data");
+check((await bytes(service,"receipts",oldPath))?.equals(original)&&
+ (await bytes(service,"mg-bridge-originals","documents/"+dh))?.equals(original),"all prior shared originals preserved after account dependency reviews");
 
 console.log("BRIDGE TOTAL: "+count+" real legacy-schema Auth/Storage checks passed, synthetic files only");

@@ -789,8 +789,8 @@ BEGIN
  -- Actor-owned storage outside the enumerated private folders is not guessed.
  IF EXISTS(SELECT 1 FROM storage.objects o
    WHERE coalesce(to_jsonb(o)->>'owner_id',to_jsonb(o)->>'owner')=p_actor::text
-    AND NOT ((o.bucket_id IN ('receipts','item-photos') AND public.safe_uuid(split_part(o.name,'/',1))=ANY(p_items))
-       OR (o.bucket_id='mg-bridge-originals' AND o.name LIKE 'documents/%' AND public.safe_uuid(split_part(o.name,'/',2))=ANY(p_documents))))
+    AND ((o.bucket_id IN ('receipts','item-photos') AND public.safe_uuid(split_part(o.name,'/',1))=ANY(p_items))
+       OR (o.bucket_id='mg-bridge-originals' AND o.name LIKE 'documents/%' AND public.safe_uuid(split_part(o.name,'/',2))=ANY(p_documents))) IS NOT TRUE)
  THEN RETURN NULL; END IF;
  IF EXISTS(SELECT 1 FROM storage.objects o WHERE o.bucket_id IN ('receipts','item-photos')
    AND public.safe_uuid(split_part(o.name,'/',1))=ANY(p_items)
@@ -935,5 +935,124 @@ GRANT EXECUTE ON FUNCTION mg_document_bridge.personal_erasure_scope_clear(uuid),
  mg_document_bridge.seal_personal_erasure(uuid,uuid,jsonb),
  mg_document_bridge.remaining_personal_erasure(uuid,uuid),
  mg_document_bridge.finish_personal_erasure(uuid,uuid) TO service_role;
+
+
+-- LAB ONLY. Read-only account-level inventory, NOT a permission to erase.
+-- The caller derives the actor and verified email from Auth. Discover
+-- former as well as current scopes; never select a replacement owner.
+-- This statement returns aggregate counts, no names/paths/tokens/values.
+CREATE FUNCTION mg_document_bridge.review_account_erasure(p_actor uuid,p_verified_email text)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $review$
+DECLARE result jsonb;
+BEGIN
+ IF p_actor IS NULL OR p_verified_email IS NULL OR btrim(p_verified_email)='' THEN RETURN NULL; END IF;
+ WITH
+ actor_items AS (SELECT id,user_id,household_id FROM public.items WHERE user_id=p_actor),
+ actor_docs AS (SELECT id,owner_id,household_id FROM mg_document_bridge.documents WHERE owner_id=p_actor),
+ actor_files AS (
+   SELECT o.bucket_id,o.name,
+     CASE
+       WHEN o.bucket_id IN ('receipts','item-photos') AND split_part(o.name,'/',2) NOT IN ('','.','..')
+         AND array_length(string_to_array(o.name,'/'),1)=2 AND position(chr(92) IN o.name)=0
+         AND o.name !~ '[[:cntrl:]]' AND length(o.name)<=1024
+       THEN i.household_id
+       WHEN o.bucket_id='mg-bridge-originals' THEN d.household_id ELSE NULL END AS household_id,
+     CASE
+       WHEN o.bucket_id IN ('receipts','item-photos') AND i.id IS NOT NULL AND i.user_id=p_actor
+         AND split_part(o.name,'/',2) NOT IN ('','.','..') AND array_length(string_to_array(o.name,'/'),1)=2
+         AND position(chr(92) IN o.name)=0 AND o.name !~ '[[:cntrl:]]' AND length(o.name)<=1024
+         AND i.household_id IS NULL THEN 'personal'
+       WHEN o.bucket_id IN ('receipts','item-photos') AND i.id IS NOT NULL AND i.household_id IS NOT NULL
+         AND split_part(o.name,'/',2) NOT IN ('','.','..') AND array_length(string_to_array(o.name,'/'),1)=2
+         AND position(chr(92) IN o.name)=0 AND o.name !~ '[[:cntrl:]]' AND length(o.name)<=1024 THEN 'shared'
+       WHEN o.bucket_id='mg-bridge-originals' AND d.id IS NOT NULL AND d.owner_id=p_actor AND d.household_id IS NULL THEN 'personal'
+       WHEN o.bucket_id='mg-bridge-originals' AND d.id IS NOT NULL AND d.household_id IS NOT NULL THEN 'shared'
+       ELSE 'unresolved'
+     END AS classification
+   FROM storage.objects o
+   LEFT JOIN public.items i ON o.bucket_id IN ('receipts','item-photos') AND i.id=public.safe_uuid(split_part(o.name,'/',1))
+   LEFT JOIN mg_document_bridge.documents d ON o.bucket_id='mg-bridge-originals' AND d.storage_key=o.name
+   WHERE coalesce(to_jsonb(o)->>'owner_id',to_jsonb(o)->>'owner')=p_actor::text
+ ),
+ scopes AS (
+   SELECT household_id AS id FROM public.household_members WHERE user_id=p_actor
+   UNION SELECT id FROM public.households WHERE created_by=p_actor
+   UNION SELECT household_id FROM actor_items WHERE household_id IS NOT NULL
+   UNION SELECT household_id FROM actor_docs WHERE household_id IS NOT NULL
+   UNION SELECT i.household_id FROM mg_document_bridge.item_edit_history h JOIN public.items i ON i.id=h.item_id
+      WHERE h.actor_id=p_actor AND i.household_id IS NOT NULL
+   UNION SELECT d.household_id FROM mg_document_bridge.document_history h JOIN mg_document_bridge.documents d ON d.id=h.document_id
+      WHERE h.actor_id=p_actor AND d.household_id IS NOT NULL
+   UNION SELECT i.household_id FROM public.maintenance_entries m JOIN public.items i ON i.id=m.item_id
+      WHERE m.created_by=p_actor AND i.household_id IS NOT NULL
+   UNION SELECT household_id FROM public.household_invitations
+      WHERE invited_by=p_actor OR accepted_by=p_actor OR lower(email)=lower(p_verified_email)
+   UNION SELECT household_id FROM public.apple_household_entitlements WHERE purchaser_id=p_actor
+   UNION SELECT household_id FROM public.google_play_household_entitlements WHERE purchaser_id=p_actor
+   UNION SELECT household_id FROM public.store_checkout_reservations WHERE purchaser_id=p_actor
+   UNION SELECT household_id FROM actor_files WHERE household_id IS NOT NULL
+ ),
+ scope_counts AS (
+   SELECT s.id,h.created_by=p_actor AS creator,
+     EXISTS(SELECT 1 FROM public.household_members m WHERE m.household_id=s.id AND m.user_id=p_actor) AS member,
+     (SELECT count(*) FROM public.household_members m WHERE m.household_id=s.id AND m.user_id<>p_actor) AS other_members,
+     (SELECT count(*) FROM public.items i WHERE i.household_id=s.id) AS all_items,
+     (SELECT count(*) FROM mg_document_bridge.documents d WHERE d.household_id=s.id) AS all_documents,
+     (SELECT count(*) FROM actor_items i WHERE i.household_id=s.id) AS attributed_items,
+     (SELECT count(*) FROM actor_docs d WHERE d.household_id=s.id) AS attributed_documents,
+     (SELECT count(*) FROM public.apple_household_entitlements e WHERE e.household_id=s.id AND e.purchaser_id=p_actor) AS apple_rows,
+     (SELECT count(*) FROM public.google_play_household_entitlements e WHERE e.household_id=s.id AND e.purchaser_id=p_actor) AS google_rows,
+     (SELECT count(*) FROM public.store_checkout_reservations e WHERE e.household_id=s.id AND e.purchaser_id=p_actor) AS checkout_rows
+   FROM scopes s LEFT JOIN public.households h ON h.id=s.id
+ ),
+ counts AS (
+  SELECT
+    (SELECT count(*) FROM actor_items WHERE household_id IS NULL) AS personal_items,
+    (SELECT count(*) FROM actor_docs WHERE household_id IS NULL) AS personal_documents,
+    (SELECT count(*) FROM scope_counts) AS related_households,
+    (SELECT count(*) FROM scope_counts WHERE member AND other_members>0) AS current_shared,
+    (SELECT count(*) FROM scope_counts WHERE member AND other_members=0) AS current_sole,
+    (SELECT count(*) FROM scope_counts WHERE NOT member AND other_members>0) AS former_with_members,
+    (SELECT count(*) FROM scope_counts WHERE NOT member AND other_members=0) AS no_remaining_members,
+    (SELECT count(*) FROM scope_counts WHERE creator) AS created_households,
+    (SELECT coalesce(sum(all_items),0) FROM scope_counts) AS all_shared_items,
+    (SELECT coalesce(sum(all_documents),0) FROM scope_counts) AS all_shared_documents,
+    (SELECT coalesce(sum(attributed_items),0) FROM scope_counts) AS attributed_shared_items,
+    (SELECT coalesce(sum(attributed_documents),0) FROM scope_counts) AS attributed_shared_documents,
+    (SELECT coalesce(sum(apple_rows),0) FROM scope_counts) AS apple_rows,
+    (SELECT coalesce(sum(google_rows),0) FROM scope_counts) AS google_rows,
+    (SELECT coalesce(sum(checkout_rows),0) FROM scope_counts) AS checkout_rows,
+    (SELECT count(*) FROM actor_files WHERE classification='personal') AS actor_personal_files,
+    (SELECT count(*) FROM actor_files WHERE classification='shared') AS actor_shared_files,
+    (SELECT count(*) FROM actor_files WHERE classification='unresolved') AS actor_unresolved_files,
+    (SELECT count(*) FROM storage.objects o JOIN actor_items i ON i.id=public.safe_uuid(split_part(o.name,'/',1))
+      WHERE i.household_id IS NULL AND o.bucket_id IN ('receipts','item-photos')
+        AND coalesce(to_jsonb(o)->>'owner_id',to_jsonb(o)->>'owner','')<>p_actor::text) AS ambiguous_personal_files,
+    (SELECT count(*) FROM mg_document_bridge.item_edit_history h JOIN public.items i ON i.id=h.item_id
+       WHERE h.actor_id=p_actor AND (i.user_id<>p_actor OR i.household_id IS NOT NULL)) AS external_item_history,
+    (SELECT count(*) FROM mg_document_bridge.document_history h JOIN mg_document_bridge.documents d ON d.id=h.document_id
+       WHERE h.actor_id=p_actor AND (d.owner_id<>p_actor OR d.household_id IS NOT NULL)) AS external_document_history,
+    (SELECT count(*) FROM public.maintenance_entries m JOIN public.items i ON i.id=m.item_id
+       WHERE m.created_by=p_actor AND (i.user_id<>p_actor OR i.household_id IS NOT NULL)) AS external_maintenance,
+    (SELECT count(*) FROM public.maintenance_entries m JOIN actor_items i ON i.id=m.item_id
+       WHERE i.household_id IS NULL AND m.created_by<>p_actor) AS other_person_maintenance,
+    (SELECT count(*) FROM public.household_invitations WHERE invited_by=p_actor OR accepted_by=p_actor OR lower(email)=lower(p_verified_email)) AS invitations,
+    (SELECT count(*) FROM public.member_profiles WHERE user_id=p_actor) AS profiles,
+    (SELECT count(*) FROM public.support_requests WHERE user_id=p_actor OR lower(email)=lower(p_verified_email)) AS support_requests
+ )
+ SELECT to_jsonb(c)||jsonb_build_object(
+   'reviewOnly',true,
+   'canEraseAccount',false,
+   'requiresSharedReview', c.related_households>0 OR c.external_item_history>0 OR c.external_document_history>0 OR c.external_maintenance>0,
+   'requiresInventoryReview', c.actor_unresolved_files>0 OR c.ambiguous_personal_files>0 OR c.other_person_maintenance>0,
+   'requiresStoreReview', c.apple_rows>0 OR c.google_rows>0 OR c.checkout_rows>0,
+   'personalDocumentPhaseCandidate', mg_document_bridge.personal_erasure_scope_clear(p_actor)
+       AND c.related_households=0 AND c.actor_unresolved_files=0 AND c.ambiguous_personal_files=0
+       AND c.other_person_maintenance=0
+ ) INTO result FROM counts c;
+ RETURN result;
+END $review$;
+REVOKE ALL ON FUNCTION mg_document_bridge.review_account_erasure(uuid,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION mg_document_bridge.review_account_erasure(uuid,text) TO service_role;
 
 NOTIFY pgrst,'reload schema';
