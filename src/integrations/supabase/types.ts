@@ -14,6 +14,114 @@ export type Database = {
   }
   public: {
     Tables: {
+      apple_household_entitlements: {
+        Row: {
+          active: boolean
+          checked_at: string
+          expires_at: string
+          household_id: string
+          original_transaction_id: string
+          plan: string
+          purchaser_id: string
+          signed_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          active: boolean
+          checked_at: string
+          expires_at: string
+          household_id: string
+          original_transaction_id: string
+          plan: string
+          purchaser_id: string
+          signed_at: string
+        }
+        Update: {
+          active?: boolean
+          checked_at?: string
+          expires_at?: string
+          household_id?: string
+          original_transaction_id?: string
+          plan?: string
+          purchaser_id?: string
+          signed_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "apple_household_entitlements_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: false
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      free_inventory_pdf_usage: {
+        Row: {
+          household_id: string
+          month_start: string
+        }
+        ComputedFields: never
+        Insert: {
+          household_id: string
+          month_start: string
+        }
+        Update: {
+          household_id?: string
+          month_start?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "free_inventory_pdf_usage_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: false
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      google_play_household_entitlements: {
+        Row: {
+          active: boolean
+          checked_at: string
+          expires_at: string | null
+          household_id: string
+          plan: string
+          purchaser_id: string
+          superseded: boolean
+          token_hash: string
+        }
+        ComputedFields: never
+        Insert: {
+          active: boolean
+          checked_at: string
+          expires_at?: string | null
+          household_id: string
+          plan: string
+          purchaser_id: string
+          superseded?: boolean
+          token_hash: string
+        }
+        Update: {
+          active?: boolean
+          checked_at?: string
+          expires_at?: string | null
+          household_id?: string
+          plan?: string
+          purchaser_id?: string
+          superseded?: boolean
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "google_play_household_entitlements_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: false
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       household_invitations: {
         Row: {
           accepted_by: string | null
@@ -112,8 +220,9 @@ export type Database = {
           invite_code: string
           name: string
           plan: string
+          apple_effective_plan: string | null
         }
-        ComputedFields: never
+        ComputedFields: "apple_effective_plan"
         Insert: {
           created_at?: string
           created_by?: string
@@ -337,6 +446,51 @@ export type Database = {
         }
         Relationships: []
       }
+      store_checkout_reservations: {
+        Row: {
+          had_unresolved_retry: boolean
+          household_id: string
+          opened_at: string
+          product: string
+          purchaser_id: string
+          reservation_id: string
+          reserved_until: string
+          resolved_at: string | null
+          store: string
+        }
+        ComputedFields: never
+        Insert: {
+          had_unresolved_retry?: boolean
+          household_id: string
+          opened_at: string
+          product: string
+          purchaser_id: string
+          reservation_id: string
+          reserved_until: string
+          resolved_at?: string | null
+          store: string
+        }
+        Update: {
+          had_unresolved_retry?: boolean
+          household_id?: string
+          opened_at?: string
+          product?: string
+          purchaser_id?: string
+          reservation_id?: string
+          reserved_until?: string
+          resolved_at?: string | null
+          store?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "store_checkout_reservations_household_id_fkey"
+            columns: ["household_id"]
+            isOneToOne: true
+            referencedRelation: "households"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       support_requests: {
         Row: {
           category: string
@@ -380,16 +534,110 @@ export type Database = {
     }
     Functions: {
       accept_household_invitation: { Args: { _token: string }; Returns: string }
+      apple_effective_plan: {
+        Args: {
+          _household: Omit<
+            Database["public"]["Tables"]["households"]["Row"],
+            Database["public"]["Tables"]["households"]["ComputedFields"]
+          >
+        }
+        Returns: string
+      }
       can_access_item: {
         Args: { _item: string; _uid: string }
         Returns: boolean
       }
+      can_start_store_purchase: {
+        Args: { _household_id: string; _replacing: boolean; _store: string }
+        Returns: boolean
+      }
+      claim_free_inventory_pdf: {
+        Args: { _household_id: string }
+        Returns: boolean
+      }
       create_household: { Args: { _name: string }; Returns: string }
+      finish_store_checkout: {
+        Args: {
+          _household_id: string
+          _purchaser_id: string
+          _reservation_id: string
+          _store: string
+        }
+        Returns: undefined
+      }
+      get_household_effective_plan: {
+        Args: { _household_id: string }
+        Returns: string
+      }
+      get_store_checkout_state: {
+        Args: { _household_id: string }
+        Returns: {
+          billing_overlap: boolean
+          unresolved_store: string
+        }[]
+      }
       is_household_member: {
         Args: { _hid: string; _uid: string }
         Returns: boolean
       }
       join_household: { Args: { _code: string }; Returns: string }
+      reconcile_store_checkout: {
+        Args: {
+          _household_id: string
+          _product: string
+          _purchaser_id: string
+          _store: string
+        }
+        Returns: undefined
+      }
+      record_apple_household_entitlement: {
+        Args: {
+          _active: boolean
+          _checked_at: string
+          _expires_at: string
+          _household_id: string
+          _original_transaction_id: string
+          _plan: string
+          _purchaser_id: string
+          _signed_at: string
+        }
+        Returns: string
+      }
+      record_google_play_household_entitlement: {
+        Args: {
+          _active: boolean
+          _checked_at: string
+          _expires_at: string
+          _household_id: string
+          _linked_hash: string
+          _plan: string
+          _purchaser_id: string
+          _token_hash: string
+        }
+        Returns: string
+      }
+      reserve_store_checkout: {
+        Args: {
+          _household_id: string
+          _product: string
+          _replacing: boolean
+          _store: string
+        }
+        Returns: string
+      }
+      resolve_verified_store_checkout: {
+        Args: {
+          _household_id: string
+          _product: string
+          _purchased_at: string
+          _purchaser_id: string
+          _reservation_id?: string
+          _store: string
+          _terminal: boolean
+          _transaction_key: string
+        }
+        Returns: undefined
+      }
       safe_uuid: { Args: { _t: string }; Returns: string }
     }
     Enums: {
