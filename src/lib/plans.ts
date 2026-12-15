@@ -7,7 +7,6 @@ export type PlanSpec = {
   yearly: number | null;
   items: string[];
   cta: string;
-  soon?: boolean;
   recommended?: boolean;
 };
 
@@ -22,7 +21,8 @@ export const FREE_PLAN: PlanSpec = {
 
 export const SOLO_PLAN: PlanSpec = {
   name: "Solo",
-  description: "Pour une personne qui réunit tous ses achats, factures et garanties au même endroit.",
+  description:
+    "Pour une personne qui réunit tous ses achats, factures et garanties au même endroit.",
   monthly: 2.99,
   yearly: 24.99,
   items: [
@@ -50,8 +50,9 @@ export const FAMILY_PLAN: PlanSpec = {
 };
 
 export const TITANE_PLAN: PlanSpec = {
-  name: "Mes garanties Titane",
-  description: "Suivez votre matériel professionnel, exportez vos factures en ZIP et générez votre dossier assurance PDF.",
+  name: "Titane Pro",
+  description:
+    "Suivez votre matériel professionnel, exportez vos factures en ZIP et générez votre dossier assurance PDF.",
   monthly: 9.99,
   yearly: 99.99,
   items: [
@@ -59,7 +60,7 @@ export const TITANE_PLAN: PlanSpec = {
     "Suivi du parc de matériel",
     "Dossier assurance en PDF",
   ],
-  cta: "Choisir Titane",
+  cta: "Choisir Titane Pro",
 };
 
 /** Grille « particuliers » : trois niveaux. */
@@ -75,10 +76,10 @@ export const PLAN_LABELS: Record<PlanId, string> = {
   gratuit: "Gratuit",
   solo: "Solo",
   famille: "Famille",
-  titane: "Mes garanties Titane",
+  titane: "Titane Pro",
 };
 
-/** Le dossier d'assurance complet est réservé aux offres Solo, Famille et Titane. */
+/** Le dossier d'assurance complet est réservé aux offres Solo, Famille et Titane Pro. */
 export function canExportInsurance(plan: string | null | undefined): boolean {
   return plan === "solo" || plan === "famille" || plan === "titane";
 }
@@ -100,7 +101,9 @@ export function savingsPercent(plan: PlanSpec): number {
 }
 
 /** Plus belle économie annuelle parmi des formules payantes. */
-export function bestSavingsPercent(plans: PlanSpec[] = [...INDIVIDUAL_PLANS, ...PRO_PLANS]): number {
+export function bestSavingsPercent(
+  plans: PlanSpec[] = [...INDIVIDUAL_PLANS, ...PRO_PLANS],
+): number {
   return plans.reduce((best, plan) => Math.max(best, savingsPercent(plan)), 0);
 }
 
