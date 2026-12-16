@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 
 const { items } = vi.hoisted(() => ({
@@ -45,12 +45,20 @@ vi.mock("@/integrations/supabase/client", () => ({
 import { Route } from "@/routes/_authenticated/app";
 
 function warrantyRows() {
-  const row = screen.getByText("Lave-linge").closest("li") as HTMLElement;
+  const row = screen.getByText("Lave-linge", { selector: "a" }).closest("li") as HTMLElement;
   return Array.from(row.querySelectorAll("p")).filter((p) => /Garantie (légale|magasin|de marque)/.test(p.textContent ?? ""));
 }
 
 describe("garanties dans la liste des objets", () => {
-  afterEach(cleanup);
+  // Le rappel à un mois et la ligne de l’objet sont visibles simultanément.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 12));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
 
   it("affiche les trois garanties l'une sous l'autre, chacune avec sa couleur", () => {
     const Page = Route.options.component as ComponentType;
