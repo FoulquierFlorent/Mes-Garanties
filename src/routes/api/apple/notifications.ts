@@ -7,7 +7,6 @@ export const Route = createFileRoute("/api/apple/notifications")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        if (request.headers.has("X-MG-Diagnostic")) return diagnosticAction(request);
         const { isAppleNotificationToken, refreshAppleSubscriptionFromNotification } =
           await import("@/lib/apple-subscriptions.server");
         if (!await isAppleNotificationToken(new URL(request.url).searchParams.get("token"))) {
@@ -28,33 +27,3 @@ export const Route = createFileRoute("/api/apple/notifications")({
     },
   },
 });
-
-// Short-lived maintenance screen for an authenticated Lovable preview only.
-const diagnosticUntil = 1797428084717;
-const diagnosticDigest = "be2d85874584d6d77e6447a6120afdb8425ac583e6e5cb6b7b6d634c850c8b99";
-async function previewOnly(request: Request) {
-  const url = new URL(request.url);
-  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(url.origin));
-  return Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,"0")).join("")==="9a638f6ed8b28242760956fd0bc2e304606287202a61c00feb489e5b0ed09aec" && Date.now() < diagnosticUntil &&
-    /^https:\/\/id-preview--[0-9a-f-]{36}\.lovable\.app$/.test(url.origin) &&
-    url.search === "?check=apple-delivery";
-}
-let started = false;
-async function diagnosticAction(request: Request) {
-  const denied=()=>new Response(null,{status:404});
-  const stop=(label:string)=>new Response(label,{headers:{"cache-control":"private,no-store","content-type":"text/plain;charset=utf-8"}});
-  if (!await previewOnly(request)) return stop("Arrêt · adresse d’aperçu non confirmée");
-  if (request.headers.get("origin") !== new URL(request.url).origin) return stop("Arrêt · origine non confirmée");
-  if (request.headers.get("X-MG-Diagnostic")==="ping") return stop("Session non autorisée");
-  if (request.headers.get("content-type")!=="text/plain" || !/^[0-9a-f]{64}$/.test(diagnosticDigest)) return denied();
-  const proof=await request.text();
-  if(!/^[a-f0-9]{64}$/.test(proof)) return denied();
-  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(proof));
-  if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("")!==diagnosticDigest) return denied();
-  const action=request.headers.get("X-MG-Diagnostic");
-  if (started || (action!=="ready" && action!=="test")) return denied();
-  if (action==="test") started=true;
-  const {checkDelivery}=await import("@/lib/apple-subscriptions.server");
-  const result=await checkDelivery(action);
-  return new Response(result,{headers:{"cache-control":"private,no-store","content-type":"text/plain;charset=utf-8"}});
-}

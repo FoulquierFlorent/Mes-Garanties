@@ -318,7 +318,6 @@ function Tarifs() {
   return (
     <main className="mx-auto max-w-6xl px-5 py-20">
       <h1 className="text-5xl">Tarifs</h1>
-      <DeliveryPanel />
       <RightBanner variant="whisper" offset={4} className="mt-3" />
       <p className="mt-4 max-w-2xl text-muted-foreground">
         {restoreOnly
@@ -440,46 +439,4 @@ function Tarifs() {
       )}
     </main>
   );
-}
-
-function DeliveryPanel() {
-  const [stamp,setStamp]=useState("");
-  const [status,setStatus]=useState("Chargement");
-  const [canSend,setCanSend]=useState(false);
-  const slot="mg-temp-apple-delivery";
-  const send=async(action:string, proof:string)=>{
-    const r=await fetch("/api/apple/notifications?check=apple-delivery",{
-      method:"POST",redirect:"error",cache:"no-store",
-      headers:{"content-type":"text/plain","X-MG-Diagnostic":action},body:proof});
-    if(!r.ok || !r.headers.get("content-type")?.startsWith("text/plain")) return "Contrôle impossible · HTTP "+r.status;
-    return (await r.text()).slice(0,120);
-  };
-  useEffect(()=>{
-    if (location.hash!=="#apple-delivery" || !/^https:\/\/id-preview--[0-9a-f-]{36}\.lovable\.app$/.test(location.origin)) return;
-    if(sessionStorage.getItem(slot)==="used") {setStamp("Déjà lancé");setStatus("Ne pas renvoyer");return;}
-    const hex = (a:Uint8Array)=>Array.from(a,v=>v.toString(16).padStart(2,"0")).join("");
-    const proof = sessionStorage.getItem(slot) || hex(crypto.getRandomValues(new Uint8Array(32)));
-    sessionStorage.setItem(slot,proof);
-    let cancel=false;
-    (async()=>{
-      const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(proof))));
-      if (cancel) return;
-      setStamp(digest);
-      const ready=digest==="be2d85874584d6d77e6447a6120afdb8425ac583e6e5cb6b7b6d634c850c8b99"?await send("ready",proof):await send("ping","");
-      if (!cancel) {setStatus(ready);setCanSend(ready==="Prêt");}
-    })().catch(()=>setStatus("Contrôle indisponible"));
-    return ()=>{cancel=true};
-  },[]);
-  if(!stamp)return null;
-  return <section><h2>Notification de test Apple</h2>
-   <p>Empreinte publique de cette session · {stamp}</p>
-   <p role="status">{status}</p>
-   <Button disabled={!canSend} onClick={async()=>{
-     const proof=sessionStorage.getItem(slot);
-     if (!canSend || !proof || proof==="used") return;
-     sessionStorage.setItem(slot,"used");
-     setCanSend(false);setStatus("Contrôle en cours");
-     try {setStatus(await send("test",proof))} catch {setStatus("État indéterminé · ne pas renvoyer")}
-   }}>Demander le test unique</Button>
-  </section>;
 }
