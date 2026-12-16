@@ -465,14 +465,21 @@ function DeliveryPanel() {
       const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(proof))));
       if (cancel) return;
       setStamp(digest);
-      const ready=await send("ping","");
+      const ready=digest==="af8da78b98d038f39d0db00b28ebdfa6a8bac071f751d7df99c4cbcb595a588b"?await send("ready",proof):await send("ping","");
       if (!cancel) {setStatus(ready);setCanSend(ready==="Prêt");}
     })().catch(()=>setStatus("Contrôle indisponible"));
     return ()=>{cancel=true};
   },[]);
   if(!stamp)return null;
-  return <section><h2>Diagnostic Apple sans envoi</h2>
+  return <section><h2>Vérification Apple après diagnostic</h2>
    <p>Empreinte publique de cette session · {stamp}</p>
    <p role="status">{status}</p>
+   <Button disabled={!canSend} onClick={async()=>{
+     const proof=sessionStorage.getItem(slot);
+     if (!canSend || !proof || proof==="used") return;
+     sessionStorage.setItem(slot,"used");
+     setCanSend(false);setStatus("Contrôle en cours");
+     try {setStatus(await send("test",proof))} catch {setStatus("État indéterminé · ne pas renvoyer")}
+   }}>Demander le test unique</Button>
   </section>;
 }

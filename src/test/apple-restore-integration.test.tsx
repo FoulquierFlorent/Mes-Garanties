@@ -187,7 +187,7 @@ for (const tier of ["solo", "famille", "titane"])
       await restore(active);
       expect(f.fetch).toHaveBeenCalledExactlyOnceWith(
         "https://api.storekit.apple.com/inApps/v1/subscriptions/" + orig,
-        expect.objectContaining({ redirect: "error" }),
+        expect.objectContaining({ redirect: "manual" }),
       );
       expect(f.rpc).toHaveBeenCalledTimes(2);
       expect(f.rpc).toHaveBeenNthCalledWith(
@@ -241,6 +241,19 @@ it("ignore le reçu d’un autre client", async () => {
   expect(f.rpc).not.toHaveBeenCalled();
   expect(f.finishTransactions).not.toHaveBeenCalled();
 });
+it.each([301, 302, 303, 307, 308])("refuse la redirection Apple %i sans modifier le foyer", async (status) => {
+  f.fetch.mockResolvedValue(new Response(null, {
+    status,
+    headers: { Location: "https://example.invalid/blocked" },
+  }));
+  await restore(fail);
+  expect(f.fetch).toHaveBeenCalledExactlyOnceWith(
+    "https://api.storekit.apple.com/inApps/v1/subscriptions/" + orig,
+    expect.objectContaining({ redirect: "manual" }),
+  );
+  expect(f.rpc).not.toHaveBeenCalled();
+  expect(f.finishTransactions).not.toHaveBeenCalled();
+});
 it("ne clôture pas après une panne Apple", async () => {
   f.fetch.mockResolvedValue(new Response(null, { status: 503 }));
   await restore(fail);
@@ -281,7 +294,7 @@ it("restaure dans le Sandbox isolé d’un testeur autorisé", async () => {
   await restore(active);
   expect(f.fetch).toHaveBeenCalledExactlyOnceWith(
     "https://api.storekit-sandbox.apple.com/inApps/v1/subscriptions/" + orig,
-    expect.anything(),
+    expect.objectContaining({ redirect: "error" }),
   );
   expect(f.finishTransactions).toHaveBeenCalledTimes(1);
 });

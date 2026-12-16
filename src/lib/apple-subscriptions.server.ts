@@ -221,7 +221,8 @@ export async function verifyAppleSubscription(originalTransactionId: string, use
         Authorization: `Bearer ${await makeAppleBearerToken()}`,
         Accept: "application/json",
       },
-      redirect: "error",
+      // Some production Workers reject "error" before sending. Never follow a redirect.
+      redirect: configured === "Production" ? "manual" : "error",
       signal: AbortSignal.timeout(10_000),
     },
   );
@@ -285,7 +286,7 @@ export async function recordAppleSubscription(
               Authorization: `Bearer ${await makeAppleBearerToken()}`,
               Accept: "application/json",
             },
-            redirect: "error",
+            redirect: subscription.environment === "Production" ? "manual" : "error",
             signal: AbortSignal.timeout(10_000),
           },
         );
@@ -388,4 +389,58 @@ export async function isAppleNotificationToken(value: string | null) {
     difference |= (expected[i] ?? 0) ^ (received[i] ?? 0);
   }
   return difference === 0;
+}
+
+// Temporary check restricted to a single authorized preview session.
+export async function checkDelivery(action: "ready" | "test"): Promise<string> {
+  if (Date.now() >= 1797429580939) return "Test indisponible";
+  if ((process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production") !== "Production" ||
+      process.env["APPLE_STORE_SANDBOX_ENABLED"] === "true" ||
+      process.env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL)
+    return "Environnement incompatible";
+  if (process.env["APPLE_STORE_PURCHASES_ENABLED"] !== "false") return "Arrêt · vérifier le blocage des ventes";
+  if (!await isAppleNotificationToken(process.env["APPLE_STORE_NOTIFICATION_TOKEN"] ?? null))
+    return "Format de la configuration de notification incorrect";
+  let phase = "signature locale";
+  try {
+    const jwt = await makeAppleBearerToken();
+    if (action === "ready") return "Prêt";
+    const url = "https://api.storekit.apple.com/inApps/v1/notifications/test";
+    const headers = {Authorization:"Bearer "+jwt, Accept:"application/json"};
+    phase = "préparation du POST";
+    const post = new Request(url, {method:"POST", headers, redirect:"manual", signal:AbortSignal.timeout(9000)});
+    phase = "connexion au serveur Apple";
+    const r = await fetch(post);
+    if (!r.ok) return "Demande Apple · HTTP "+r.status;
+    phase = "lecture de la référence après acceptation";
+    const receipt = await r.json() as {testNotificationToken?:unknown};
+    const token = receipt.testNotificationToken;
+    if (typeof token!=="string" || token.length<1 || token.length>4096 || token==="." || token==="..")
+      return "Demande acceptée · référence indisponible";
+    const statusUrl = url+"/"+encodeURIComponent(token);
+    let last = "En attente";
+    for (const delay of [1000,2000,3000,4000,6000,8000]) {
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      phase="lecture du statut après acceptation";
+      const status = await fetch(statusUrl, {
+        method:"GET", headers:{...headers,Authorization:"Bearer "+await makeAppleBearerToken()},
+        redirect:"manual",signal:AbortSignal.timeout(5000)
+      });
+      if(!status.ok) {
+        last="Statut Apple · HTTP "+status.status;
+        if(status.status===404 || status.status>=500) continue;
+        break;
+      }
+      const result=await status.json() as {sendAttempts?:{sendAttemptResult?:string}[]};
+      const attempts=result.sendAttempts;
+      if(!Array.isArray(attempts) || !attempts.length) continue;
+      if(attempts.some(a=>a.sendAttemptResult==="SUCCESS")) return "Livraison Apple · SUCCESS";
+      const code=attempts.at(-1)?.sendAttemptResult;
+      last=typeof code==="string" && /^[A-Z_]{1,70}$/.test(code) ? code : "État non reconnu";
+      break;
+    }
+    return "Demande acceptée · "+last;
+  } catch(e) {
+    return "Interruption · "+phase+" · "+(e instanceof TypeError ? "TypeError" : e instanceof DOMException && e.name==="TimeoutError" ? "Délai" : "Autre");
+  }
 }

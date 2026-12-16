@@ -52,6 +52,17 @@ describe("Sign in with Apple account deletion", () => {
     expect(body.get("token_type_hint")).toBe("refresh_token");
   });
 
+  it("rejects a redirect without forwarding the grant", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(null, { status: 307, headers: { Location: "https://example.invalid/blocked" } }),
+    );
+    expect(await revokeAppleSignIn(user, "test-grant", env, request)).toBe("manual");
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "https://appleid.apple.com/auth/token",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+  });
+
   it("does not revoke a grant linked to a different Apple account or application", async () => {
     for (const response of [
       exchangeResponse("other-subject"),

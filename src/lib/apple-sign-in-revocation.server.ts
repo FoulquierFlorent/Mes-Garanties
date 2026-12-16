@@ -38,7 +38,8 @@ export async function revokeAppleSignIn(
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ ...client, ...fields }),
-        redirect: "error",
+        // Never follow redirects with credentials. Both callers reject non-2xx responses.
+        redirect: env["APPLE_STORE_ENVIRONMENT"] === "Sandbox" ? "error" : "manual",
         signal: AbortSignal.timeout(6000),
       });
     // Exchanging first binds the supplied refresh token to the authenticated

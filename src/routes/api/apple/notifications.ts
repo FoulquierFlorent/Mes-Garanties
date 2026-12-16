@@ -31,6 +31,7 @@ export const Route = createFileRoute("/api/apple/notifications")({
 
 // Short-lived maintenance screen for an authenticated Lovable preview only.
 const diagnosticUntil = 1797429580939;
+const diagnosticDigest = "af8da78b98d038f39d0db00b28ebdfa6a8bac071f751d7df99c4cbcb595a588b";
 async function previewOnly(request: Request) {
   const url = new URL(request.url);
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(url.origin));
@@ -53,10 +54,23 @@ function localRedirectTest(): string {
   } catch { return "Arrêt du contrôle local"; }
 }
 
+let started = false;
 async function diagnosticAction(request: Request) {
   const denied=()=>new Response(null,{status:404});
   const stop=(label:string)=>new Response(label,{headers:{"cache-control":"private,no-store","content-type":"text/plain;charset=utf-8"}});
   if (!await previewOnly(request)) return stop("Arrêt · adresse d’aperçu non confirmée");
   if (request.headers.get("origin") !== new URL(request.url).origin) return stop("Arrêt · origine non confirmée");
-  return stop(localRedirectTest());
+  if (request.headers.get("X-MG-Diagnostic")==="ping") return stop("Session non autorisée");
+  if (request.headers.get("content-type")!=="text/plain" || !/^[0-9a-f]{64}$/.test(diagnosticDigest)) return denied();
+  const proof=await request.text();
+  if(!/^[a-f0-9]{64}$/.test(proof)) return denied();
+  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(proof));
+  if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("")!==diagnosticDigest) return denied();
+  const action=request.headers.get("X-MG-Diagnostic");
+  if (started || (action!=="ready" && action!=="test")) return denied();
+  if (localRedirectTest()!=="Mode error refusé par TypeError · mode manual accepté") return stop("Arrêt · diagnostic non confirmé");
+  if (action==="test") started=true;
+  const {checkDelivery}=await import("@/lib/apple-subscriptions.server");
+  const result=await checkDelivery(action);
+  return new Response(result,{headers:{"cache-control":"private,no-store","content-type":"text/plain;charset=utf-8"}});
 }
