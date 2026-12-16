@@ -14,7 +14,7 @@ export const Route = createFileRoute("/cgu")({
     ],
   }),
   component: () => (
-    <LegalPage updatedAt="16 décembre 2026" title="Conditions générales d’utilisation">
+    <LegalPage title="Conditions générales d’utilisation">
       <h2>1. Objet</h2>
       <p>
         Les présentes Conditions Générales d’Utilisation (CGU) encadrent l’accès et l’utilisation de l’application web et mobile{" "}
@@ -28,9 +28,9 @@ export const Route = createFileRoute("/cgu")({
       </p>
       <h2>3. Offres et abonnements</h2>
       <p>
-        L’offre gratuite permet d’enregistrer cinq objets. Retrouvez les formules Solo, Famille et Titane Pro sur la page{" "}
-        <Link to="/tarifs" className="underline">Tarifs</Link>. Quand la souscription est ouverte dans l’application iOS, Apple gère le paiement et le renouvellement. Le site ne facture aucun abonnement. Consultez les{" "}
-        <Link to="/cgv" className="underline">conditions générales de vente des abonnements Apple</Link> avant de confirmer votre choix.
+        Mes garanties propose une offre Gratuite limitée à 5 objets et présente les futures offres payantes (Solo, Famille et Titane) sur la page{" "}
+        <Link to="/tarifs" className="underline">Tarifs</Link>. À la date des présentes CGU, aucun système de paiement en ligne n’est encore actif.
+        Des Conditions Générales de Vente (CGV) détaillant les modalités de paiement, de renouvellement, de résiliation, le droit de rétractation et la médiation de la consommation seront publiées avant toute activation d’abonnement payant.
       </p>
       <h2>4. Contenus de l’utilisateur</h2>
       <p>
@@ -45,7 +45,7 @@ export const Route = createFileRoute("/cgu")({
       <h2>6. Modification et résiliation</h2>
       <p>
         L’éditeur peut faire évoluer les présentes CGU pour tenir compte des évolutions légales ou fonctionnelles. L’utilisateur peut supprimer son compte à tout moment depuis la rubrique Foyer ou via la page{" "}
-        <Link to="/suppression-compte" className="underline">Suppression de compte</Link>. Pour arrêter le renouvellement, résiliez aussi votre abonnement dans les réglages de votre compte Apple.
+        <Link to="/suppression-compte" className="underline">Suppression de compte</Link>.
       </p>
       <h2>7. Droit applicable</h2>
       <p>

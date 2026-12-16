@@ -14,7 +14,6 @@ import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/
 import { Route as AideRouteImport } from './routes/aide'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as CguRouteImport } from './routes/cgu'
-import { Route as CgvRouteImport } from './routes/cgv'
 import { Route as ConfidentialiteRouteImport } from './routes/confidentialite'
 import { Route as MentionsLegalesRouteImport } from './routes/mentions-legales'
 import { Route as SuppressionCompteRouteImport } from './routes/suppression-compte'
@@ -55,11 +54,6 @@ const AuthRoute = AuthRouteImport.update({
 const CguRoute = CguRouteImport.update({
   id: '/cgu',
   path: '/cgu',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CgvRoute = CgvRouteImport.update({
-  id: '/cgv',
-  path: '/cgv',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ConfidentialiteRoute = ConfidentialiteRouteImport.update({
@@ -157,7 +151,6 @@ export interface FileRoutesByFullPath {
   '/aide': typeof AideRoute
   '/auth': typeof AuthRoute
   '/cgu': typeof CguRoute
-  '/cgv': typeof CgvRoute
   '/confidentialite': typeof ConfidentialiteRoute
   '/mentions-legales': typeof MentionsLegalesRoute
   '/suppression-compte': typeof SuppressionCompteRoute
@@ -181,7 +174,6 @@ export interface FileRoutesByTo {
   '/aide': typeof AideRoute
   '/auth': typeof AuthRoute
   '/cgu': typeof CguRoute
-  '/cgv': typeof CgvRoute
   '/confidentialite': typeof ConfidentialiteRoute
   '/mentions-legales': typeof MentionsLegalesRoute
   '/suppression-compte': typeof SuppressionCompteRoute
@@ -207,7 +199,6 @@ export interface FileRoutesById {
   '/aide': typeof AideRoute
   '/auth': typeof AuthRoute
   '/cgu': typeof CguRoute
-  '/cgv': typeof CgvRoute
   '/confidentialite': typeof ConfidentialiteRoute
   '/mentions-legales': typeof MentionsLegalesRoute
   '/suppression-compte': typeof SuppressionCompteRoute
@@ -233,7 +224,6 @@ export interface FileRouteTypes {
     | '/aide'
     | '/auth'
     | '/cgu'
-    | '/cgv'
     | '/confidentialite'
     | '/mentions-legales'
     | '/suppression-compte'
@@ -257,7 +247,6 @@ export interface FileRouteTypes {
     | '/aide'
     | '/auth'
     | '/cgu'
-    | '/cgv'
     | '/confidentialite'
     | '/mentions-legales'
     | '/suppression-compte'
@@ -282,7 +271,6 @@ export interface FileRouteTypes {
     | '/aide'
     | '/auth'
     | '/cgu'
-    | '/cgv'
     | '/confidentialite'
     | '/mentions-legales'
     | '/suppression-compte'
@@ -308,7 +296,6 @@ export interface RootRouteChildren {
   AideRoute: typeof AideRoute
   AuthRoute: typeof AuthRoute
   CguRoute: typeof CguRoute
-  CgvRoute: typeof CgvRoute
   ConfidentialiteRoute: typeof ConfidentialiteRoute
   MentionsLegalesRoute: typeof MentionsLegalesRoute
   SuppressionCompteRoute: typeof SuppressionCompteRoute
@@ -356,13 +343,6 @@ declare module '@tanstack/react-router' {
       path: '/cgu'
       fullPath: '/cgu'
       preLoaderRoute: typeof CguRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/cgv': {
-      id: '/cgv'
-      path: '/cgv'
-      fullPath: '/cgv'
-      preLoaderRoute: typeof CgvRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/confidentialite': {
@@ -516,7 +496,6 @@ const rootRouteChildren: RootRouteChildren = {
   AideRoute: AideRoute,
   AuthRoute: AuthRoute,
   CguRoute: CguRoute,
-  CgvRoute: CgvRoute,
   ConfidentialiteRoute: ConfidentialiteRoute,
   MentionsLegalesRoute: MentionsLegalesRoute,
   SuppressionCompteRoute: SuppressionCompteRoute,

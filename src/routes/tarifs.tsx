@@ -327,13 +327,6 @@ function Tarifs() {
             : "Le compte Gratuit peut être créé sur le site. Les achats d’abonnement se font dans l’application mobile lorsque la formule est disponible dans votre boutique."}
       </p>
 
-      {store !== "google" && (
-        <p className="mt-4 text-sm">
-          <Link to="/cgv" className="underline">Conditions de vente Apple</Link>
-          {" · "}
-          <a className="underline" href="https://apps.apple.com/account/subscriptions">Gérer ou résilier mon abonnement Apple</a>
-        </p>
-      )}
       {!restoreOnly && <PeriodToggle period={period} onChange={setPeriod} native={native} />}
       {native && (
         <div className="mt-4 space-y-2">

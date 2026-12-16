@@ -147,11 +147,3 @@ it("présente les six prix StoreKit avec les liens contractuels quand les souscr
   }
   expect(stubs.purchase).not.toHaveBeenCalled();
 });
-
-it.each(["web", "ios"])("donne accès aux CGV et à la résiliation sur %s sans achat", async (platform) => {
-  stubs.platform.mockReturnValue(platform);
-  render(<Page />);
-  expect(screen.getByRole("link", { name: "Conditions de vente Apple" })).toHaveAttribute("href", "/cgv");
-  expect(screen.getByRole("link", { name: /Gérer ou résilier/ })).toHaveAttribute("href", "https://apps.apple.com/account/subscriptions");
-  expect(stubs.purchase).not.toHaveBeenCalled();
-});
