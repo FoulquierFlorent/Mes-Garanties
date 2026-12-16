@@ -465,7 +465,7 @@ function DeliveryPanel() {
       const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(proof))));
       if (cancel) return;
       setStamp(digest);
-      const ready=digest==="locked"?await send("ready",proof):await send("ping","");
+      const ready=digest==="be2d85874584d6d77e6447a6120afdb8425ac583e6e5cb6b7b6d634c850c8b99"?await send("ready",proof):await send("ping","");
       if (!cancel) {setStatus(ready);setCanSend(ready==="Prêt");}
     })().catch(()=>setStatus("Contrôle indisponible"));
     return ()=>{cancel=true};

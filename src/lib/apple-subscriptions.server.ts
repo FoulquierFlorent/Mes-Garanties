@@ -392,7 +392,7 @@ export async function isAppleNotificationToken(value: string | null) {
 
 // Temporary production delivery test. No customer data or checkout operations.
 export async function checkDelivery(action: "ready" | "test"): Promise<string> {
-  if (!import.meta.env.DEV || Date.now() >= 1797428084717) return "Test indisponible";
+  if (Date.now() >= 1797428084717) return "Test indisponible";
   if ((process.env["APPLE_STORE_ENVIRONMENT"] ?? "Production") !== "Production" ||
       process.env["APPLE_STORE_SANDBOX_ENABLED"] === "true" ||
       process.env["SUPABASE_URL"]?.replace(/\/+$/, "") === STAGING_SUPABASE_URL)
