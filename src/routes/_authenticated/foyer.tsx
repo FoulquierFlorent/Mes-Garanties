@@ -7,7 +7,7 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { householdQuery, itemsQuery, todayISO } from "@/lib/items";
+import { householdQuery, itemsQuery, removeHouseholdMembership, todayISO } from "@/lib/items";
 import { itemWarranties, status } from "@/lib/warranty";
 import { Bell, Check, Copy, CreditCard, LifeBuoy, KeyRound, Lock, Palette, Share2, Users } from "lucide-react";
 import { StatTile, SettingRow } from "@/components/HouseholdUi";
@@ -31,19 +31,30 @@ export const Route = createFileRoute("/_authenticated/foyer")({
 });
 
 function FoyerPage() {
-  const { data: h } = useSuspenseQuery(householdQuery);
+  const { data: h, isFetching, isRefetchError } = useSuspenseQuery(householdQuery);
   const { data: items } = useSuspenseQuery(itemsQuery);
   const qc = useQueryClient();
   const [name, setName] = useState("Maison");
   const [code, setCode] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const me = useUserId();
   const receiptAiConsent = useReceiptAiConsent();
   const mine = h?.members.find((m) => m.user_id === me);
+  const isOwner = !!mine && h?.created_by === mine.user_id;
+  const canManage = isOwner && !isFetching && !isRefetchError;
   const [myName, setMyName] = useState("");
   useEffect(() => { setMyName(mine?.display_name ?? ""); }, [mine?.display_name, me]);
   const refresh = () => { qc.invalidateQueries({ queryKey: ["household"] }); qc.invalidateQueries({ queryKey: ["items"] }); };
+
+  function refreshMembership() {
+    // Hide the previous code even if the request lost its response after the commit.
+    setShowCode(false);
+    if (h) void qc.resetQueries({ queryKey: ["household-invitations", h.id] });
+    refresh();
+  }
 
   async function saveName() {
     if (!h) return;
@@ -68,17 +79,48 @@ function FoyerPage() {
     toast.success("Foyer créé"); refresh();
   }
   async function join() {
-    const { error } = await supabase.rpc("join_household", { _code: code });
-    if (error) { toast.error("Code invalide"); return; }
-    toast.success("Vous avez rejoint le foyer"); refresh();
+    if (!code.trim() || joining) return;
+    setJoining(true);
+    try {
+      // Ne jamais revenir à l’ancienne procédure, qui transférait les objets privés.
+      const { data, error } = await supabase.rpc("join_household_private", { _code: code.trim().toUpperCase() });
+      if (error?.code === "PGRST202") {
+        toast.error("Le partage sécurisé est temporairement indisponible.");
+        return;
+      }
+      if (error || !data) {
+        toast.error("Adhésion non confirmée. Vérifiez le code avec le propriétaire.");
+        return;
+      }
+      setCode("");
+      toast.success("Vous avez rejoint le foyer");
+      refresh();
+    } catch {
+      toast.error("Adhésion non confirmée. Vérifiez votre foyer avant de réessayer.");
+    } finally {
+      setJoining(false);
+    }
   }
 
   async function leave() {
-    const { data, error: authError } = await supabase.auth.getUser();
-    if (authError || !data.user || !h) { toast.error("Impossible de vérifier votre compte."); return; }
-    const { error } = await supabase.from("household_members").delete().eq("household_id", h.id).eq("user_id", data.user.id);
-    if (error) { toast.error("Impossible de quitter le foyer."); return; }
-    refresh();
+    if (leaving || !h || !mine || isOwner || h.members.length < 2) return;
+    setLeaving(true);
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (error || data.user?.id !== mine.user_id) throw new Error("user_changed");
+      await removeHouseholdMembership(h.id, mine.user_id);
+      toast.success("Vous avez quitté le foyer.");
+    } catch {
+      toast.error("Départ non confirmé. Vérifiez votre foyer.");
+    } finally {
+      setLeaving(false);
+      setOpen(null);
+      // Do not retain shared documents and lists locally after leaving.
+      qc.removeQueries({ type: "inactive", predicate: ({ queryKey }) =>
+        ["maintenance", "receipts", "item-photos", "item-photo-names", "item-thumbnail"].includes(String(queryKey[0])) });
+      void qc.resetQueries({ queryKey: ["items"] });
+      void qc.resetQueries({ queryKey: ["household"] });
+    }
   }
 
   if (h) {
@@ -98,11 +140,11 @@ function FoyerPage() {
             <h1 className="truncate text-4xl sm:text-5xl">{h.name}</h1>
             <p className="mt-1 text-sm text-muted-foreground">{h.members.length} membre{h.members.length > 1 ? "s" : ""}</p>
           </div>
-          <Button variant="outline" className="h-11" aria-expanded={showCode} onClick={() => setShowCode(!showCode)}><KeyRound />Code</Button>
+          {canManage && <Button variant="outline" className="h-11" aria-expanded={showCode} onClick={() => setShowCode(!showCode)}><KeyRound />Code</Button>}
         </header>
-        {showCode && (
+        {canManage && showCode && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
-            <p className="mr-auto font-serif text-3xl tracking-[0.2em] text-accent" aria-label={`Code d'invitation ${h.invite_code}`}>{h.invite_code}</p>
+            <p className="mr-auto break-all font-mono text-lg tracking-[0.08em] text-accent" aria-label={`Code d'invitation ${h.invite_code}`}>{h.invite_code}</p>
             <Button variant="outline" className="h-11" onClick={async () => { try { await navigator.clipboard.writeText(h.invite_code); toast.success("Code copié"); } catch { toast.error("Impossible de copier le code."); } }}><Copy />Copier</Button>
             <Button className="h-11" onClick={share}><Share2 />Partager</Button>
           </div>
@@ -120,7 +162,7 @@ function FoyerPage() {
           {h.members.map((m) => {
             const frame = memberFrameColor(m.color, m.user_id);
             const n = m.display_name?.trim() || "Membre";
-            const count = items.filter((i) => i.user_id === m.user_id).length;
+            const count = hItems.filter((i) => i.user_id === m.user_id).length;
             const isMe = m.user_id === me;
             return (
               <li key={m.user_id}>
@@ -138,17 +180,17 @@ function FoyerPage() {
 
         <h2 className="mt-7 text-2xl">Paramètres</h2>
         <div className="mt-3 overflow-hidden rounded-xl border bg-card">
-          <SettingRow icon={<Users />} title="Gérer les membres" hint={h.plan === "famille" ? "Invitations et retrait" : "Retrait d'un membre"} open={open === "members"} onToggle={() => toggle("members")}>
-            {h.plan === "famille" && <FamilyInvitations householdId={h.id} plan={h.plan} />}
-            {h.members.filter((m) => m.user_id !== me).length ? (
+          {canManage && <SettingRow icon={<Users />} title="Gérer les membres" hint={h.plan === "famille" ? "Invitations et retrait" : "Retrait d'un membre"} open={open === "members"} onToggle={() => toggle("members")}>
+            <FamilyInvitations householdId={h.id} plan={h.plan} />
+            {h.members.some((m) => m.user_id !== h.created_by) ? (
               <ul className="mt-3 divide-y rounded-lg border">
-                {h.members.filter((m) => m.user_id !== me).map((m) => {
+                {h.members.filter((m) => m.user_id !== h.created_by).map((m) => {
                   const n = m.display_name?.trim() || "Membre";
-                  return <li key={m.user_id} className="flex items-center justify-between gap-2 px-3 py-1"><span className="truncate text-sm">{n}</span><RemoveMember householdId={h.id} userId={m.user_id} name={n} plan={h.plan} onRemoved={refresh} /></li>;
+                  return <li key={m.user_id} className="flex items-center justify-between gap-2 px-3 py-1"><span className="truncate text-sm">{n}</span><RemoveMember householdId={h.id} userId={m.user_id} name={n} onSettled={refreshMembership} /></li>;
                 })}
               </ul>
             ) : <p className="mt-2 text-sm text-muted-foreground">Vous êtes le seul membre pour l'instant. Partagez le code pour inviter quelqu'un.</p>}
-          </SettingRow>
+          </SettingRow>}
           {mine && (
             <SettingRow icon={<Bell />} title="Alertes de garantie" hint="Rappel par e-mail avant l'échéance" open={open === "alerts"} onToggle={() => toggle("alerts")}>
               <EmailAlertPreferences householdId={h.id} userId={mine.user_id} />
@@ -199,11 +241,14 @@ function FoyerPage() {
 
         <h2 className="mt-7 text-sm font-semibold uppercase tracking-wider text-destructive">Zone sensible</h2>
         <div className="mt-2 space-y-4 rounded-xl border border-destructive/30 bg-card p-4">
-          <section>
+          {mine && !isOwner && h.members.length === 1 && (
+            <p className="text-sm">Vous êtes le dernier membre. Contactez l’assistance avant de quitter ce foyer pour conserver l’accès aux objets.</p>
+          )}
+          {mine && h.created_by && !isOwner && h.members.length > 1 && <section>
             <h3 className="font-sans text-sm font-medium">Quitter le foyer</h3>
             <p className="mt-1 text-sm text-muted-foreground">Vous ne verrez plus les objets partagés de « {h.name} ».</p>
             <AlertDialog>
-              <AlertDialogTrigger asChild><Button variant="outline" className="mt-3 h-11 border-destructive/50 text-destructive">Quitter le foyer</Button></AlertDialogTrigger>
+              <AlertDialogTrigger asChild><Button variant="outline" disabled={leaving} className="mt-3 h-11 border-destructive/50 text-destructive">Quitter le foyer</Button></AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
                   <AlertDialogTitle>Quitter « {h.name} » ?</AlertDialogTitle>
@@ -211,12 +256,12 @@ function FoyerPage() {
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>Annuler</AlertDialogCancel>
-                  <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={leave}>Quitter le foyer</AlertDialogAction>
+                  <AlertDialogAction disabled={leaving} className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={leave}>Quitter le foyer</AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
-          </section>
-          <div className="border-t pt-4">
+          </section>}
+          <div className={!isOwner ? "border-t pt-4" : undefined}>
             <DeleteAccount sharedItems={h.members.length > 1 ? items.filter((i) => i.user_id === me && i.household_id === h.id).length : 0} />
           </div>
         </div>
@@ -237,12 +282,16 @@ function FoyerPage() {
       <div className="mt-8 space-y-3 rounded-lg border bg-card p-6">
         <Label>Nom du foyer</Label>
         <Input value={name} onChange={(e) => setName(e.target.value)} />
+        {items.some((item) => item.household_id === null) && (
+          <p className="text-sm text-muted-foreground">Créer votre propre foyer y déplacera vos objets personnels et leurs justificatifs. Les personnes que vous inviterez pourront les consulter et les modifier.</p>
+        )}
         <Button className="w-full" onClick={create}>Créer mon foyer</Button>
       </div>
       <div className="mt-6 space-y-3 rounded-lg border bg-card p-6">
-        <Label>Rejoindre avec un code</Label>
-        <Input placeholder="AB12CD" value={code} onChange={(e) => setCode(e.target.value)} />
-        <Button variant="outline" className="w-full" onClick={join}>Rejoindre</Button>
+        <Label htmlFor="household-code">Rejoindre avec un code</Label>
+        <Input id="household-code" disabled={joining} placeholder="Code du foyer" autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
+        <p className="text-sm text-muted-foreground">Vos objets personnels et leurs justificatifs resteront privés. Les nouveaux objets ajoutés au foyer seront visibles par ses membres.</p>
+        <Button variant="outline" className="w-full" disabled={joining || !code.trim()} onClick={join}>{joining ? "Connexion…" : "Rejoindre le foyer"}</Button>
       </div>
       <DeleteAccount sharedItems={0} />
       <section className="mt-7 border-t pt-5">

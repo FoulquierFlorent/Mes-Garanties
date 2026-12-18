@@ -8,10 +8,10 @@ import { buildInventoryCsv } from "@/lib/inventory-csv";
 import { saveOrShareBlob } from "@/lib/authenticated-download";
 import { QUICK_FILTERS, applyQuickFilter, protectedValue, sortByDeadline, type QuickFilter } from "@/lib/deadlines";
 import { toast } from "sonner";
-import { Plus, Trash2, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "lucide-react";
+import { Plus, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "lucide-react";
 import { isArchived, matchesSearch } from "@/lib/deadlines";
 import { supabase } from "@/integrations/supabase/client";
-import { deleteItemWithFiles } from "@/lib/item-deletion";
+import { DeleteItem } from "@/components/DeleteItem";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
 import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -410,22 +410,8 @@ function AppPage() {
   const items = sortDeadline ? sortByDeadline(filtered, today0) : filtered;
   const value = protectedValue(allItems, today0);
   const usedCats = [...CATEGORIES.filter((c) => allItems.some((i) => i.category === c)), ...Array.from(new Set(allItems.map((i) => i.category))).filter((c) => !CATEGORIES.includes(c))];
-  const qc = useQueryClient();
   const today = todayISO();
   const firstYearItems = items.filter((i) => firstYearReminder(i.purchase_date) === today);
-  const del = async (id: string) => {
-    const res = await deleteItemWithFiles(id);
-    if (!res.deleted) {
-      toast.error("Impossible de supprimer cet objet.");
-      return;
-    }
-    if (res.fileCleanupWarning) {
-      toast.message("Objet supprimé. Certains fichiers n’ont pas pu être nettoyés immédiatement.");
-    } else {
-      toast.success("Objet et fichiers associés supprimés");
-    }
-    qc.invalidateQueries({ queryKey: ["items"] });
-  };
   const upcoming = items.flatMap((i) => {
     return itemWarranties(i).flatMap((w) => (i.alerts as AlertKey[]).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
       .filter((x) => x.date <= today && x.end >= today);
@@ -439,15 +425,15 @@ function AppPage() {
                 <div className="flex items-start gap-3">
                   <ItemThumbnail itemId={i.id} category={i.category} />
                   <div className="min-w-0 flex-1">
-                    <Link to="/objet/$id" params={{ id: i.id }} className="font-medium hover:text-accent">{i.name} {i.brand && <span className="text-muted-foreground font-normal">· {i.brand}</span>}</Link>
+                    <Link to="/objet/$id" params={{ id: i.id }} className="font-medium [overflow-wrap:anywhere] hover:text-accent">{i.name} {i.brand && <span className="text-muted-foreground font-normal">· {i.brand}</span>}</Link>
                     {i.return_status !== "none" && <p className="text-xs text-warning">Retour : {RETURN_LABELS[i.return_status] ?? i.return_status}</p>}
-                    <p className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-accent">{i.category}
+                    <p className="flex flex-wrap items-center gap-1.5 text-xs uppercase tracking-wider [overflow-wrap:anywhere] text-accent">{i.category}
                       {i.price != null && <span className="ml-2 normal-case tracking-normal text-muted-foreground">· {formatPrice(i.price)}</span>}
                       {household && me && i.user_id !== me && <span className="ml-2 normal-case tracking-normal text-muted-foreground">· ajouté par {household.members.find((m) => m.user_id === i.user_id)?.display_name?.trim() || "un membre"}</span>}
                     </p>
                   </div>
                   {(() => { const c = itemCoverage(i, today); return c.status && <StatusBadge value={c.status} />; })()}
-                  <Button variant="ghost" size="icon" aria-label="Supprimer" onClick={() => del(i.id)}><Trash2 className="h-4 w-4" /></Button>
+                  <DeleteItem itemId={i.id} name={i.name} shared={i.household_id !== null} />
                 </div>
                 <div className="mt-2 space-y-1 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2">
                   {itemWarranties(i).map((w) => {

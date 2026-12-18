@@ -80,7 +80,7 @@ function findDate(text: string): string | undefined {
       const iso = [String(year), String(month).padStart(2, "0"), String(day).padStart(2, "0")].join("-");
       if (new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10) === iso) candidates.push({ value: iso, score });
     }
-    const matches = line.matchAll(/(?<![\w/-])(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2}))(?![\w/-])/g);
+    const matches = line.matchAll(/(?:^|[^\w/-])(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2}))(?![\w/-])/g);
     for (const m of matches) {
       let year = Number(m[1] ?? m[6]);
       if (year < 100) year += 2000;
@@ -100,7 +100,7 @@ function findDate(text: string): string | undefined {
 /** Ligne qui annonce un numéro : facture, commande, ticket… */
 const ORDER_KEYWORD = /facture|commande|ticket|order|invoice|re[çc]episs?/i;
 /** Numéro collé derrière son libellé ("n° 004512", "n FA-2025-0187", "ref 45218"). */
-const ORDER_LABELED = /\b(?:n[°ºo#]?|num[ée]ro|no|ref[ée]rence|ref)\s*[:#]?\s*([A-Z0-9][A-Z0-9\-\/]{2,24})/i;
+const ORDER_LABELED = /\b(?:n[°ºo#]?|num[ée]ro|no|ref[ée]rence|ref)\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/]{2,24})/i;
 
 /** Une référence contient un chiffre et n'est pas une date. */
 function isReference(v: string) {
@@ -116,9 +116,9 @@ function referenceCandidates(line: string): string[] {
   const out: string[] = [];
   const labeled = line.match(ORDER_LABELED);
   if (labeled?.[1]) out.push(labeled[1]);
-  for (const raw of line.match(/[A-Za-z0-9][A-Za-z0-9\-\/_.]{2,24}/g) ?? []) {
-    const v = raw.replace(/[.\-\/_]+$/, "");
-    if (v.length >= 3 && (/[A-Za-z]/.test(v) || /[-\/]/.test(v))) out.push(v);
+  for (const raw of line.match(/[A-Za-z0-9][A-Za-z0-9\-/_.]{2,24}/g) ?? []) {
+    const v = raw.replace(/[.\-/_]+$/, "");
+    if (v.length >= 3 && (/[A-Za-z]/.test(v) || /[-/]/.test(v))) out.push(v);
   }
   return [...new Set(out)].filter(isReference);
 }
@@ -169,19 +169,45 @@ export function findOrderNumber(text: string): string | undefined {
   return undefined;
 }
 
+// Ne retirer les espaces de groupement que dans un montant complet. Les PDF et
+// Intl fr-FR emploient notamment l'espace fine insécable (U+202F).
+const RECEIPT_AMOUNT =
+  /(?:^|[^\w.,/-])((?:\d{1,3}(?:[ .\u00a0\u202f\u2009]\d{3})+|\d+)[,.]\d{2})(?!\d|[.,/]\d)/g;
+function decimalAmount(value: string) {
+  return value.slice(0, -3).replace(/[ .\u00a0\u202f\u2009]/g, "") + "." + value.slice(-2);
+}
+
+function pricedProduct(line: string) {
+  const amounts = [...line.matchAll(RECEIPT_AMOUNT)];
+  const match = amounts[0];
+  if (!match?.[1] || amounts.length !== 1 || !/^\s/.test(match[0])) return;
+  // Sur une ligne d’article, « iPhone 15 999,00 € » est ambigu. Le total
+  // explicitement libellé reste lisible même avec des espaces ordinaires.
+  if (match[1].includes(" ")) return;
+  const suffix = line.slice(match.index + match[0].length).trim();
+  if (suffix && !/^(?:€|eur(?:os)?)$/i.test(suffix)) return;
+  return { name: line.slice(0, match.index).trim(), price: decimalAmount(match[1]) };
+}
+
 /** Montant total du ticket ("TOTAL 349,99 €", "Net à payer : 1 299,00"). */
 export function findTotal(text: string): string | undefined {
   const candidates: { value: string; score: number }[] = [];
   const lines = text.split(/\r?\n/);
-  const amounts = (line: string) => [...line.matchAll(/(\d{1,3}(?:[ \u00a0.]\d{3})*|\d+)[,.](\d{2})(?!\d)/g)].map(m => m[1]!.replace(/[ \u00a0.]/g, "") + "." + m[2]);
+  const amounts = (line: string) =>
+    [...line.replace(/\b(EUR|total)(?=\d)/gi, "$1 ").matchAll(RECEIPT_AMOUNT)].flatMap((m) =>
+      m[1] ? [decimalAmount(m[1])] : [],
+    );
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "", n = fold(line);
     if (!/total|net\s*a\s*payer|montant|a\s*payer/i.test(n) || /sous[- ]?total|ecopart|eco-participation|frais de port|livraison|remise|reduction/i.test(n)) continue;
+    if (/[$£¥]|\b(?:USD|GBP|CHF|CAD|JPY|CNY|AUD)(?![a-z])|(?:^|[\s:=])[-−]\s*\d/i.test(line)) continue;
     const explicit = /total\s*(?:general\s*)?t\.?t\.?c\.?|net\s*a\s*payer|montant\s*ttc|total\s*a\s*payer/i.test(n);
     const afterLabel = line.match(/(?:total\s*ttc|net\s*[àa]\s*payer|montant\s*ttc|total\s*[àa]\s*payer)\s*[:=]?\s*(.*)$/i)?.[1];
     let values = amounts(afterLabel ?? line);
     // A total label followed by an isolated amount on the next line is common in PDFs.
-    if (!values.length && explicit && /^\s*[\d ., ]+(?:€|EUR)?\s*$/i.test(lines[i + 1] ?? "")) values = amounts(lines[i + 1] ?? "");
+    const next = lines[i + 1] ?? "";
+    if (!values.length && explicit && /^\s*[\d .,\u00a0\u202f\u2009]+\s*(?:€|EUR)?\s*$/i.test(next))
+      values = amounts(next);
     if (values.length !== 1 || (!explicit && /\btva\b|\bht\b/.test(n))) continue;
     const value = values[0];
     if (value && Number(value) > 0) candidates.push({value, score: explicit ? 3 : /total/i.test(n) ? 2 : 1});
@@ -218,9 +244,8 @@ export function isReceiptProductName(line: string): boolean {
 
 /** Clean price suffixes without deleting product model numbers. */
 function cleanLine(line: string) {
-  return line.replace(/[*#=]/g, " ")
-    .replace(/\s+\d[\d \u00a0]*[,.]\d{2}\s*(?:eur(?:os)?|€)?\s*$/i, "")
-    .replace(/\s{2,}/g, " ").trim();
+  const clean = line.replace(/[*#=]/g, " ");
+  return (pricedProduct(clean)?.name ?? clean).replace(/\s{2,}/g, " ").trim();
 }
 
 /** Only labelled fields; never treat an invoice or payment number as a product reference. */
@@ -425,11 +450,9 @@ export function parseReceiptItems(text: string): ScanFields[] {
   for (const raw of text.split(/\r?\n/).map(line => line.trim())) {
     if (!isReceiptProductName(raw)) continue;
     // Do not mistake product codes, multiple monetary columns, or group totals for a unit price.
-    const amounts = [...raw.matchAll(/(?:^|\s)(\d+(?:[ \u00a0]\d{3})*[,.]\d{2})(?=\s|€|$)/g)];
-    if (amounts.length !== 1) continue;
-    const match = raw.match(/^(.+?)\s+(\d+(?:[ \u00a0]\d{3})*[,.]\d{2})\s*(?:€|EUR)?$/i);
-    if (!match?.[1] || !match[2]) continue;
-    let name = match[1].trim();
+    const product = pricedProduct(raw);
+    if (!product) continue;
+    let name = product.name;
     const quantity = name.match(/^(\d+)\s*[x×]\s*/i);
     if (quantity && Number(quantity[1]) !== 1) continue;
     if (quantity) name = name.slice(quantity[0].length).trim();
@@ -438,7 +461,7 @@ export function parseReceiptItems(text: string): ScanFields[] {
     const category = inferProductCategory(name);
     if (!category) continue;
     const row = parseReceipt(name);
-    const price = Number(match[2].replace(/[ \u00a0]/g, "").replace(",", "."));
+    const price = Number(product.price);
     if (!Number.isFinite(price) || price <= 0 || price >= 1_000_000) continue;
     const key = fold(name).replace(/\s+/g, " ");
     if (items.has(key)) { ambiguous.add(key); continue; }
