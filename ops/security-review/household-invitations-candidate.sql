@@ -115,6 +115,37 @@ DROP TRIGGER IF EXISTS guard_invitation_direct_update ON public.household_invita
 CREATE TRIGGER guard_invitation_direct_update BEFORE UPDATE ON public.household_invitations
 FOR EACH ROW EXECUTE FUNCTION public.guard_invitation_direct_update();
 
+-- Restrict invitation creation to the owner and server-generated security fields.
+REVOKE INSERT ON public.household_invitations FROM authenticated;
+GRANT INSERT (household_id, email, invited_by, last_sent_at) ON public.household_invitations TO authenticated;
+DROP POLICY IF EXISTS "family create invitations" ON public.household_invitations;
+CREATE POLICY "family create invitations" ON public.household_invitations FOR INSERT TO authenticated
+WITH CHECK (invited_by = auth.uid() AND status = 'pending' AND accepted_by IS NULL
+ AND EXISTS (SELECT 1 FROM public.households h WHERE h.id = household_id
+ AND h.created_by = auth.uid() AND h.plan = 'famille'));
+CREATE OR REPLACE FUNCTION public.guard_invitation_creation()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $
+BEGIN
+ IF current_user = 'authenticated' THEN
+   NEW.email := lower(trim(NEW.email));
+   IF length(NEW.email) > 254 OR NEW.email !~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+-- Remaining review: direct household update grants, owner departure/account deletion,
+-- code input length and owner-only invitation creation.
+ THEN
+     RAISE EXCEPTION 'invalid_invitation_email';
+   END IF;
+   NEW.token := gen_random_uuid();
+   NEW.status := 'pending';
+   NEW.accepted_by := NULL;
+   NEW.created_at := clock_timestamp();
+   NEW.expires_at := NEW.created_at + interval '7 days';
+   NEW.last_sent_at := NULL;
+ END IF;
+ RETURN NEW;
+END $;
+DROP TRIGGER IF EXISTS guard_invitation_creation ON public.household_invitations;
+CREATE TRIGGER guard_invitation_creation BEFORE INSERT ON public.household_invitations
+FOR EACH ROW EXECUTE FUNCTION public.guard_invitation_creation();
+
 COMMIT;
 -- Remaining review: direct household update grants, owner departure/account deletion,
 -- code input length and owner-only invitation creation.
