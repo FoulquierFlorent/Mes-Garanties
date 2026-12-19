@@ -45,6 +45,44 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.join_household(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_household(text) TO authenticated;
+-- Serialize token acceptance with household removal and invitation revocation.
+CREATE OR REPLACE FUNCTION public.accept_household_invitation(_token uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $
+DECLARE invitation public.household_invitations%ROWTYPE;
+DECLARE hid uuid;
+DECLARE verified_email text;
+BEGIN
+ IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated'; END IF;
+ SELECT email INTO verified_email FROM auth.users
+ WHERE id = auth.uid() AND email_confirmed_at IS NOT NULL;
+ IF verified_email IS NULL OR trim(verified_email) = '' THEN
+   RAISE EXCEPTION 'email_not_verified';
+ END IF;
+ SELECT household_id INTO hid FROM public.household_invitations WHERE token = _token;
+ IF hid IS NULL THEN RAISE EXCEPTION 'invitation_invalide'; END IF;
+ PERFORM 1 FROM public.households WHERE id = hid AND plan = 'famille' FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'invitation_invalide'; END IF;
+ SELECT * INTO invitation FROM public.household_invitations
+ WHERE token = _token AND household_id = hid AND status = 'pending'
+ AND expires_at > clock_timestamp() FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'invitation_invalide'; END IF;
+ IF lower(trim(invitation.email)) <> lower(trim(verified_email)) THEN
+   RAISE EXCEPTION 'email_different';
+ END IF;
+ IF NOT public.is_household_member(hid, invitation.invited_by) THEN
+   RAISE EXCEPTION 'invitation_invalide';
+ END IF;
+ INSERT INTO public.household_members(household_id,user_id,email,display_name)
+ VALUES (hid,auth.uid(),verified_email,split_part(verified_email,'@',1))
+ ON CONFLICT DO NOTHING;
+ UPDATE public.items SET household_id = hid WHERE user_id = auth.uid() AND household_id IS NULL;
+ UPDATE public.household_invitations SET status = 'accepted', accepted_by = auth.uid()
+ WHERE id = invitation.id;
+ RETURN hid;
+END $;
+REVOKE ALL ON FUNCTION public.accept_household_invitation(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.accept_household_invitation(uuid) TO authenticated;
+
 COMMIT;
 -- Remaining review: direct household update grants, owner departure/account deletion,
--- invitation-token acceptance locking, code input length and owner-only invitation creation.
+-- code input length and owner-only invitation creation.
