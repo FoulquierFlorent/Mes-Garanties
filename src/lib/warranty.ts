@@ -129,6 +129,13 @@ export function status(endDate: string, today: string): Status {
   return "active";
 }
 
+/** Statut tenant compte du début contractuel, sans modifier les échéances. */
+export function warrantyStatus(item: WarrantyItem, warranty: Warranty, today: string): Status | "upcoming" {
+  const start = warrantyDetail(item, warranty.key).start_date || item.purchase_date;
+  if (daysLeft(start, today) > 0) return "upcoming";
+  return status(warranty.end, today);
+}
+
 export type AlertMode = "standard" | "renforcees" | "personnalisees" | "aucune";
 export const ALERT_PRESETS: Record<"standard" | "renforcees" | "aucune", AlertKey[]> = {
   standard: ["1m", "1w"],
