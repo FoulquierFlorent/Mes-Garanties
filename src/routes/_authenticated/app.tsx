@@ -427,7 +427,7 @@ function AppPage() {
     qc.invalidateQueries({ queryKey: ["items"] });
   };
   const upcoming = items.flatMap((i) => {
-    return itemWarranties(i).flatMap((w) => (i.alerts as AlertKey[]).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
+    return itemWarranties(i).filter(w => ["active", "soon"].includes(warrantyStatus(i, w, today))).flatMap((w) => (i.alerts as AlertKey[]).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
       .filter((x) => x.date <= today && x.end >= today);
   });
 
