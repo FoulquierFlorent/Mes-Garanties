@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { householdQuery, itemsQuery, todayISO } from "@/lib/items";
-import { itemWarranties, status } from "@/lib/warranty";
+import { itemWarranties, warrantyStatus } from "@/lib/warranty";
 import { Bell, Check, Copy, CreditCard, LifeBuoy, KeyRound, Lock, Palette, Share2, Users } from "lucide-react";
 import { StatTile, SettingRow } from "@/components/HouseholdUi";
 import { PrivateProfile } from "@/components/PrivateProfile";
@@ -84,7 +84,7 @@ function FoyerPage() {
   if (h) {
     const today = todayISO();
     const hItems = items.filter((i) => i.household_id === h.id);
-    const covered = hItems.filter((i) => itemWarranties(i).some((w) => status(w.end, today) !== "expired")).length;
+    const covered = hItems.filter((i) => itemWarranties(i).some((w) => ["active", "soon"].includes(warrantyStatus(i, w, today)))).length;
     const toggle = (k: string) => setOpen(open === k ? null : k);
     const share = async () => {
       const text = `Rejoignez notre foyer « ${h.name} » sur Mes garanties avec le code ${h.invite_code}`;
