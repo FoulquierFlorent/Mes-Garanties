@@ -57,3 +57,13 @@ it2("la garantie légale part de la date de livraison si elle est renseignée", 
     const w = itemWarranties({ purchase_date: "2024-01-10", warranty_months: 24, warranty_details: { base: { start_date: "2024-02-01" } } });
     expect(w[0]?.end).toBe("2026-02-01");
 });
+
+import { warrantyStatus } from "./warranty";
+it("distingue une extension future de la couverture active", () => {
+  const item = { purchase_date: "2025-01-01", warranty_months: 24, extension_warranty_years: 1, warranty_details: { extension: { start_date: "2027-01-01" } } };
+  const extension = itemWarranties(item).find(w => w.key === "extension")!;
+  expect(warrantyStatus(item, extension, "2026-12-31")).toBe("upcoming");
+  expect(warrantyStatus(item, extension, "2027-01-01")).toBe("active");
+  expect(warrantyStatus(item, extension, "2027-12-31")).toBe("soon");
+  expect(warrantyStatus(item, extension, "2028-01-02")).toBe("expired");
+});
