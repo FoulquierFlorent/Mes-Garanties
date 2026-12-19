@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, ArrowUpRight, Bell } from "lucide-react";
 import { itemsQuery, todayISO, fmt } from "@/lib/items";
 import { maintenanceQuery } from "@/routes/_authenticated/carnet";
 import { entryStatus } from "@/lib/maintenance";
-import { ALERT_LEAD_LABELS, alertDate, firstYearReminder, itemWarranties, toISO, type AlertKey } from "@/lib/warranty";
+import { ALERT_LEAD_LABELS, alertDate, firstYearReminder, itemWarranties, warrantyStatus, toISO, type AlertKey } from "@/lib/warranty";
 import { Button } from "@/components/ui/button";
 import { ReminderMarker, WarrantyMarker, WARRANTY_LEGEND } from "@/components/WarrantyMarker";
 import { groupByItem, type Deadline, type ItemDeadlines } from "@/lib/deadlines";
@@ -55,7 +55,7 @@ function CalendarPage() {
     itemWarranties(i).forEach((w) => {
       const warranty = WARRANTY_LEGEND.find((entry) => entry.key === w.key)?.label ?? w.label;
       push(w.end, { id: i.id, name: i.name, warranty, warrantyKey: w.key, kind: "end" });
-      if (showAlerts) (i.alerts as AlertKey[]).forEach((a) => push(alertDate(w.end, a), { id: i.id, name: i.name, warranty, warrantyKey: w.key, kind: a }));
+      if (showAlerts) (i.alerts as AlertKey[]).forEach((a) => { const date = alertDate(w.end, a); if (warrantyStatus(i, w, date) !== "upcoming") push(date, { id: i.id, name: i.name, warranty, warrantyKey: w.key, kind: a }); });
     });
   });
 
