@@ -83,6 +83,38 @@ END $;
 REVOKE ALL ON FUNCTION public.accept_household_invitation(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.accept_household_invitation(uuid) TO authenticated;
 
+-- Restrict direct invitation updates to owner, pending and unexpired rows.
+REVOKE UPDATE ON public.household_invitations FROM authenticated;
+GRANT UPDATE (last_sent_at, expires_at, status) ON public.household_invitations TO authenticated;
+DROP POLICY IF EXISTS "family update invitations" ON public.household_invitations;
+CREATE POLICY "family update invitations" ON public.household_invitations FOR UPDATE TO authenticated
+USING (status = 'pending' AND expires_at > now() AND EXISTS (
+ SELECT 1 FROM public.households h WHERE h.id = household_id
+ AND h.created_by = auth.uid() AND h.plan = 'famille'
+))
+WITH CHECK (status IN ('pending','revoked') AND EXISTS (
+ SELECT 1 FROM public.households h WHERE h.id = household_id
+ AND h.created_by = auth.uid() AND h.plan = 'famille'
+));
+CREATE OR REPLACE FUNCTION public.guard_invitation_direct_update()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $
+BEGIN
+ IF current_user = 'authenticated' THEN
+   IF OLD.status <> 'pending' OR OLD.expires_at <= clock_timestamp()
+      OR NEW.status NOT IN ('pending','revoked') THEN
+     RAISE EXCEPTION 'invitation_update_forbidden';
+   END IF;
+   IF NEW.expires_at IS DISTINCT FROM OLD.expires_at AND
+      (NEW.expires_at <= clock_timestamp() OR NEW.expires_at > clock_timestamp() + interval '7 days') THEN
+     RAISE EXCEPTION 'invitation_expiry_invalid';
+   END IF;
+ END IF;
+ RETURN NEW;
+END $;
+DROP TRIGGER IF EXISTS guard_invitation_direct_update ON public.household_invitations;
+CREATE TRIGGER guard_invitation_direct_update BEFORE UPDATE ON public.household_invitations
+FOR EACH ROW EXECUTE FUNCTION public.guard_invitation_direct_update();
+
 COMMIT;
 -- Remaining review: direct household update grants, owner departure/account deletion,
 -- code input length and owner-only invitation creation.
