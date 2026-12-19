@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
-import { itemWarranties, status, type Status } from "@/lib/warranty";
+import { itemWarranties, warrantyStatus, type Status } from "@/lib/warranty";
 import { categoryImage } from "@/lib/category-images";
 import { cn } from "@/lib/utils";
 
@@ -18,20 +18,23 @@ export function StatTile({ value, label }: { value: number; label: string }) {
 type Itemish = Parameters<typeof itemWarranties>[0] & { id: string; name: string; category: string };
 
 /** Statut global d'un objet : la garantie qui court le plus longtemps. */
-export function itemCoverage(item: Itemish, today: string): { end: string | null; status: Status | null } {
-  const ends = itemWarranties(item).map((w) => w.end).sort();
-  const end = ends.at(-1) ?? null;
-  return { end, status: end ? status(end, today) : null };
+export function itemCoverage(item: Itemish, today: string): { end: string | null; status: Status | "upcoming" | null } {
+  const all = itemWarranties(item).map(w => ({ ...w, status: warrantyStatus(item, w, today) }));
+  const current = all.filter(w => w.status === "active" || w.status === "soon");
+  const future = all.filter(w => w.status === "upcoming");
+  const selected = (current.length ? current : future.length ? future : all).sort((a,b) => a.end.localeCompare(b.end)).at(-1);
+  return { end: selected?.end ?? null, status: selected?.status ?? null };
 }
 
-const STATUS_TEXT: Record<Status, string> = { active: "Couvert", soon: "Bientôt expiré", expired: "Expiré" };
-const STATUS_CLASS: Record<Status, string> = {
+const STATUS_TEXT: Record<Status | "upcoming", string> = { active: "Couvert", soon: "Bientôt expiré", expired: "Expiré", upcoming: "À venir" };
+const STATUS_CLASS: Record<Status | "upcoming", string> = {
+  upcoming: "bg-muted text-muted-foreground",
   active: "bg-success/10 text-success",
   soon: "bg-warning/10 text-warning",
   expired: "bg-destructive/10 text-destructive",
 };
 
-export function StatusBadge({ value }: { value: Status }) {
+export function StatusBadge({ value }: { value: Status | "upcoming" }) {
   return (
     <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold", STATUS_CLASS[value])}>
       <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />{STATUS_TEXT[value]}
