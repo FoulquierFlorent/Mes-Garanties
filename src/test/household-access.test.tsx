@@ -19,10 +19,15 @@ const api = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
 }));
+vi.mock("@/lib/family-invitation.functions", () => ({ sendFamilyInvitation: api.send }));
+vi.mock("@tanstack/react-start", async (original) => ({
+  ...(await original<typeof import("@tanstack/react-start")>()),
+  useServerFn: (fn: unknown) => fn,
+}));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     from: api.from,
-    auth: { signInWithOtp: api.send, getUser: api.getUser, getSession: api.getSession },
+    auth: { getUser: api.getUser, getSession: api.getSession },
     rpc: api.rpc,
   },
 }));
@@ -333,7 +338,7 @@ describe("Envoi simulé des invitations", () => {
     fireEvent.click(screen.getByRole("button", { name: /Gérer les membres/ }));
   }
   it("révoque avant de renvoyer et utilise exclusivement le nouveau lien", async () => {
-    api.send.mockResolvedValueOnce({ error: null });
+    api.send.mockResolvedValueOnce({ sent: true });
     prepare();
     fireEvent.click(screen.getByRole("button", { name: "Renvoyer" }));
     await waitFor(() => expect(api.success).toHaveBeenCalledOnce());
@@ -342,16 +347,12 @@ describe("Envoi simulé des invitations", () => {
       api.insert.mock.invocationCallOrder[0]!,
     );
     expect(api.send).toHaveBeenCalledExactlyOnceWith({
-      email: pending.email,
-      options: {
-        shouldCreateUser: true,
-        emailRedirectTo: window.location.origin + "/invitation/new-link",
-      },
+      data: { id: "new-id" },
     });
     expect(api.update).toHaveBeenNthCalledWith(2, { last_sent_at: expect.any(String) });
   });
   it("retire également le nouveau lien si l’envoi échoue", async () => {
-    api.send.mockResolvedValueOnce({ error: { message: "offline" } });
+    api.send.mockResolvedValueOnce({ sent: false });
     prepare();
     fireEvent.click(screen.getByRole("button", { name: "Renvoyer" }));
     await waitFor(() => expect(api.error).toHaveBeenCalledOnce());

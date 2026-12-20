@@ -1,3 +1,5 @@
+import { useServerFn } from "@tanstack/react-start";
+import { sendFamilyInvitation } from "@/lib/family-invitation.functions";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Mail, RefreshCw, X } from "lucide-react";
@@ -18,6 +20,7 @@ type Invitation = {
 };
 
 export function FamilyInvitations({ householdId, plan }: { householdId: string; plan: string }) {
+  const send = useServerFn(sendFamilyInvitation);
   const me = useUserId();
   const qc = useQueryClient();
   const [email, setEmail] = useState("");
@@ -34,14 +37,6 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
   });
   const visible = canSend ? invitations : invitations.filter((invitation) => invitation.status === "pending");
   if (!canSend && !isError && visible.length === 0) return null;
-
-  async function sendEmail(address: string, token: string) {
-    const { error } = await supabase.auth.signInWithOtp({
-      email: address,
-      options: { shouldCreateUser: true, emailRedirectTo: `${window.location.origin}/invitation/${token}` },
-    });
-    if (error) throw error;
-  }
 
   async function updatePending(id: string, changes: { status?: "revoked"; last_sent_at?: string }) {
     const { data, error } = await supabase.from("household_invitations")
@@ -68,10 +63,10 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
       }
       const { data, error } = await supabase.from("household_invitations")
         .insert({ household_id: householdId, email: address, invited_by: me, last_sent_at: null })
-        .select("id, token").single();
-      if (error || !data?.token) throw new Error("creation_failed");
+        .select("id").single();
+      if (error || !data?.id) throw new Error("creation_failed");
       try {
-        await sendEmail(address, data.token);
+        if (!(await send({ data: { id: data.id } })).sent) throw new Error("delivery_failed");
       } catch {
         await updatePending(data.id, { status: "revoked" });
         throw new Error("delivery_failed");

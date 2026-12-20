@@ -26,8 +26,6 @@ function InvitationPage() {
 
   useEffect(() => {
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let attempts = 0;
     setError("");
     setReadyToken(null);
     const checkSession = async () => {
@@ -35,14 +33,13 @@ function InvitationPage() {
         const { data: { session } } = await supabase.auth.getSession();
         if (cancelled) return;
         if (session) setReadyToken(token);
-        else if (++attempts < 24) timer = setTimeout(checkSession, 500);
-        else setError("La connexion n’a pas abouti. Rouvrez le lien reçu par e-mail.");
+        else setError("Connectez-vous ou créez un compte avec l’adresse invitée, puis rouvrez le lien reçu par e-mail.");
       } catch {
         if (!cancelled) setError("Connexion indisponible. Rouvrez le lien reçu par e-mail.");
       }
     };
     void checkSession();
-    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+    return () => { cancelled = true; };
   }, [token]);
 
   async function accept() {

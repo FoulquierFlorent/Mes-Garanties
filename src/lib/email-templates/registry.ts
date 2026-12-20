@@ -1,3 +1,4 @@
+import { template as familyInvitation } from './family-invitation'
 import type { ComponentType } from 'react'
 import { template as supportRequestTemplate } from './support-request'
 import { template as testEmailTemplate } from './test-email'
@@ -21,6 +22,7 @@ export interface TemplateEntry {
  *   // then add to TEMPLATES: 'welcome': welcomeTemplate
  */
 export const TEMPLATES: Record<string, TemplateEntry> = {
+  'family-invitation': familyInvitation,
   'support-request': supportRequestTemplate,
   'test-email': testEmailTemplate,
   'warranty-expiration-reminder': warrantyExpirationReminderTemplate,
