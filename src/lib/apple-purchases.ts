@@ -65,16 +65,16 @@ export async function buyAppleProduct(productId: string) {
   const context = await purchaseContext();
   // StoreKit can still hold an active purchase that the backend has not recorded.
   // Verify it before creating another reservation or opening the Apple purchase sheet.
-  const existing = await syncStoreKitTransactions(context, false);
-  if (existing === "active" || existing === "sandbox") return existing;
+  const existing = await syncStoreKitTransactions(context, false, productId);
+  if (typeof existing === "object" || existing === "active" || existing === "sandbox")
+    return existing;
 
   const start = await startApplePurchase({
     data: { householdId: context.householdId, productId },
     headers: { Authorization: `Bearer ${context.session.access_token}` },
   });
   if (start.status !== "ready") return start.status;
-  const result = await store.purchase({ productId, appAccountToken: context.session.user.id });
-  if (result.status === "cancelled") {
+  const release = async () => {
     await cancelStoreCheckout({
       data: {
         householdId: context.householdId,
@@ -83,7 +83,25 @@ export async function buyAppleProduct(productId: string) {
       },
       headers: { Authorization: `Bearer ${context.session.access_token}` },
     });
+  };
+  let result: PurchaseResult;
+  try {
+    result = await store.purchase({ productId, appAccountToken: context.session.user.id });
+  } catch (error) {
+    // Only these native errors occur strictly before Product.purchase in build 8.
+    const reason = error instanceof Error ? error.message : String(error);
+    if (
+      ![
+        "storekit_product_unavailable",
+        "storekit_invalid_purchase",
+        "storekit_unavailable",
+      ].includes(reason)
+    )
+      throw error;
+    await release();
+    return "not_started";
   }
+  if (result.status === "cancelled") await release();
   if (result.status !== "verified") return result.status;
   const confirmed = await confirmTransaction(
     context,
@@ -101,6 +119,7 @@ export async function syncApplePurchases(restore: boolean) {
 async function syncStoreKitTransactions(
   context: Awaited<ReturnType<typeof purchaseContext>>,
   restore: boolean,
+  requested?: string,
 ) {
   const { originalTransactionIds } = restore
     ? await store.restorePurchases()
@@ -111,7 +130,13 @@ async function syncStoreKitTransactions(
   const checks = outcomes.flatMap((outcome) =>
     outcome.status === "fulfilled" ? [outcome.value] : [],
   );
-  if (checks.some((result) => result?.active && result.persisted)) return "active";
+  const active = checks.find((result) => result?.active && result.persisted);
+  if (active) {
+    if (requested && active.productId && active.productId !== requested) {
+      return { status: "different_offer", productId: active.productId } as const;
+    }
+    return "active";
+  }
   if (checks.some((result) => result?.active)) return "sandbox";
   if (outcomes.some((outcome) => outcome.status === "rejected"))
     throw new Error("apple_sync_incomplete");

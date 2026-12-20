@@ -20,6 +20,7 @@ import {
   syncApplePurchases,
 } from "@/lib/apple-purchases";
 import {
+  PLAN_LABELS,
   INDIVIDUAL_PLANS,
   SOLO_PLAN,
   FAMILY_PLAN,
@@ -261,7 +262,21 @@ function Tarifs() {
       const restore = store === "apple" ? () => syncApplePurchases(true) : syncGooglePlayPurchases;
       const result = productId ? await buy(productId) : await restore();
       setCheckoutState(await readStoreCheckoutState().catch(() => null));
-      if (result === "active") {
+      if (typeof result === "object" && result?.status === "different_offer") {
+        await queryClient.invalidateQueries({ queryKey: ["household"] });
+        const [, plan, period] =
+          /[.](solo|famille|titane)[.](monthly|yearly)$/.exec(result.productId) ?? [];
+        const current = plan
+          ? PLAN_LABELS[plan as PlanId] + (period === "monthly" ? " mensuel" : " annuel")
+          : "Apple";
+        setMessage(
+          `Votre abonnement ${current} reste actif. Aucun nouvel achat. Pour changer de formule, ouvrez Réglages sur votre iPhone, puis votre nom et Abonnements.`,
+        );
+      } else if (result === "not_started") {
+        setMessage(
+          "Cette offre Apple est indisponible. Aucun paiement lancé. Actualisez les tarifs avant de réessayer.",
+        );
+      } else if (result === "active") {
         await queryClient.invalidateQueries({ queryKey: ["household"] });
         setMessage("Votre abonnement est actif.");
       } else if (result === "sandbox") {
@@ -272,7 +287,7 @@ function Tarifs() {
         setMessage("Cette formule et cette durée sont déjà actives.");
       } else if (result === "checkout_blocked") {
         setMessage(
-          "Un achat est peut-être en cours ou en attente de vérification. Vérifiez la boutique d’origine ou utilisez Restaurer mes achats avant de réessayer.",
+          "Un achat est peut-être en cours ou en attente de vérification. Utilisez Restaurer mes achats. Après 72 heures, réessayez uniquement la même offre dans la même boutique si aucun paiement n’est en attente.",
         );
       } else if (result === "already_subscribed") {
         setMessage(

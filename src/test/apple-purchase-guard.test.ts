@@ -41,6 +41,35 @@ describe("contrôle avant achat Apple", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("libère immédiatement la réservation avant paiement si le produit manque", async () => {
+    methods.start.mockResolvedValue({ status: "ready", reservationId: "unique" });
+    methods.purchase.mockRejectedValue(new Error("storekit_product_unavailable"));
+    expect(await buyAppleProduct("com.mesgaranties.app.solo.monthly")).toBe("not_started");
+    expect(methods.cancel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        data: { householdId: "household", store: "apple", reservationId: "unique" },
+      }),
+    );
+  });
+  it("garde le verrou si la boutique peut avoir encaissé", async () => {
+    methods.start.mockResolvedValue({ status: "ready", reservationId: "unique" });
+    methods.purchase.mockRejectedValue(new Error("storekit_purchase_failed"));
+    await expect(buyAppleProduct("com.mesgaranties.app.solo.monthly")).rejects.toThrow();
+    expect(methods.cancel).not.toHaveBeenCalled();
+  });
+  it("identifie la formule active au lieu de confirmer un changement fictif", async () => {
+    methods.getTransactions.mockResolvedValue({ originalTransactionIds: ["123"] });
+    methods.validate.mockResolvedValue({
+      active: true,
+      persisted: true,
+      productId: "com.mesgaranties.app.solo.monthly",
+    });
+    expect(await buyAppleProduct("com.mesgaranties.app.famille.yearly")).toEqual({
+      status: "different_offer",
+      productId: "com.mesgaranties.app.solo.monthly",
+    });
+    expect(methods.start).not.toHaveBeenCalled();
+  });
   it("interdit un achat direct lorsque seule la restauration est ouverte", async () => {
     vi.stubEnv("VITE_ENABLE_APPLE_PURCHASES", "false");
     vi.stubEnv("VITE_ENABLE_APPLE_RESTORE", "true");
