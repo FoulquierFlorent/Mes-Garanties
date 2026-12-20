@@ -225,6 +225,13 @@
       "when": 1797377324131,
       "tag": "0031_household_item_access",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797783178547,
+      "tag": "0032_household_owner_guards",
+      "breakpoints": true
     }
   ]
 }
