@@ -534,7 +534,6 @@ export type Database = {
     }
     Functions: {
       accept_household_invitation: { Args: { _token: string }; Returns: string }
-      accept_household_invitation_private: { Args: { _token: string }; Returns: string }
       apple_effective_plan: {
         Args: {
           _household: Omit<
@@ -582,7 +581,6 @@ export type Database = {
         Returns: boolean
       }
       join_household: { Args: { _code: string }; Returns: string }
-      join_household_private: { Args: { _code: string }; Returns: string }
       reconcile_store_checkout: {
         Args: {
           _household_id: string
