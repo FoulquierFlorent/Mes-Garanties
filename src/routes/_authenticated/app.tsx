@@ -1,3 +1,4 @@
+import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import { useServerFn } from "@tanstack/react-start";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RightBanner } from "@/components/RightBanner";
@@ -13,7 +14,7 @@ import { isArchived, matchesSearch } from "@/lib/deadlines";
 import { supabase } from "@/integrations/supabase/client";
 import { DeleteItem } from "@/components/DeleteItem";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
-import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
+import { useScopedItems, itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ALERT_OPTIONS, ALERT_PRESETS, type AlertMode, alertDate, warrantyEnd, firstYearReminder, daysLeft, warrantyStatus, itemWarranties, type AlertKey } from "@/lib/warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
@@ -246,7 +247,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`h-10 rounded-md transition-colors ${mode === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>{k === "scan" ? "Ajout intelligent" : "Ajout manuel"}</button>
             ))}
           </div>
-          {mode === "scan" && !batch && <ReceiptScanner
+          {mode === "scan" && !batch && <ReceiptScanner householdId={householdId}
             disabled={m.isPending || savedItemId !== null}
             scanPhotosLocally={scanPhotosLocally}
             onResult={(fields, file, text, remaining = [], additionalFiles = []) => {
@@ -398,8 +399,8 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
 }
 
 function AppPage() {
-  const { data: allItems } = useSuspenseQuery(itemsQuery);
-  const { data: household } = useSuspenseQuery(householdQuery);
+  const allItems = useScopedItems();
+  const { data: {active: household} } = useSuspenseQuery(householdQuery);
   const me = useUserId();
   const [cat, setCat] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -459,15 +460,16 @@ function AppPage() {
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
+      <HouseholdSwitcher />
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-4xl sm:text-5xl">{household ? household.name : "Mes objets"}</h1>
           {household && <p className="mt-2 font-serif text-base italic text-foreground/75">Vos biens comptent. Gardez-en la preuve.</p>}
           {household && <p className="mt-1 text-sm text-muted-foreground">Partagé avec {household.members.length} personne(s)</p>}
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
+        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem key={household?.id ?? "private"} householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
       </div>
-      {allItems.length > 0 && <div className="mt-4 space-y-3"><InsuranceExport items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports plan={household?.plan ?? "gratuit"} /></div>}
+      {household && allItems.length > 0 && <div key={household.id} className="mt-4 space-y-3"><InsuranceExport householdId={household.id} items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports householdId={household.id} plan={household?.plan ?? "gratuit"} /></div>}
       {allItems.length > 0 && (
         <div className="mt-4 rounded-lg border bg-card p-4">
           <p className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground"><ShieldCheck className="size-4 text-primary" aria-hidden /> Valeur de vos biens enregistrés</p>

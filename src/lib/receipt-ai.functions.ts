@@ -1,3 +1,4 @@
+import {z} from "zod";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { hasReceiptAiConsent } from "./receipt-ai-consent.server";
@@ -22,10 +23,10 @@ const schema = {
 /** Lit une photo de ticket (ou une facture PDF) avec l'IA et renvoie les champs détectés, sans rien enregistrer. */
 export const extractReceiptWithAi = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { dataUrl: string; filename: string }) => {
+  .inputValidator((d: { householdId:string; dataUrl: string; filename: string }) => {
     if (typeof d.dataUrl !== "string" || !/^data:(image\/(png|jpeg|webp|gif)|application\/pdf);base64,/.test(d.dataUrl)) throw new Error("Fichier non pris en charge");
     if (d.dataUrl.length > 8_000_000) throw new Error("Fichier trop lourd");
-    return { dataUrl: d.dataUrl, filename: String(d.filename || "facture.pdf").slice(0, 100) };
+    return { householdId:z.string().uuid().parse(d.householdId),dataUrl: d.dataUrl, filename: String(d.filename || "facture.pdf").slice(0, 100) };
   })
   .handler(async ({ data, context }) => {
     // Paid extraction must be enforced by the server, not just by the client interface.
@@ -36,7 +37,7 @@ export const extractReceiptWithAi = createServerFn({ method: "POST" })
     const key = process.env["LOVABLE_API_KEY"];
     if (!key) return { fields: null, error: "Lecture intelligente non configurée." };
     const { data: membership, error: membershipError } = await context.supabase.from("household_members")
-      .select("household_id").eq("user_id", context.userId).limit(1).maybeSingle();
+      .select("household_id").eq("user_id", context.userId).eq("household_id",data.householdId).maybeSingle();
     if (membershipError || !membership) return { fields: null, error: "La lecture IA distante est réservée aux offres payantes." };
     const { data: plan, error: planError } = await callStoreRpc(context.supabase, "get_household_effective_plan", { _household_id: membership.household_id });
     if (planError || !plan || !["solo", "famille", "titane"].includes(plan)) {

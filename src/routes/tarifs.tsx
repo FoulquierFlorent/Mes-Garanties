@@ -301,7 +301,7 @@ function Tarifs() {
         );
       }
     } catch (error) {
-      if (error instanceof Error && error.message === "Connectez-vous pour gérer vos achats.") {
+      if (error instanceof Error && ["Connectez-vous pour gérer vos achats.","Choisissez le foyer dont vous êtes propriétaire dans la rubrique Foyer avant de vous abonner.","Il faut être propriétaire d’un seul foyer pour gérer ses achats."].includes(error.message)) {
         setMessage(error.message);
         return;
       }

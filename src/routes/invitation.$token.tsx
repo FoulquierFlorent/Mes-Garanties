@@ -1,3 +1,4 @@
+import {rememberHousehold} from "@/lib/household-scope";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -21,6 +22,7 @@ function InvitationPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [error, setError] = useState("");
+  const [uid,setUid]=useState("");
   const [readyToken, setReadyToken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -32,7 +34,7 @@ function InvitationPage() {
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (cancelled) return;
-        if (session) setReadyToken(token);
+        if (session) {setUid(session.user.id); setReadyToken(token);}
         else setError("Connectez-vous ou créez un compte avec l’adresse invitée, puis rouvrez le lien reçu par e-mail.");
       } catch {
         if (!cancelled) setError("Connexion indisponible. Rouvrez le lien reçu par e-mail.");
@@ -54,8 +56,8 @@ function InvitationPage() {
         else setError("Cette invitation est invalide, expirée ou indisponible.");
         return;
       }
-      void qc.invalidateQueries({ queryKey: ["household"] });
-      void qc.invalidateQueries({ queryKey: ["items"] });
+      rememberHousehold(uid,data);
+      await Promise.all(["household","items","maintenance"].map(key=>qc.resetQueries({queryKey:[key]})));
       await navigate({ to: "/calendrier", replace: true });
     } catch {
       setError("Adhésion non confirmée. Vérifiez votre foyer avant de réessayer.");

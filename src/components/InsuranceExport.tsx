@@ -20,7 +20,7 @@ import { fetchAuthenticatedExport, saveOrShareBlob } from "@/lib/authenticated-d
 
 type Mode = "all" | "year" | "range";
 
-export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; plan?: string }) {
+export function InsuranceExport({ householdId, items, plan = "gratuit" }: { householdId:string; items: Item[]; plan?: string }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("all");
   const [year, setYear] = useState<string>("");
@@ -55,7 +55,7 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
     setBusy(true);
     try {
       const query = period.from && period.to ? `?from=${period.from}&to=${period.to}` : "";
-      const blob = await fetchAuthenticatedExport(`/api/exports/assurance-pdf${query}`);
+      const blob = await fetchAuthenticatedExport(`/api/exports/assurance-pdf${query}`,householdId);
       setReady({ blob, label: period.label });
     } catch (error) {
       if (error instanceof Error && error.message === "webp_non_compatible") {
@@ -94,7 +94,7 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
     setBusy(true);
     try {
       const file = inventory ?? {
-        blob: await fetchAuthenticatedExport("/api/exports/inventaire-pdf", "POST"),
+        blob: await fetchAuthenticatedExport("/api/exports/inventaire-pdf", householdId,"POST"),
         filename: `inventaire-garanties-${todayISO()}.pdf`,
       };
       setInventory(file);

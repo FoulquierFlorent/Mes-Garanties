@@ -1,9 +1,10 @@
+import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, ArrowUpRight, Bell } from "lucide-react";
-import { itemsQuery, todayISO, fmt } from "@/lib/items";
+import { useScopedItems, itemsQuery, todayISO, fmt } from "@/lib/items";
 import { maintenanceQuery } from "@/routes/_authenticated/carnet";
 import { entryStatus } from "@/lib/maintenance";
 import { ALERT_LEAD_LABELS, alertDate, firstYearReminder, itemWarranties, warrantyStatus, toISO, type AlertKey } from "@/lib/warranty";
@@ -41,7 +42,7 @@ function ItemLine({ g, showDates }: { g: ItemDeadlines; showDates: boolean }) {
 }
 
 function CalendarPage() {
-  const { data: items } = useSuspenseQuery(itemsQuery);
+  const items = useScopedItems();
   const { data: maintenance } = useSuspenseQuery(maintenanceQuery);
   const now = new Date();
   const [ym, setYm] = useState({ y: now.getFullYear(), m: now.getMonth() });
@@ -69,7 +70,7 @@ function CalendarPage() {
   if (showMaint) {
     const itemNames = new Map(items.map((i) => [i.id, i.name]));
     maintenance.forEach((m) => {
-      if (!m.next_date) return;
+      if (!itemNames.has(m.item_id) || !m.next_date) return;
       const ev: MaintEv = { id: m.id, itemId: m.item_id, itemName: itemNames.get(m.item_id) ?? "Objet", title: m.title, date: m.next_date, status: entryStatus(m, today) };
       maintMap.set(m.next_date, [...(maintMap.get(m.next_date) ?? []), ev]);
     });
@@ -82,6 +83,7 @@ function CalendarPage() {
 
   return (
     <main className="mx-auto max-w-4xl px-5 py-12">
+      <HouseholdSwitcher />
       <h1 className="text-4xl sm:text-5xl">Calendrier des garanties</h1>
       <RightBanner variant="whisper" offset={7} className="mt-3" />
       <div className="mt-6 flex items-center justify-between gap-3">

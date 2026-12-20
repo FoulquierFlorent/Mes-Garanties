@@ -14,13 +14,14 @@ import { mergeReceiptFields } from "@/lib/receipt-ai";
 import { MAX_RECEIPT_IMAGES, MAX_RECEIPT_DATA_LENGTH } from "@/lib/receipt-openai";
 
 type Props = {
+  householdId?:string|null;
   onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[], additionalFiles?: File[]) => void;
   disabled?: boolean;
   scanPhotosLocally: boolean;
 };
 
 /** Scanner de justificatif : ticket photographié, capture d'écran ou facture PDF. */
-export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props) {
+export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocally }: Props) {
   const active = useRef(true);
   const running = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -72,7 +73,8 @@ export function ReceiptScanner({ onResult, disabled, scanPhotosLocally }: Props)
     try {
       const dataUrl = isReceiptPdf(file) ? await toDataUrl(new Blob([file], { type: "application/pdf" })) : await shrinkImage(file);
       if (dataUrl.length > 8_000_000) return null;
-      const r = await extractAi({ data: { dataUrl, filename: file.name } });
+      if(!householdId) throw new Error("Choisissez un foyer.");
+      const r = await extractAi({ data: { householdId,dataUrl, filename: file.name } });
       return r.fields && Object.keys(r.fields).length ? r.fields : null;
     } catch {
       return null;

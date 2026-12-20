@@ -135,7 +135,7 @@ export function DeleteAccount({ sharedItems }: { sharedItems: number }) {
               <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
                 <li>Votre compte, votre adresse e-mail et votre mot de passe</li>
                 <li>Votre espace privé (lien familial, téléphone, adresse, notes…)</li>
-                <li>Vos réglages d’alertes et votre place dans le foyer</li>
+                <li>Vos réglages d’alertes et votre place dans tous vos foyers</li>
                 <li>Vos objets personnels, avec leurs photos, tickets et factures</li>
               </ul>
             </div>
@@ -148,7 +148,7 @@ export function DeleteAccount({ sharedItems }: { sharedItems: number }) {
                     : "Les objets partagés avec le foyer y restent"}
                   , avec leurs justificatifs, pour que les autres membres gardent leurs garanties.
                 </li>
-                <li>Si vous êtes seul dans votre foyer, il est supprimé avec tous ses objets.</li>
+                <li>Chaque foyer dont vous êtes le seul membre est supprimé avec tous ses objets.</li>
               </ul>
             </div>
             <div>

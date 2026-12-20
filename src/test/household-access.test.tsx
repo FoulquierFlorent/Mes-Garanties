@@ -1,3 +1,4 @@
+import {chosenHousehold} from "@/lib/household-scope";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type ComponentType, type ReactNode, Suspense } from "react";
@@ -66,7 +67,7 @@ const mutation = {
 };
 
 function show(plan = "famille") {
-  client.setQueryData(["household"], { ...home, plan, members: [owner, guest] });
+  client.setQueryData(["household"], {uid:api.me,choices:[],active:{ ...home, plan, members: [owner, guest] }});
   client.setQueryData(["items"], []);
   client.setQueryData(["household-invitations", home.id], [pending]);
   api.rpc.mockResolvedValue({ data: plan });
@@ -92,6 +93,7 @@ function confirmRemoval() {
 beforeEach(() => {
   vi.clearAllMocks();
   api.me = "owner";
+  api.getSession.mockImplementation(async()=>({data:{session:{user:{id:api.me}}}}));
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   api.getUser.mockResolvedValue({ data: { user: { id: "guest" } } });
   api.remove.mockReturnValue(mutation);
@@ -111,22 +113,21 @@ beforeEach(() => {
     return {
       delete: api.remove,
       select: (columns: string) => ({
-        limit: () => ({
-          maybeSingle: async () => ({
+        eq: () => columns.startsWith("household_id") ? ({
+          order: async () => ({
             data:
               api.me === "guest"
-                ? null
-                : {
+                ? []
+                : [{
                     household_id: home.id,
                     households: {
                       ...home,
                       invite_code: "987654ABCDEF",
                       created_by: columns.includes("created_by") ? "owner" : null,
                     },
-                  },
+                  }],
           }),
-        }),
-        eq: async () => ({ data: [owner] }),
+        }) : Promise.resolve({data:[owner]}),
       }),
     };
   });
@@ -222,10 +223,10 @@ describe("Droits du foyer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Quitter le foyer" }));
     const dialog = within(screen.getByRole("alertdialog"));
     fireEvent.click(dialog.getByRole("button", { name: "Quitter le foyer" }));
-    expect(await screen.findByText("Partager en famille")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Partager en famille")).toBeVisible());
     expect(mutation.eq).toHaveBeenCalledWith("user_id", "guest");
     expect(client.getQueryData(["receipts", "item"])).toBeUndefined();
-    expect(client.getQueryData(["household"])).toBeNull();
+    expect(client.getQueryData(["household"])).toMatchObject({active:null});
     expect(api.success).toHaveBeenCalledWith("Vous avez quitté le foyer.");
   });
 });
@@ -233,7 +234,7 @@ describe("Droits du foyer", () => {
 describe("Adhésion sans transfert des documents personnels", () => {
   function showJoin() {
     api.me = "guest";
-    client.setQueryData(["household"], null);
+    client.setQueryData(["household"], {uid:api.me,choices:[],active:null});
     client.setQueryData(["items"], [{ household_id: null }]);
     render(
       <QueryClientProvider client={client}>
@@ -253,6 +254,7 @@ describe("Adhésion sans transfert des documents personnels", () => {
     api.rpc.mockResolvedValueOnce({ data: home.id, error: null });
     showJoin();
     await waitFor(() => expect(api.success).toHaveBeenCalledWith("Vous avez rejoint le foyer"));
+    expect(chosenHousehold("guest",[{id:"other"},{id:home.id}])).toBe(home.id);
     expect(api.rpc).toHaveBeenCalledExactlyOnceWith("join_household_private", { _code: "ABC123" });
   });
 
@@ -287,6 +289,7 @@ describe("Adhésion sans transfert des documents personnels", () => {
         await waitFor(() =>
           expect(api.navigate).toHaveBeenCalledWith({ to: "/calendrier", replace: true }),
         );
+        expect(chosenHousehold("guest",[{id:"other"},{id:home.id}])).toBe(home.id);
       } else {
         expect(
           await screen.findByText(/partage sécurisé est temporairement indisponible/),
@@ -301,7 +304,7 @@ describe("Adhésion sans transfert des documents personnels", () => {
 
   it("protège le dernier membre restant après une suppression du compte propriétaire", () => {
     api.me = "guest";
-    client.setQueryData(["household"], { ...home, members: [guest] });
+    client.setQueryData(["household"], {uid:api.me,choices:[],active:{ ...home, members: [guest] }});
     client.setQueryData(
       ["items"],
       [

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { fetchAuthenticatedExport, saveOrShareBlob } from "@/lib/authenticated-download";
 import { todayISO } from "@/lib/items";
 
-export function TitaneExports({ plan }: { plan: string }) {
+export function TitaneExports({ householdId,plan }: { householdId:string; plan: string }) {
   const [busy, setBusy] = useState<"zip" | "csv" | null>(null);
   if (plan !== "titane") return null;
 
@@ -13,7 +13,7 @@ export function TitaneExports({ plan }: { plan: string }) {
     setBusy(kind);
     try {
       const type = kind === "zip" ? "justificatifs-zip" : "comptable-csv";
-      const blob = await fetchAuthenticatedExport(`/api/exports/${type}`);
+      const blob = await fetchAuthenticatedExport(`/api/exports/${type}`,householdId);
       const filename = kind === "zip" ? `justificatifs-titane-${todayISO()}.zip` : `export-comptable-titane-${todayISO()}.csv`;
       await saveOrShareBlob(blob, filename, {
         title: kind === "zip" ? "Justificatifs (ZIP)" : "Export comptable (CSV)",

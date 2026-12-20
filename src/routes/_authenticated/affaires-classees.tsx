@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useSuspenseQuery } from "@tanstack/react-query";
-import { itemsQuery, todayISO, fmt } from "@/lib/items";
+
+import { useScopedItems, itemsQuery, todayISO, fmt } from "@/lib/items";
 import { isArchived } from "@/lib/deadlines";
 import { itemWarranties } from "@/lib/warranty";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
@@ -13,7 +13,7 @@ export const Route = createFileRoute("/_authenticated/affaires-classees")({
 });
 
 function ArchivePage() {
-  const { data } = useSuspenseQuery(itemsQuery);
+  const data = useScopedItems();
   const today = todayISO();
   const items = data.filter((i) => isArchived(i, today));
   return (

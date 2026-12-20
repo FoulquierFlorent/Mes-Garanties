@@ -93,11 +93,13 @@ export const Route = createFileRoute("/api/exports/$type")({
           const auth = await authenticatedClient(request);
           if (!auth) return json("authentification_requise", 401);
           const { supabase, userId } = auth;
+          const scope = z.string().uuid().safeParse(new URL(request.url).searchParams.get("householdId"));
+          if (!scope.success) return json("foyer_requis",400);
           const { data: membership, error: membershipError } = await supabase
             .from("household_members")
             .select("household_id, households(name)")
             .eq("user_id", userId)
-            .limit(1)
+            .eq("household_id",scope.data)
             .maybeSingle();
           if (membershipError) return json("lecture_impossible", 500);
           if (!membership?.households) return json("foyer_requis", 403);
@@ -162,11 +164,13 @@ export const Route = createFileRoute("/api/exports/$type")({
           if (!auth) return json("authentification_requise", 401);
 
           const { supabase, userId } = auth;
+          const scope = z.string().uuid().safeParse(new URL(request.url).searchParams.get("householdId"));
+          if (!scope.success) return json("foyer_requis",400);
           const { data: membership, error: membershipError } = await supabase
             .from("household_members")
             .select("household_id, households(id, name, plan)")
             .eq("user_id", userId)
-            .limit(1)
+            .eq("household_id",scope.data)
             .maybeSingle();
           if (membershipError || !membership?.households) return json("foyer_requis", 403);
           const household = membership.households as unknown as {

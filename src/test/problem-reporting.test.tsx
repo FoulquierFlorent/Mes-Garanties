@@ -5,7 +5,7 @@ import type { ComponentType } from "react";
 const { letterSpy } = vi.hoisted(() => ({ letterSpy: vi.fn(() => "") }));
 vi.mock("@tanstack/react-query", () => ({
   queryOptions: (options: unknown) => options,
-  useSuspenseQuery: () => ({ data: [{ id: "shared-item", name: "Lave-linge", category: "Électroménager", purchase_date: "2025-01-15", warranty_months: 24, return_status: "none" }] }),
+  useSuspenseQuery: (opts:{queryKey:string[]}) => opts.queryKey[0]==="household" ? {data:{active:null,choices:[],uid:"u1"}} : ({ data: [{ household_id:null, id: "shared-item", name: "Lave-linge", category: "Électroménager", purchase_date: "2025-01-15", warranty_months: 24, return_status: "none" }] }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
   useQuery: () => ({ data: [] }),
 }));

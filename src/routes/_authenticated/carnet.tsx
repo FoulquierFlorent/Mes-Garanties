@@ -1,3 +1,4 @@
+import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import type { Tables } from "@/integrations/supabase/types";
 import { collectPages } from "@/lib/export-pages";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -6,7 +7,7 @@ import { useState } from "react";
 import { BookOpen, Wrench, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { itemsQuery, todayISO, fmt, formatPrice } from "@/lib/items";
+import { householdQuery, useScopedItems, itemsQuery, todayISO, fmt, formatPrice } from "@/lib/items";
 import {
   visitError,
   MAINTENANCE_KINDS,
@@ -71,9 +72,16 @@ const STATUS = {
 } as const;
 
 function CarnetPage() {
-  const { objet } = Route.useSearch();
-  const { data: items } = useSuspenseQuery(itemsQuery);
-  const { data: entries } = useSuspenseQuery(maintenanceQuery);
+  const {data:{active}}=useSuspenseQuery(householdQuery);
+  return <CarnetContent key={active?.id ?? "private"} />;
+}
+function CarnetContent() {
+  const { objet: requested } = Route.useSearch();
+  const items = useScopedItems();
+  const { data: allEntries } = useSuspenseQuery(maintenanceQuery);
+  const visible = new Set(items.map(item=>item.id));
+  const entries = allEntries.filter(e=>visible.has(e.item_id));
+  const objet = requested && visible.has(requested) ? requested : undefined;
   const qc = useQueryClient();
   const [open, setOpen] = useState(!!objet);
   const today = todayISO();
@@ -217,6 +225,7 @@ function CarnetPage() {
 
   return (
     <main className="mx-auto max-w-3xl px-5 py-12">
+      <HouseholdSwitcher />
       <Button asChild variant="outline" size="sm" className="rounded-full">
         <Link to="/app">← Objets</Link>
       </Button>

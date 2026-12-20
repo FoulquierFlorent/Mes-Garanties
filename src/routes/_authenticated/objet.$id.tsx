@@ -8,7 +8,7 @@ import { useState, useRef, useEffect, type ReactNode } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, Copy, Pencil, Printer, TriangleAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { itemsQuery, householdQuery, fmt, todayISO, RETURN_LABELS, formatPrice } from "@/lib/items";
+import { useScopedItems, itemsQuery, householdQuery, fmt, todayISO, RETURN_LABELS, formatPrice } from "@/lib/items";
 import { itemWarranties, yearsLabel, WARRANTY_LABELS } from "@/lib/warranty";
 import { WarrantyYearSelect } from "@/components/WarrantyYearSelect";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
@@ -48,8 +48,8 @@ function InfoValue({label,value}: {label:string;value?:ReactNode}) {
 }
 function ItemPage() {
   const { id } = Route.useParams();
-  const { data: items } = useSuspenseQuery(itemsQuery);
-  const { data: household } = useSuspenseQuery(householdQuery);
+  const items = useScopedItems();
+  const { data: {active: household} } = useSuspenseQuery(householdQuery);
   const qc = useQueryClient();
   const item = items.find((i) => i.id === id);
   const savedLetter = savedReplacementLetter(item?.replacement_letter);

@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { RightBanner } from "@/components/RightBanner";
-import { householdQuery, itemsQuery, todayISO } from "@/lib/items";
+import { useScopedItems, householdQuery, itemsQuery, todayISO } from "@/lib/items";
 import { itemWarranties, warrantyStatus } from "@/lib/warranty";
 import { memberDotClass } from "@/lib/members";
 import { ItemRow, StatTile } from "@/components/HouseholdUi";
@@ -17,8 +17,8 @@ export const Route = createFileRoute("/_authenticated/membre/$id")({
 
 function MemberSpace() {
   const { id } = Route.useParams();
-  const { data: items } = useSuspenseQuery(itemsQuery);
-  const { data: h } = useSuspenseQuery(householdQuery);
+  const items = useScopedItems();
+  const { data: {active: h} } = useSuspenseQuery(householdQuery);
   const member = h?.members.find((m) => m.user_id === id);
   const own = items.filter((i) => i.user_id === id);
   const today = todayISO();

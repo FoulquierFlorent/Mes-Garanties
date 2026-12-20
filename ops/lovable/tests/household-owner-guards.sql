@@ -2,7 +2,7 @@ BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = public, extensions;
 GRANT USAGE ON SCHEMA extensions TO authenticated, service_role;
-SELECT plan(60);
+SELECT plan(64);
 
 -- Synthetic accounts 1 (owner), 2 and 3 (guests), 4+ (invitees).
 CREATE FUNCTION pg_temp.fixture_id(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
@@ -33,6 +33,10 @@ INSERT INTO public.items (id, user_id, household_id, name, purchase_date)
   VALUES (pg_temp.fixture_id(200), pg_temp.fixture_id(2), pg_temp.fixture_id(100), 'Shared item', current_date);
 INSERT INTO storage.buckets (id, name, public) VALUES ('receipts', 'receipts', false)
   ON CONFLICT (id) DO NOTHING;
+-- Invitee 4 already owns another household with a separate document.
+INSERT INTO public.households (id,name,created_by) VALUES (pg_temp.fixture_id(102),'Second',pg_temp.fixture_id(4));
+INSERT INTO public.household_members (household_id,user_id,email) VALUES (pg_temp.fixture_id(102),pg_temp.fixture_id(4),'u4@example.invalid');
+INSERT INTO public.items (id,user_id,household_id,name,purchase_date) VALUES (pg_temp.fixture_id(205),pg_temp.fixture_id(4),pg_temp.fixture_id(102),'Second item',current_date);
 -- Simulate an invitation issued by a guest under the former rules.
 INSERT INTO public.household_invitations (household_id, email, invited_by)
   VALUES (pg_temp.fixture_id(100), 'legacy@example.invalid', pg_temp.fixture_id(2));
@@ -166,11 +170,14 @@ INSERT INTO public.items (id, name, purchase_date) VALUES (pg_temp.fixture_id(20
 INSERT INTO storage.objects (bucket_id, name) VALUES ('receipts', pg_temp.fixture_id(204)::text || '/private.pdf');
 SELECT is(public.accept_household_invitation_private(current_setting('test.valid_link')::uuid), pg_temp.fixture_id(100),
   'an unrelated owner-issued invitation remains valid');
+SELECT is((SELECT count(*) FROM public.household_members WHERE user_id = auth.uid()),2::bigint,'email join retains the original household');
+SELECT is((SELECT household_id FROM public.items WHERE id = pg_temp.fixture_id(205)),pg_temp.fixture_id(102),'joining does not move the other inventory');
 SELECT ok((SELECT household_id IS NULL FROM public.items WHERE id = pg_temp.fixture_id(204)),
   'accepting an email invitation keeps previous items personal');
 SELECT is((SELECT count(*) FROM storage.objects WHERE name = pg_temp.fixture_id(204)::text || '/private.pdf'),
   1::bigint, 'the invitee can still read their own receipt');
 DO $$ BEGIN PERFORM pg_temp.login(1); END $$;
+SELECT ok(NOT public.can_access_item(pg_temp.fixture_id(205),auth.uid()),'owner has no access to the second household document');
 SELECT is((SELECT count(*) FROM public.items WHERE id = pg_temp.fixture_id(204)), 0::bigint,
   'the owner cannot read an email invitee’s personal item');
 SELECT is((SELECT count(*) FROM storage.objects WHERE name = pg_temp.fixture_id(204)::text || '/private.pdf'),
@@ -186,6 +193,7 @@ WITH removed AS (
   RETURNING user_id
 )
 SELECT is((SELECT user_id FROM removed), auth.uid(), 'a guest can leave voluntarily');
+SELECT is((SELECT household_id FROM public.household_members WHERE user_id=auth.uid()),pg_temp.fixture_id(102),'leaving retains only the original membership');
 SELECT throws_ok($$SELECT public.join_household(current_setting('test.before_leave'))$$,
   'P0001', 'code invalide', 'voluntary departure also retires the previous code');
 

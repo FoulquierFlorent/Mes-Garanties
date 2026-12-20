@@ -4,10 +4,10 @@ import type { ComponentType } from "react";
 
 vi.mock("@tanstack/react-query", () => ({
   queryOptions: (options: unknown) => options,
-  useSuspenseQuery: () => ({
+  useSuspenseQuery: (opts:{queryKey:string[]}) => opts.queryKey[0]==="household" ? {data:{active:null,choices:[],uid:"u1"}} : ({
     data: [
       {
-        id: "shared-item",
+        household_id:null, id: "shared-item",
         name: "Lave-linge",
         category: "Électroménager",
         purchase_date: "2025-01-15",

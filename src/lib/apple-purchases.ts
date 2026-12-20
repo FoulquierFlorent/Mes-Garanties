@@ -62,7 +62,7 @@ async function confirmTransaction(
 
 export async function buyAppleProduct(productId: string) {
   if (!hasApplePurchases()) throw new Error("apple_store_checkout_disabled");
-  const context = await purchaseContext();
+  const context = await purchaseContext(true);
   // StoreKit can still hold an active purchase that the backend has not recorded.
   // Verify it before creating another reservation or opening the Apple purchase sheet.
   const existing = await syncStoreKitTransactions(context, false, productId);

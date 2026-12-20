@@ -1,3 +1,5 @@
+import {rememberHousehold} from "@/lib/household-scope";
+import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import { useReceiptAiConsent } from "@/hooks/useReceiptAiConsent";
 import { ReceiptAiPreference } from "@/components/ReceiptAiPreference";
 import { memberFrameColor, FRAME_COLORS } from "@/lib/members";
@@ -31,7 +33,11 @@ export const Route = createFileRoute("/_authenticated/foyer")({
 });
 
 function FoyerPage() {
-  const { data: h, isFetching, isRefetchError } = useSuspenseQuery(householdQuery);
+  const {data:{active}}=useSuspenseQuery(householdQuery);
+  return <FoyerContent key={active?.id ?? "private"} />;
+}
+function FoyerContent() {
+  const { data: {active:h,choices,uid}, isFetching, isRefetchError } = useSuspenseQuery(householdQuery);
   const { data: items } = useSuspenseQuery(itemsQuery);
   const qc = useQueryClient();
   const [name, setName] = useState("Maison");
@@ -74,8 +80,9 @@ function FoyerPage() {
   }
 
   async function create() {
-    const { error } = await supabase.rpc("create_household", { _name: name });
-    if (error) { toast.error("Création impossible"); return; }
+    const { data, error } = await supabase.rpc("create_household", { _name: name });
+    if (error || !data) { toast.error("Création impossible"); return; }
+    rememberHousehold(uid,data);
     toast.success("Foyer créé"); refresh();
   }
   async function join() {
@@ -92,6 +99,7 @@ function FoyerPage() {
         toast.error("Adhésion non confirmée. Vérifiez le code avec le propriétaire.");
         return;
       }
+      rememberHousehold(uid,data);
       setCode("");
       toast.success("Vous avez rejoint le foyer");
       refresh();
@@ -109,6 +117,7 @@ function FoyerPage() {
       const { data, error } = await supabase.auth.getUser();
       if (error || data.user?.id !== mine.user_id) throw new Error("user_changed");
       await removeHouseholdMembership(h.id, mine.user_id);
+      rememberHousehold(uid,null);
       toast.success("Vous avez quitté le foyer.");
     } catch {
       toast.error("Départ non confirmé. Vérifiez votre foyer.");
@@ -123,6 +132,15 @@ function FoyerPage() {
     }
   }
 
+  const joinForm = (
+      <div className="mt-6 space-y-3 rounded-lg border bg-card p-6">
+        <Label htmlFor="household-code">Rejoindre avec un code</Label>
+        <Input id="household-code" disabled={joining} placeholder="Code du foyer" autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
+        <p className="text-sm text-muted-foreground">Vos objets personnels et leurs justificatifs resteront privés. Les nouveaux objets ajoutés au foyer seront visibles par ses membres.</p>
+        <Button variant="outline" className="w-full" disabled={joining || !code.trim()} onClick={join}>{joining ? "Connexion…" : "Rejoindre le foyer"}</Button>
+      </div>
+  );
+
   if (h) {
     const today = todayISO();
     const hItems = items.filter((i) => i.household_id === h.id);
@@ -135,6 +153,7 @@ function FoyerPage() {
     };
     return (
       <main className="mx-auto max-w-xl px-4 py-8 sm:px-5 sm:py-10">
+      <HouseholdSwitcher />
         <header className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
           <div className="min-w-0">
             <h1 className="truncate text-4xl sm:text-5xl">{h.name}</h1>
@@ -157,6 +176,7 @@ function FoyerPage() {
           <StatTile value={h.members.length} label={`membre${h.members.length > 1 ? "s" : ""}`} />
         </div>
 
+        <details className="mt-5"><summary className="cursor-pointer">Rejoindre un autre foyer</summary>{joinForm}</details>
         <h2 className="mt-7 text-2xl">Membres</h2>
         <ul className="mt-3 grid grid-cols-2 gap-2.5">
           {h.members.map((m) => {
@@ -224,7 +244,7 @@ function FoyerPage() {
           )}
           <SettingRow icon={<CreditCard />} title="Offre et abonnement" hint={PLAN_LABELS[h.plan as PlanId]} open={open === "plan"} onToggle={() => toggle("plan")}>
             <p className="text-sm">Offre actuelle du foyer : <strong className="font-medium">{PLAN_LABELS[h.plan as PlanId] ?? h.plan}</strong></p>
-            <p className="mt-1 text-xs text-muted-foreground">Les droits d'abonnement sont gérés de manière sécurisée côté serveur.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Seul le propriétaire peut souscrire un abonnement pour ce foyer.</p>
             <p className="mt-2 text-xs text-muted-foreground">Le dossier d'assurance est réservé aux offres Solo, Famille et Titane. <Link to="/tarifs" className="underline">Voir les tarifs</Link></p>
           </SettingRow>
           <SettingRow icon={<LifeBuoy />} title="Aide et assistance" hint="Contacter le support" open={open === "help"} onToggle={() => toggle("help")}>
@@ -262,7 +282,7 @@ function FoyerPage() {
             </AlertDialog>
           </section>}
           <div className={!isOwner ? "border-t pt-4" : undefined}>
-            <DeleteAccount sharedItems={h.members.length > 1 ? items.filter((i) => i.user_id === me && i.household_id === h.id).length : 0} />
+            <DeleteAccount sharedItems={choices.length === 1 && h.members.length > 1 ? items.filter((i) => i.user_id === me && i.household_id === h.id).length : 0} />
           </div>
         </div>
         <section className="mt-7 border-t pt-5">
@@ -276,8 +296,10 @@ function FoyerPage() {
 
   return (
     <main className="mx-auto max-w-xl px-5 py-12">
+      <HouseholdSwitcher />
       <h1 className="text-4xl sm:text-5xl">Partager en famille</h1>
       <RightBanner variant="whisper" offset={2} className="mt-3" />
+      {!choices.some(choice=>choice.owner) && <>
       <p className="mt-3 text-muted-foreground">Créez un foyer et invitez les personnes de votre maison : tout le monde voit et gère les mêmes objets.</p>
       <div className="mt-8 space-y-3 rounded-lg border bg-card p-6">
         <Label>Nom du foyer</Label>
@@ -287,12 +309,8 @@ function FoyerPage() {
         )}
         <Button className="w-full" onClick={create}>Créer mon foyer</Button>
       </div>
-      <div className="mt-6 space-y-3 rounded-lg border bg-card p-6">
-        <Label htmlFor="household-code">Rejoindre avec un code</Label>
-        <Input id="household-code" disabled={joining} placeholder="Code du foyer" autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
-        <p className="text-sm text-muted-foreground">Vos objets personnels et leurs justificatifs resteront privés. Les nouveaux objets ajoutés au foyer seront visibles par ses membres.</p>
-        <Button variant="outline" className="w-full" disabled={joining || !code.trim()} onClick={join}>{joining ? "Connexion…" : "Rejoindre le foyer"}</Button>
-      </div>
+      </>}
+      {joinForm}
       <DeleteAccount sharedItems={0} />
       <section className="mt-7 border-t pt-5">
         <h2 className="text-2xl">Mon compte</h2>
