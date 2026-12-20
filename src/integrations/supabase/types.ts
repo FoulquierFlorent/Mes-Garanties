@@ -559,6 +559,23 @@ export type Database = {
         Args: { _household_id: string }
         Returns: boolean
       }
+      complete_maintenance_visit: {
+        Args: {
+          _covered: number
+          _description: string
+          _done: string
+          _due: string
+          _frequency: number
+          _id: string
+          _next: string
+          _notes: string
+          _paid: number
+          _parts: string
+          _professional: boolean
+          _provider: string
+        }
+        Returns: string
+      }
       create_household: { Args: { _name: string }; Returns: string }
       finish_store_checkout: {
         Args: {
