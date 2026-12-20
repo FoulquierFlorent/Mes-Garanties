@@ -1,4 +1,4 @@
-import { itemWarranties, status, type Status } from "@/lib/warranty";
+import { itemWarranties, warrantyStatus, type Status } from "@/lib/warranty";
 import type { Item } from "@/lib/items";
 
 export type InsuranceRow = {
@@ -10,17 +10,17 @@ export type InsuranceRow = {
   purchaseDate: string;
   orderNumber: string | null;
   price: number | null;
-  warranties: { label: string; end: string; status: Status }[];
-  overall: Status | null;
+  warranties: { label: string; end: string; status: Status | "upcoming" }[];
+  overall: Status | "upcoming" | null;
 };
 
 /** Récapitulatif du dossier : un objet par ligne, valeur totale déclarée. */
 export function buildInsuranceRows(items: Item[], today: string, names: Record<string, string> = {}) {
   const rows: InsuranceRow[] = items.map((it) => {
-    const warranties = itemWarranties(it).map((w) => ({ ...w, status: status(w.end, today) }));
-    const overall: Status | null = warranties.length === 0 ? null : warranties.some((w) => w.status === "active")
+    const warranties = itemWarranties(it).map((w) => ({ ...w, status: warrantyStatus(it, w, today) }));
+    const overall: Status | "upcoming" | null = warranties.length === 0 ? null : warranties.some((w) => w.status === "active")
       ? "active"
-      : warranties.some((w) => w.status === "soon") ? "soon" : "expired";
+      : warranties.some((w) => w.status === "soon") ? "soon" : warranties.some((w) => w.status === "upcoming") ? "upcoming" : "expired";
     return {
       id: it.id, name: it.name, category: it.category, brand: it.brand,
       owner: names[it.user_id] ?? "—", purchaseDate: it.purchase_date,
@@ -31,7 +31,7 @@ export function buildInsuranceRows(items: Item[], today: string, names: Record<s
   return { rows, total, unpriced: rows.filter((r) => r.price == null).length };
 }
 
-export const STATUS_TEXT: Record<Status, string> = { active: "Couverte", soon: "Bientôt expirée", expired: "Expirée" };
+export const STATUS_TEXT: Record<Status | "upcoming", string> = { active: "Couverte", soon: "Bientôt expirée", expired: "Expirée", upcoming: "À venir" };
 
 /** Garde les objets dont la date d'achat est dans la période (bornes incluses, null = pas de borne). */
 export function filterItemsByPeriod(items: Item[], from: string | null, to: string | null): Item[] {

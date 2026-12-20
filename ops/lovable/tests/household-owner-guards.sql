@@ -2,7 +2,7 @@ BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path = public, extensions;
 GRANT USAGE ON SCHEMA extensions TO authenticated, service_role;
-SELECT plan(54);
+SELECT plan(60);
 
 -- Synthetic accounts 1 (owner), 2 and 3 (guests), 4+ (invitees).
 CREATE FUNCTION pg_temp.fixture_id(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
@@ -17,6 +17,9 @@ BEGIN
   PERFORM set_config('request.jwt.claim.email', address, true);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', subject, 'email', address)::text, true);
 END $$;
+
+INSERT INTO auth.users (id,email,email_confirmed_at)
+  SELECT pg_temp.fixture_id(n), 'u'||n||'@example.invalid', now() FROM generate_series(1,8) n;
 
 INSERT INTO public.households (id, name, created_by)
   VALUES (pg_temp.fixture_id(100), 'Shared', pg_temp.fixture_id(1)),
@@ -60,17 +63,42 @@ WITH issued AS (
 )
 SELECT is((SELECT count(token) FROM issued), 4::bigint, 'owner can create invitations and receive their identifiers');
 DO $$ BEGIN
-  PERFORM set_config('test.redundant_link', (SELECT token::text FROM public.household_invitations WHERE email = 'U2@example.invalid'), true);
+  PERFORM set_config('test.redundant_link', (SELECT token::text FROM public.household_invitations WHERE email = 'u2@example.invalid'), true);
   PERFORM set_config('test.valid_link', (SELECT token::text FROM public.household_invitations WHERE email = 'u4@example.invalid'), true);
   PERFORM set_config('test.after_expiry', (SELECT token::text FROM public.household_invitations WHERE email = 'u5@example.invalid'), true);
   PERFORM set_config('test.expired_link', (SELECT token::text FROM public.household_invitations WHERE email = 'u6@example.invalid'), true);
 END $$;
 WITH sent AS (
-  UPDATE public.household_invitations SET last_sent_at = now(), expires_at = now() - interval '1 day'
+  UPDATE public.household_invitations SET last_sent_at = now()
     WHERE email = 'u6@example.invalid' AND status = 'pending' RETURNING id
 )
 SELECT is((SELECT count(id) FROM sent), 1::bigint, 'owner can track or resend a pending invitation');
 
+SELECT ok((SELECT bool_and(expires_at - created_at = interval '7 days' AND accepted_by IS NULL)
+  FROM public.household_invitations WHERE invited_by = auth.uid()), 'server sets a seven-day lifetime');
+SELECT ok(NOT has_column_privilege('authenticated','public.household_invitations','expires_at','UPDATE')
+  AND NOT has_column_privilege('authenticated','public.household_invitations','token','INSERT'),
+  'clients cannot choose the token or extend expiry');
+SELECT throws_ok($$INSERT INTO public.household_invitations (household_id,email,invited_by)
+ VALUES (pg_temp.fixture_id(100),'malformed',auth.uid())$$,'P0001','invalid_invitation_email','malformed address refused');
+SELECT throws_ok($$INSERT INTO public.household_invitations (household_id,email,invited_by)
+ VALUES (pg_temp.fixture_id(100),' U4@example.invalid ',auth.uid())$$,'23505',
+ 'duplicate key value violates unique constraint "household_pending_address"','only one pending link per recipient');
+RESET ROLE;
+UPDATE public.household_invitations SET expires_at = now() - interval '1 day' WHERE email = 'u6@example.invalid';
+UPDATE auth.users SET email_confirmed_at = NULL WHERE id = pg_temp.fixture_id(4);
+SET LOCAL ROLE authenticated;
+DO $$ BEGIN PERFORM pg_temp.login(4); END $$;
+SELECT throws_ok($$SELECT public.accept_household_invitation_private(current_setting('test.valid_link')::uuid)$$,
+ 'P0001','email_not_verified','unconfirmed account refused');
+RESET ROLE;
+UPDATE auth.users SET email_confirmed_at = now(),email = 'new@example.invalid' WHERE id = pg_temp.fixture_id(4);
+SET LOCAL ROLE authenticated;
+SELECT throws_ok($$SELECT public.accept_household_invitation_private(current_setting('test.valid_link')::uuid)$$,
+ 'P0001','email_different','old session address cannot redeem a link');
+RESET ROLE;
+UPDATE auth.users SET email = 'u4@example.invalid' WHERE id = pg_temp.fixture_id(4);
+SET LOCAL ROLE authenticated;
 DO $$ BEGIN PERFORM pg_temp.login(2); END $$;
 WITH removed AS (
   DELETE FROM public.household_members WHERE household_id = pg_temp.fixture_id(100)
@@ -111,7 +139,7 @@ SELECT is((SELECT user_id FROM removed), pg_temp.fixture_id(2), 'owner gets the 
 SELECT ok((SELECT invite_code <> current_setting('test.previous_code') FROM public.households WHERE id = pg_temp.fixture_id(100)),
   'the shared code changes immediately on removal');
 SELECT is((SELECT count(*) FROM public.household_invitations WHERE status = 'revoked'
-  AND email IN ('U2@example.invalid', 'legacy@example.invalid')), 2::bigint,
+  AND email IN ('u2@example.invalid', 'legacy@example.invalid')), 2::bigint,
   'pending links sent to or issued by the removed guest are revoked');
 WITH reopened AS (
   UPDATE public.household_invitations SET status = 'pending' WHERE status = 'revoked' RETURNING id

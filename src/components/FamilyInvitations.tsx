@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 type Invitation = {
   id: string;
   email: string;
-  token: string;
+  expires_at: string;
   status: "pending" | "accepted" | "revoked";
   created_at: string;
   last_sent_at: string | null;
@@ -27,7 +27,7 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
   const { data: invitations = [], isError, isPending } = useQuery({
     queryKey: key,
     queryFn: async () => {
-      const { data, error } = await supabase.from("household_invitations").select("id, email, token, status, created_at, last_sent_at").eq("household_id", householdId).order("created_at", { ascending: false });
+      const { data, error } = await supabase.from("household_invitations").select("id, email, expires_at, status, created_at, last_sent_at").eq("household_id", householdId).order("created_at", { ascending: false });
       if (error) throw error;
       return data as Invitation[];
     },
@@ -43,7 +43,7 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
     if (error) throw error;
   }
 
-  async function updatePending(id: string, changes: { status?: "revoked"; last_sent_at?: string; expires_at?: string }) {
+  async function updatePending(id: string, changes: { status?: "revoked"; last_sent_at?: string }) {
     const { data, error } = await supabase.from("household_invitations")
       .update(changes)
       .eq("household_id", householdId)
@@ -54,42 +54,43 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
     return !error && data?.id === id;
   }
 
-  async function invite(event: React.FormEvent) {
-    event.preventDefault();
-    if (!me || !canSend) return;
-    const address = email.trim().toLowerCase();
-    setBusy("new");
+  async function issue(address: string, previous?: Invitation) {
+    if (!me || !canSend || busy) return;
+    if (!previous && invitations.some(i => i.status === "pending" && i.email.toLowerCase() === address)) {
+      toast.error("Une invitation existe déjà. Utilisez Renvoyer pour remplacer son lien.");
+      return;
+    }
+    setBusy(previous?.id ?? "new");
     try {
-      const { data, error } = await supabase.from("household_invitations").insert({ household_id: householdId, email: address, invited_by: me, last_sent_at: null }).select("id, token").single();
-      if (error) throw error;
-      await sendEmail(address, data.token);
+      if (previous && !await updatePending(previous.id, { status: "revoked" })) {
+        toast.error("Invitation modifiée. Vérifiez la liste avant de renvoyer.");
+        return;
+      }
+      const { data, error } = await supabase.from("household_invitations")
+        .insert({ household_id: householdId, email: address, invited_by: me, last_sent_at: null })
+        .select("id, token").single();
+      if (error || !data?.token) throw new Error("creation_failed");
+      try {
+        await sendEmail(address, data.token);
+      } catch {
+        await updatePending(data.id, { status: "revoked" });
+        throw new Error("delivery_failed");
+      }
       const tracked = await updatePending(data.id, { last_sent_at: new Date().toISOString() });
-      setEmail("");
-      if (!tracked) { toast.error("E-mail envoyé. Vérifiez le statut de l’invitation."); await qc.invalidateQueries({ queryKey: key }); return; }
-      toast.success("Invitation envoyée par e-mail");
-      await qc.invalidateQueries({ queryKey: key });
+      if (!previous) setEmail("");
+      if (!tracked) toast.error("Envoi demandé. Vérifiez le statut de l’invitation.");
+      else toast.success(previous ? "Nouvelle invitation envoyée. L’ancien lien est désactivé." : "Invitation envoyée par e-mail");
     } catch {
-      toast.error("Envoi non confirmé. Vérifiez les invitations en attente avant de réessayer.");
-      await qc.invalidateQueries({ queryKey: key });
+      toast.error("Envoi non confirmé. Vérifiez la liste avant de réessayer.");
     } finally {
+      await qc.invalidateQueries({ queryKey: key });
       setBusy(null);
     }
   }
 
-  async function resend(invitation: Invitation) {
-    if (!canSend) return;
-    setBusy(invitation.id);
-    try {
-      await sendEmail(invitation.email, invitation.token);
-      const tracked = await updatePending(invitation.id, { last_sent_at: new Date().toISOString(), expires_at: new Date(Date.now() + 7 * 86400000).toISOString() });
-      if (!tracked) throw new Error("invitation_not_pending");
-      toast.success("Invitation renvoyée");
-    } catch {
-      toast.error("Renvoi non confirmé. Vérifiez le statut de l’invitation.");
-    } finally {
-      await qc.invalidateQueries({ queryKey: key });
-      setBusy(null);
-    }
+  function invite(event: React.FormEvent) {
+    event.preventDefault();
+    void issue(email.trim().toLowerCase());
   }
 
   async function revoke(invitation: Invitation) {
@@ -110,7 +111,7 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
     <section className="mt-6 rounded-lg border bg-card p-6">
       <h2 className="text-2xl">{canSend ? "Inviter par e-mail" : "Invitations en attente"}</h2>
       {canSend && <>
-        <p className="mt-1 text-sm text-muted-foreground">La personne recevra un lien sécurisé pour créer son compte ou se connecter, puis rejoindre ce foyer.</p>
+        <p className="mt-1 text-sm text-muted-foreground">La personne recevra un lien sécurisé pour créer son compte ou se connecter, puis confirmer son adhésion. Renvoyer une invitation invalide son ancien lien.</p>
         <form onSubmit={invite} className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
           <div className="flex-1 space-y-1.5">
             <Label htmlFor="family-invite-email">Adresse e-mail</Label>
@@ -125,10 +126,10 @@ export function FamilyInvitations({ householdId, plan }: { householdId: string; 
           {visible.map((invitation) => (
             <li key={invitation.id} className="flex flex-wrap items-center gap-2 py-3 text-sm">
               <span className="min-w-0 flex-1 truncate">{invitation.email}</span>
-              <span className="text-xs text-muted-foreground">{invitation.status === "pending" ? "En attente" : invitation.status === "accepted" ? "Acceptée" : "Révoquée"}</span>
+              <span className="text-xs text-muted-foreground">{invitation.status === "pending" ? (Date.parse(invitation.expires_at) <= Date.now() ? "Expirée" : "En attente") : invitation.status === "accepted" ? "Acceptée" : "Révoquée"}</span>
               {invitation.status === "pending" && (
                 <span className="flex gap-1">
-                  {canSend && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => resend(invitation)}><RefreshCw />Renvoyer</Button>}
+                  {canSend && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => issue(invitation.email, invitation)}><RefreshCw />Renvoyer</Button>}
                   <Button size="sm" variant="ghost" className="text-destructive" disabled={busy !== null} onClick={() => revoke(invitation)}><X />Révoquer</Button>
                 </span>
               )}

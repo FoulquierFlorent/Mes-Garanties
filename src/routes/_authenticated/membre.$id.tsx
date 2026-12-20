@@ -3,7 +3,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { RightBanner } from "@/components/RightBanner";
 import { householdQuery, itemsQuery, todayISO } from "@/lib/items";
-import { itemWarranties, status } from "@/lib/warranty";
+import { itemWarranties, warrantyStatus } from "@/lib/warranty";
 import { memberDotClass } from "@/lib/members";
 import { ItemRow, StatTile } from "@/components/HouseholdUi";
 import { PrivateProfile } from "@/components/PrivateProfile";
@@ -25,7 +25,7 @@ function MemberSpace() {
   const name = member?.display_name?.trim() || "Membre";
   const me = useUserId();
   const isMe = me === id;
-  const covered = own.filter((i) => itemWarranties(i).some((w) => status(w.end, today) !== "expired")).length;
+  const covered = own.filter((i) => itemWarranties(i).some((w) => ["active", "soon"].includes(warrantyStatus(i, w, today)))).length;
 
   return (
     <main className="mx-auto max-w-xl px-4 py-8 sm:px-5 sm:py-10">

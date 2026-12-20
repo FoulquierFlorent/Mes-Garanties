@@ -26,7 +26,7 @@ import {
   type InsuranceCoverage,
 } from "@/lib/insurance";
 import { StatusBadge } from "@/components/HouseholdUi";
-import { status } from "@/lib/warranty";
+import { status, warrantyStatus } from "@/lib/warranty";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -61,7 +61,7 @@ export function ItemWarrantyDetails({ item }: { item: Item }) {
                   <span className="min-w-0 break-words">{w.label}</span>
                 </h3>
                 <div className="flex items-center gap-1">
-                  <StatusBadge value={status(w.end, todayISO())} />
+                  <StatusBadge value={warrantyStatus(item, w, todayISO())} />
                   <WarrantyInfo warrantyKey={w.key} />
                 </div>
               </div>
@@ -85,7 +85,7 @@ export function ItemWarrantyDetails({ item }: { item: Item }) {
                 <div className="flex flex-wrap justify-between gap-x-3">
                   <dt className="text-muted-foreground">Temps restant</dt>
                   <dd>
-                    {remaining < 0 ? "Expirée" : `${remaining} jour${remaining > 1 ? "s" : ""}`}
+                    {start > todayISO() ? "À venir" : remaining < 0 ? "Expirée" : `${remaining} jour${remaining > 1 ? "s" : ""}`}
                   </dd>
                 </div>
                 <div className="pt-2">

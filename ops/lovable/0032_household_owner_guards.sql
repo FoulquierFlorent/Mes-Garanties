@@ -68,7 +68,7 @@ ALTER POLICY "family update invitations" ON public.household_invitations
   )
   WITH CHECK (
     status = 'revoked' OR (
-      status = 'pending' AND invited_by = (SELECT auth.uid())
+      status = 'pending' AND expires_at > clock_timestamp() AND invited_by = (SELECT auth.uid())
       AND public.get_household_effective_plan(household_id) = 'famille'
     )
   );
@@ -76,7 +76,7 @@ ALTER POLICY "family update invitations" ON public.household_invitations
 REVOKE INSERT, UPDATE ON public.household_invitations FROM PUBLIC, anon, authenticated;
 --> statement-breakpoint
 GRANT INSERT (household_id, email, invited_by, last_sent_at),
-      UPDATE (last_sent_at, expires_at, status)
+      UPDATE (last_sent_at, status)
   ON public.household_invitations TO authenticated;
 --> statement-breakpoint
 -- Run in the same transaction as the departure, including account deletion.
@@ -146,9 +146,12 @@ DECLARE
   h public.households%ROWTYPE;
   invitation public.household_invitations%ROWTYPE;
   person uuid := auth.uid();
-  address text := auth.jwt()->>'email';
+  address text;
 BEGIN
   IF person IS NULL THEN RAISE EXCEPTION 'not_authenticated'; END IF;
+  SELECT lower(btrim(u.email)) INTO address FROM auth.users u
+    WHERE u.id = person AND u.email_confirmed_at IS NOT NULL FOR SHARE;
+  IF nullif(address, '') IS NULL THEN RAISE EXCEPTION 'email_not_verified'; END IF;
   SELECT * INTO h FROM public.households
     WHERE id = (SELECT i.household_id FROM public.household_invitations i WHERE i.token = _token)
     FOR UPDATE;
@@ -189,4 +192,34 @@ REVOKE ALL ON FUNCTION public.join_household_private(text), public.accept_househ
   FROM PUBLIC, anon, service_role;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION public.join_household_private(text), public.accept_household_invitation_private(uuid)
+  TO authenticated;
+
+--> statement-breakpoint
+-- Never extend an old invitation. A resend revokes it and creates a new token.
+CREATE FUNCTION public.prepare_household_invitation()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+BEGIN
+  NEW.email := lower(btrim(NEW.email));
+  IF length(NEW.email) > 254 OR NEW.email !~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$' THEN
+    RAISE EXCEPTION 'invalid_invitation_email';
+  END IF;
+  NEW.token := gen_random_uuid();
+  NEW.status := 'pending';
+  NEW.accepted_by := NULL;
+  NEW.created_at := clock_timestamp();
+  NEW.expires_at := NEW.created_at + interval '7 days';
+  NEW.last_sent_at := NULL;
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER prepare_household_invitation BEFORE INSERT ON public.household_invitations
+FOR EACH ROW EXECUTE FUNCTION public.prepare_household_invitation();
+--> statement-breakpoint
+CREATE UNIQUE INDEX household_pending_address ON public.household_invitations
+  (household_id, lower(btrim(email))) WHERE status = 'pending';
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION public.accept_household_invitation(uuid), public.join_household(text)
+  FROM PUBLIC, anon;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION public.accept_household_invitation(uuid), public.join_household(text)
   TO authenticated;

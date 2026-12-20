@@ -52,6 +52,7 @@ function InvitationPage() {
       const { data, error: rpcError } = await supabase.rpc("accept_household_invitation_private", { _token: token });
       if (rpcError || !data) {
         if (rpcError?.code === "PGRST202") setError("Le partage sécurisé est temporairement indisponible.");
+        else if (rpcError?.message.includes("email_not_verified")) setError("Confirmez votre adresse e-mail avant de rouvrir cette invitation.");
         else if (rpcError?.message.includes("email_different")) setError("Ce lien appartient à une autre adresse e-mail.");
         else setError("Cette invitation est invalide, expirée ou indisponible.");
         return;

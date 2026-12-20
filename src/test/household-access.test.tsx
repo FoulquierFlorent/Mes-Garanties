@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
   from: vi.fn(),
   getUser: vi.fn(),
   getSession: vi.fn(),
+  send: vi.fn(),
+  insert: vi.fn(),
   navigate: vi.fn(),
   rpc: vi.fn(),
   remove: vi.fn(),
@@ -20,7 +22,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     from: api.from,
-    auth: { getUser: api.getUser, getSession: api.getSession },
+    auth: { signInWithOtp: api.send, getUser: api.getUser, getSession: api.getSession },
     rpc: api.rpc,
   },
 }));
@@ -95,6 +97,7 @@ beforeEach(() => {
     if (table === "household_invitations")
       return {
         update: api.update,
+        insert: api.insert,
         select: () => ({
           eq: () => ({ order: async () => ({ data: [{ ...pending, status: "revoked" }] }) }),
         }),
@@ -313,5 +316,55 @@ describe("Adhésion sans transfert des documents personnels", () => {
     expect(screen.getByText(/dernier membre/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Quitter le foyer" })).not.toBeInTheDocument();
     expect(api.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("Envoi simulé des invitations", () => {
+  function prepare() {
+    api.insert.mockReturnValue({
+      select: () => ({
+        single: async () => ({ data: { id: "new-id", token: "new-link" }, error: null }),
+      }),
+    });
+    mutation.maybeSingle
+      .mockResolvedValueOnce({ data: { id: pending.id }, error: null })
+      .mockResolvedValueOnce({ data: { id: "new-id" }, error: null });
+    show();
+    fireEvent.click(screen.getByRole("button", { name: /Gérer les membres/ }));
+  }
+  it("révoque avant de renvoyer et utilise exclusivement le nouveau lien", async () => {
+    api.send.mockResolvedValueOnce({ error: null });
+    prepare();
+    fireEvent.click(screen.getByRole("button", { name: "Renvoyer" }));
+    await waitFor(() => expect(api.success).toHaveBeenCalledOnce());
+    expect(api.update).toHaveBeenNthCalledWith(1, { status: "revoked" });
+    expect(api.update.mock.invocationCallOrder[0]).toBeLessThan(
+      api.insert.mock.invocationCallOrder[0]!,
+    );
+    expect(api.send).toHaveBeenCalledExactlyOnceWith({
+      email: pending.email,
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: window.location.origin + "/invitation/new-link",
+      },
+    });
+    expect(api.update).toHaveBeenNthCalledWith(2, { last_sent_at: expect.any(String) });
+  });
+  it("retire également le nouveau lien si l’envoi échoue", async () => {
+    api.send.mockResolvedValueOnce({ error: { message: "offline" } });
+    prepare();
+    fireEvent.click(screen.getByRole("button", { name: "Renvoyer" }));
+    await waitFor(() => expect(api.error).toHaveBeenCalledOnce());
+    expect(api.update).toHaveBeenNthCalledWith(2, { status: "revoked" });
+    expect(mutation.eq).toHaveBeenCalledWith("id", "new-id");
+    expect(api.success).not.toHaveBeenCalled();
+  });
+  it("n’envoie rien si l’ancienne invitation vient d’être acceptée", async () => {
+    prepare();
+    mutation.maybeSingle.mockReset().mockResolvedValue({ data: null, error: null });
+    fireEvent.click(screen.getByRole("button", { name: "Renvoyer" }));
+    await waitFor(() => expect(api.error).toHaveBeenCalledOnce());
+    expect(api.send).not.toHaveBeenCalled();
+    expect(api.insert).not.toHaveBeenCalled();
   });
 });
