@@ -4,6 +4,44 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Bell, CalendarDays, ShieldCheck } from "lucide-react";
 
+import { useState, useEffect, useRef } from "react";
+import { supabase } from "@/integrations/supabase/client";
+
+function IsolatedDeliveryCheck() {
+  const [preview, setPreview] = useState(false);
+  const [result, setResult] = useState("");
+  const sent = useRef(false);
+  useEffect(() => { setPreview(location.hostname === "id-preview--5dff586d-35b4-45df-97ae-ecafc1197eac.lovable.app" && location.protocol === "https:"); }, []);
+  async function sendEmail(address: string, token: string) {
+    const { error } = await supabase.auth.signInWithOtp({
+      email: address,
+      options: { shouldCreateUser: true, emailRedirectTo: `${window.location.origin}/invitation/${token}` },
+    });
+    if (error) throw error;
+  }
+
+  if (!preview) return null;
+  return <form className="p-5" onSubmit={async (event) => {
+    event.preventDefault();
+    const address = String(new FormData(event.currentTarget).get("recipient")).trim().toLowerCase();
+    if (sent.current || !/^[a-z0-9.]+\+test@gmail\.com$/.test(address)) return;
+    sent.current = true;
+    setResult("Envoi en cours");
+    try {
+      // Un identifiant sans enregistrement ne permet de rejoindre aucun foyer.
+      await sendEmail(address, crypto.randomUUID());
+      setResult("Envoi accepté");
+    } catch (e) {
+      const code = e && typeof e === "object" && "status" in e ? Number(e.status) : 0;
+      setResult("Envoi non confirmé " + code);
+    }
+  }}>
+    <label>Adresse de test isolé<input name="recipient" required type="email" autoComplete="off" /></label>
+    <button disabled={!!result} type="submit">Tester un envoi isolé</button>
+    <p role="status">{result}</p>
+  </form>;
+}
+
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
@@ -27,6 +65,7 @@ const features = [
 function Index() {
   return (
     <main>
+      <IsolatedDeliveryCheck />
       <section className="mx-auto max-w-6xl px-5 pt-20 pb-24 sm:pt-32">
         <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Suivi de garanties</p>
         <h1 className="mt-6 max-w-3xl text-5xl leading-[1.05] sm:text-7xl">
