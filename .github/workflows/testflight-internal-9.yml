@@ -135,13 +135,16 @@ jobs:
           export COCOAPODS_DISABLE_STATS=true
           specs="$RUNNER_TEMP/local-specs"
           git init -q "$specs"
-          mkdir -p "$specs/Specs/1/9/a/IONFilesystemLib/1.1.4"
-          podspec="$specs/Specs/1/9/a/IONFilesystemLib/1.1.4/IONFilesystemLib.podspec.json"
+          mkdir -p "$specs/Specs/IONFilesystemLib/1.1.4"
+          podspec="$specs/Specs/IONFilesystemLib/1.1.4/IONFilesystemLib.podspec.json"
           curl -fsSL --retry 4 "https://raw.githubusercontent.com/CocoaPods/Specs/master/Specs/1/9/a/IONFilesystemLib/1.1.4/IONFilesystemLib.podspec.json" -o "$podspec"
           test "$(git hash-object "$podspec")" = "520ddf64166389ce90a3d8ad28c1dd8200a7980c"
           git -C "$specs" add Specs
           git -C "$specs" -c user.email=ci@example.invalid -c user.name=CI commit --allow-empty -qm 'Capacitor and official IONFilesystemLib 1.1.4'
           echo "source 'file://$specs'" >> ios/App/Podfile
+          sed -i '' "/^target 'App' do/a\\
+            pod 'IONFilesystemLib', :podspec => '$podspec'
+          " ios/App/Podfile
           bunx cap sync ios
           cd ios/App
           grep -q 'CapacitorPushNotifications' Podfile.lock
