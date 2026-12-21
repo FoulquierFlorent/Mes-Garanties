@@ -131,9 +131,16 @@ jobs:
         env:
           MES_GARANTIES_NATIVE_TEST_ORIGIN: https://mes-garanties-staging.foulquier-f.workers.dev
         run: |
+          set -euo pipefail
+          export COCOAPODS_DISABLE_STATS=true
+          specs="$RUNNER_TEMP/local-specs"
+          git init -q "$specs"
+          git -C "$specs" -c user.email=ci@example.invalid -c user.name=CI commit --allow-empty -qm 'Local path dependencies only'
+          echo "source 'file://$specs'" >> ios/App/Podfile
           bunx cap sync ios
           cd ios/App
-          pod install --repo-update
+          grep -q 'CapacitorPushNotifications' Podfile.lock
+          pod install --deployment
 
       - name: Vérification effective de la plateforme iOS et d'Interface Builder
         shell: bash
