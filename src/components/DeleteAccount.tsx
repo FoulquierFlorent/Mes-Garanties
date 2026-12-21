@@ -1,3 +1,4 @@
+import { clearPushAfterLogout } from "@/lib/native-push";
 import {
   appleProviderRefreshToken,
   rememberAppleProviderRefreshToken,
@@ -90,6 +91,7 @@ export function DeleteAccount({ sharedItems }: { sharedItems: number }) {
       }
       rememberAppleProviderRefreshToken("");
       await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+      await clearPushAfterLogout().catch(() => {});
       toast.success("Votre compte a été supprimé.");
       window.location.href = res.appleManualRevocation
         ? "/suppression-compte#retirer-acces-apple"

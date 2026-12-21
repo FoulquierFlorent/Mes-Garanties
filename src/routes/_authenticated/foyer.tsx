@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FamilyInvitations } from "@/components/FamilyInvitations";
 import { RemoveMember } from "@/components/RemoveMember";
+import { NativeReminders } from "@/components/NativeReminders";
 import { EmailAlertPreferences } from "@/components/EmailAlertPreferences";
 import { DeleteAccount } from "@/components/DeleteAccount";
 import { SignOutButton } from "@/components/SignOutButton";
@@ -152,6 +153,7 @@ function FoyerPage() {
           {mine && (
             <SettingRow icon={<Bell />} title="Alertes de garantie" hint="Rappel par e-mail avant l'échéance" open={open === "alerts"} onToggle={() => toggle("alerts")}>
               <EmailAlertPreferences householdId={h.id} userId={mine.user_id} />
+              <NativeReminders key={mine.user_id} user={mine.user_id} />
             </SettingRow>
           )}
           {mine && (
@@ -244,6 +246,7 @@ function FoyerPage() {
         <Input placeholder="AB12CD" value={code} onChange={(e) => setCode(e.target.value)} />
         <Button variant="outline" className="w-full" onClick={join}>Rejoindre</Button>
       </div>
+      {me && <NativeReminders key={me} user={me} />}
       <DeleteAccount sharedItems={0} />
       <section className="mt-7 border-t pt-5">
         <h2 className="text-2xl">Mon compte</h2>

@@ -27,6 +27,7 @@ const config: CapacitorConfig = {
     contentInset: "never",
   },
   plugins: {
+    PushNotifications: { presentationOptions: ["alert", "sound"] },
     SplashScreen: {
       backgroundColor: "#faf7f2",
       launchShowDuration: 1500,

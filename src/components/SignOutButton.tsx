@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
 import { toast } from "sonner";
+import { clearPushAfterLogout } from "@/lib/native-push";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
@@ -21,6 +22,7 @@ export function SignOutButton({ compact = false }: { compact?: boolean }) {
       queryClient.clear();
       const { error } = await supabase.auth.signOut({ scope: "local" });
       if (error) throw error;
+      await clearPushAfterLogout().catch(() => {});
       await navigate({ to: "/auth", replace: true });
       setOpen(false);
     } catch {

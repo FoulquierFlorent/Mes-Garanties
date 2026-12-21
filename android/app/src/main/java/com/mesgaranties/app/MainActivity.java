@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle state) {
         registerPlugin(MesGarantiesPlayBillingPlugin.class);
+        registerPlugin(PushSetupPlugin.class);
         super.onCreate(state);
     }
 }

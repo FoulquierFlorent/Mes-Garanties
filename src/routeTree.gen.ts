@@ -29,6 +29,7 @@ import { Route as AuthenticatedObjetIdRouteImport } from './routes/_authenticate
 import { Route as ApiAppleNotificationsRouteImport } from './routes/api/apple/notifications'
 import { Route as ApiExportsTypeRouteImport } from './routes/api/exports/$type'
 import { Route as ApiGooglePlayNotificationsRouteImport } from './routes/api/google-play/notifications'
+import { Route as ApiPublicJobsSendNativeRemindersRouteImport } from './routes/api/public/jobs/send-native-reminders'
 import { Route as ApiPublicJobsSendWarrantyRemindersRouteImport } from './routes/api/public/jobs/send-warranty-reminders'
 import { Route as LovableEmailTransactionalPreviewRouteImport } from './routes/lovable/email/transactional/preview'
 
@@ -133,6 +134,12 @@ const ApiGooglePlayNotificationsRoute =
     path: '/api/google-play/notifications',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicJobsSendNativeRemindersRoute =
+  ApiPublicJobsSendNativeRemindersRouteImport.update({
+    id: '/api/public/jobs/send-native-reminders',
+    path: '/api/public/jobs/send-native-reminders',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicJobsSendWarrantyRemindersRoute =
   ApiPublicJobsSendWarrantyRemindersRouteImport.update({
     id: '/api/public/jobs/send-warranty-reminders',
@@ -166,6 +173,7 @@ export interface FileRoutesByFullPath {
   '/api/apple/notifications': typeof ApiAppleNotificationsRoute
   '/api/exports/$type': typeof ApiExportsTypeRoute
   '/api/google-play/notifications': typeof ApiGooglePlayNotificationsRoute
+  '/api/public/jobs/send-native-reminders': typeof ApiPublicJobsSendNativeRemindersRoute
   '/api/public/jobs/send-warranty-reminders': typeof ApiPublicJobsSendWarrantyRemindersRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
@@ -189,6 +197,7 @@ export interface FileRoutesByTo {
   '/api/apple/notifications': typeof ApiAppleNotificationsRoute
   '/api/exports/$type': typeof ApiExportsTypeRoute
   '/api/google-play/notifications': typeof ApiGooglePlayNotificationsRoute
+  '/api/public/jobs/send-native-reminders': typeof ApiPublicJobsSendNativeRemindersRoute
   '/api/public/jobs/send-warranty-reminders': typeof ApiPublicJobsSendWarrantyRemindersRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
@@ -214,6 +223,7 @@ export interface FileRoutesById {
   '/api/apple/notifications': typeof ApiAppleNotificationsRoute
   '/api/exports/$type': typeof ApiExportsTypeRoute
   '/api/google-play/notifications': typeof ApiGooglePlayNotificationsRoute
+  '/api/public/jobs/send-native-reminders': typeof ApiPublicJobsSendNativeRemindersRoute
   '/api/public/jobs/send-warranty-reminders': typeof ApiPublicJobsSendWarrantyRemindersRoute
   '/lovable/email/transactional/preview': typeof LovableEmailTransactionalPreviewRoute
 }
@@ -239,6 +249,7 @@ export interface FileRouteTypes {
     | '/api/apple/notifications'
     | '/api/exports/$type'
     | '/api/google-play/notifications'
+    | '/api/public/jobs/send-native-reminders'
     | '/api/public/jobs/send-warranty-reminders'
     | '/lovable/email/transactional/preview'
   fileRoutesByTo: FileRoutesByTo
@@ -262,6 +273,7 @@ export interface FileRouteTypes {
     | '/api/apple/notifications'
     | '/api/exports/$type'
     | '/api/google-play/notifications'
+    | '/api/public/jobs/send-native-reminders'
     | '/api/public/jobs/send-warranty-reminders'
     | '/lovable/email/transactional/preview'
   id:
@@ -286,6 +298,7 @@ export interface FileRouteTypes {
     | '/api/apple/notifications'
     | '/api/exports/$type'
     | '/api/google-play/notifications'
+    | '/api/public/jobs/send-native-reminders'
     | '/api/public/jobs/send-warranty-reminders'
     | '/lovable/email/transactional/preview'
   fileRoutesById: FileRoutesById
@@ -304,6 +317,7 @@ export interface RootRouteChildren {
   ApiAppleNotificationsRoute: typeof ApiAppleNotificationsRoute
   ApiExportsTypeRoute: typeof ApiExportsTypeRoute
   ApiGooglePlayNotificationsRoute: typeof ApiGooglePlayNotificationsRoute
+  ApiPublicJobsSendNativeRemindersRoute: typeof ApiPublicJobsSendNativeRemindersRoute
   ApiPublicJobsSendWarrantyRemindersRoute: typeof ApiPublicJobsSendWarrantyRemindersRoute
   LovableEmailTransactionalPreviewRoute: typeof LovableEmailTransactionalPreviewRoute
 }
@@ -450,6 +464,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiGooglePlayNotificationsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/jobs/send-native-reminders': {
+      id: '/api/public/jobs/send-native-reminders'
+      path: '/api/public/jobs/send-native-reminders'
+      fullPath: '/api/public/jobs/send-native-reminders'
+      preLoaderRoute: typeof ApiPublicJobsSendNativeRemindersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/jobs/send-warranty-reminders': {
       id: '/api/public/jobs/send-warranty-reminders'
       path: '/api/public/jobs/send-warranty-reminders'
@@ -504,6 +525,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAppleNotificationsRoute: ApiAppleNotificationsRoute,
   ApiExportsTypeRoute: ApiExportsTypeRoute,
   ApiGooglePlayNotificationsRoute: ApiGooglePlayNotificationsRoute,
+  ApiPublicJobsSendNativeRemindersRoute: ApiPublicJobsSendNativeRemindersRoute,
   ApiPublicJobsSendWarrantyRemindersRoute:
     ApiPublicJobsSendWarrantyRemindersRoute,
   LovableEmailTransactionalPreviewRoute: LovableEmailTransactionalPreviewRoute,
