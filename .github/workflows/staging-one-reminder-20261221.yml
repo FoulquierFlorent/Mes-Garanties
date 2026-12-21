@@ -1,0 +1,65 @@
+name: Rappel unique iOS staging décembre
+on:
+  push:
+    branches: [fix/ios-staging-auth-20261202]
+    paths: [.github/workflows/staging-one-reminder-20261221.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mes-garanties-cloudflare-staging
+  cancel-in-progress: false
+jobs:
+  reminder:
+    if: github.repository == 'FoulquierFlorent/Mes-Garanties' && github.ref == 'refs/heads/fix/ios-staging-auth-20261202' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: staging.
+    timeout-minutes: 8
+    steps:
+      - name: Vérifier la préproduction, attendre le créneau, lancer un rappel et restaurer
+        env:
+          CF: ${{ secrets.MG_NATIVE_PUSH_STAGING_TOKEN }}
+          ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+          DB: ${{ vars.STAGING_SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {randomBytes} from 'node:crypto';
+          import {isDeepStrictEqual as same} from 'node:util';
+          const {CF,ACCOUNT,DB}=process.env;
+          const check=(v,m)=>{if(!v)throw Error(m)};
+          const start=Date.parse('2026-12-21T02:36:00Z');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          check(CF&&/^[a-f0-9]{32}$/.test(ACCOUNT)&&DB==='https://suavbysbjsrfjwwolrnt.supabase.co','staging');
+          const api=async(path,method='GET',body)=>{
+          const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT+'/workers/scripts/mes-garanties-staging/'+path,{method,headers:{Authorization:'Bearer '+CF,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(12000)});
+          const j=await r.json();check(r.ok&&j.success,'CF '+r.status+' '+method);return j.result};
+          const active=async()=>{const v=(await api('deployments')).deployments[0].versions;check(v.length===1&&v[0].percentage===100,'traffic');return v[0].version_id};
+          const before=await active();check(before.startsWith('b0599b36-'),'unexpected version');
+          const list=(await api('versions?per_page=5')).items;
+          const base=list.find(x=>x.id.startsWith('7a0bd9fd-'))?.id;
+          check(base&&list[0].id===before&&Date.now()<start+60000&&Date.now()>start-300000,'timing');
+          const env=async id=>Object.fromEntries((await api('versions/'+id)).resources.bindings.map(b=>[b.name,b]));
+          const old=await env(base),tmp=await env(before),flag='MG_PUSH_TEST_CRON_ENABLED',key='LOVABLE_CRON_SECRET';
+          check(!tmp[key]&&!tmp[key+'_PREVIOUS']&&tmp.MG_PUSH_MODE.text==='preproduction'&&tmp.MG_PUSH_ENABLED.text==='true'&&tmp.SUPABASE_URL.text===DB&&tmp.MG_PUSH_TEST_USER_IDS.type==='secret_text'&&tmp[flag].text==='true'&&old[flag].text==='false'&&same({...tmp,[flag]:old[flag]},old),'settings');
+          console.log('STAGING_VERIFIED');
+          await sleep(Math.max(0,start-Date.now()-18000));
+          check(await active()===before,'concurrent change');
+          const secret=randomBytes(48).toString('hex');
+          try{
+          await api('secrets','PUT',{name:key,text:secret,type:'secret_text'});
+          const current=await active(),bindings=await env(current);
+          check(bindings[key]?.type==='secret_text','secret');
+          delete bindings[key];check(same(bindings,tmp),'changed');
+          await sleep(Math.max(9000,start-Date.now()));
+          check(await active()===current&&Date.now()<start+90000,'window');
+          const r=await fetch('https://mes-garanties-staging.foulquier-f.workers.dev/api/public/jobs/send-native-reminders',{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:'{}',redirect:'error',signal:AbortSignal.timeout(33000)});
+          console.log('REMINDER_HTTP',r.status);
+          const j=await r.json();
+          console.log('RESULT',Number(j.sent),Number(j.failed),Number(j.expired));
+          check(r.ok&&j.sent===1&&!j.failed&&!j.expired,'result');
+          }finally{
+          const id=await active(),b=await env(id);delete b[key];check(same(b,tmp),'concurrent settings');
+          await api('deployments','POST',{strategy:'percentage',versions:[{version_id:base,percentage:100}],annotations:{'workers/message':'Fin du test unique de rappel en préproduction'}});
+          check(await active()===base,'restore');console.log('RESTORED',base.slice(0,8));
+          }
+          JS
