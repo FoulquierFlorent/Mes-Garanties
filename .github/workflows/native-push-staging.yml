@@ -80,8 +80,7 @@ jobs:
             const r=await fetch('https://api.cloudflare.com/client/v4/'+route,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(18000)});
             const v=await r.json();guard(r.ok&&v.success,'Cloudflare HTTP '+r.status+' '+JSON.stringify(v.errors?.map(e=>Number(e.code))));return v.result;
           }
-          let account=process.env.ACCOUNT;
-          if(!account){const a=await api('accounts?per_page=2');guard(a.length===1,'account');account=a[0].id;}
+          const account=process.env.ACCOUNT;
           guard(/^[a-f0-9]{32}$/.test(account),'account ID');
           const path='accounts/'+account+'/workers/scripts/mes-garanties-staging';
           const active=async()=>{
