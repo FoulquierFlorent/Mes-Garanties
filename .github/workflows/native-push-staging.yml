@@ -119,16 +119,57 @@ jobs:
           try{
             execFileSync(RUNNER_TEMP+'/cli/node_modules/.bin/wrangler',['versions','upload','--config','.output/server/wrangler.json','--keep-vars','--tag',tag,'--message','Corrections mobiles et tests Apple Sandbox en préproduction'],{env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},timeout:150000,stdio:'pipe'});
           }catch(e){const log=(String(e.stdout||'')+String(e.stderr||'')).replace(/\x1b\[[0-9;]*m/g,'');const codes=log.match(/\[code: \d+\]/gi);throw Error('upload interrupted '+(codes||[]).join(' '));}
-          const after=await latest();guard(before!==after && after!==latestBefore && /^[0-9a-f-]{36}$/.test(after),'version');
-          const next=await details(after);
+          let after=await latest();guard(before!==after && after!==latestBefore && /^[0-9a-f-]{36}$/.test(after),'version');
+          let next=await details(after);
           guard(next.annotations?.['workers/tag']===tag,'tag');
           const incoming=bindings(next);
           const changedFields=Object.keys({...env,...incoming}).filter(name=>!same(env[name],incoming[name])).filter(name=>/^[A-Z_]{1,60}$/.test(name));
-          guard(same(env,incoming),'bindings changed '+changedFields.join(','));
+          // Keep the new static files, but remove the two temporary reminder settings from
+          // the INACTIVE upload. Never publish before rechecking the complete configuration.
+          if(!same(env,incoming)){
+            const flag='MG_PUSH_TEST_CRON_ENABLED',oneShot='LOVABLE_CRON_SECRET';
+            guard(incoming[flag]?.text==='true'&&env[flag]?.text==='false'&&incoming[oneShot]?.type==='secret_text'&&!env[oneShot],'unexpected settings '+changedFields.join(','));
+            const stable={...incoming,[flag]:env[flag]};
+            delete stable[oneShot];
+            guard(same(stable,env),'other bindings changed '+changedFields.join(','));
+            const config=JSON.parse(file('.output/server/wrangler.json','utf8'));
+            const restored=Object.values(env).map(b=>{
+              if(b.type==='secret_text')return {name:b.name,type:'inherit',version_id:'latest'};
+              if(b.type==='plain_text')return {name:b.name,type:b.type,text:b.text};
+              if(b.type==='assets'&&b.name==='ASSETS')return {name:b.name,type:'assets'};
+              throw Error('unsupported binding type '+b.type);
+            });
+            guard(env.ASSETS?.type==='assets'&&!restored.some(b=>b.name===oneShot),'staging bindings');
+            const safeTag=tag+'-stable';
+            const payload=new FormData();
+            payload.set('metadata',JSON.stringify({main_module:config.main,compatibility_date:config.compatibility_date,
+              compatibility_flags:config.compatibility_flags,keep_assets:true,bindings:restored,
+              annotations:{'workers/tag':safeTag,'workers/message':'Interface mobile de préproduction avec réglages actifs préservés'}}));
+            const directory='.output/server';
+            const modules=ls(directory,{recursive:true}).filter(p=>p.endsWith('.mjs'));
+            guard(modules.includes('index.mjs')&&modules.length>1,'missing modules');
+            for(const p of modules){
+              guard(!p.startsWith('/')&&!p.split('/').includes('..'),'invalid module');
+              payload.set(p,new Blob([file(directory+'/'+p)],{type:'application/javascript+module'}),p);
+            }
+            guard(await active()===before&&await latest()===after,'concurrent upload');
+            const response=await fetch('https://api.cloudflare.com/client/v4/'+path+'/versions',{method:'POST',
+              headers:{Authorization:'Bearer '+token},body:payload,redirect:'error',signal:AbortSignal.timeout(90000)});
+            const info=await response.json();
+            guard(response.ok&&info.success,'staging version HTTP '+response.status+' '+JSON.stringify(info.errors?.map(e=>Number(e.code))));
+            const staged=info.result?.id;
+            guard(staged&&staged!==after&&staged!==before&&/^[0-9a-f-]{36}$/.test(staged)&&await latest()===staged,'staging version mismatch');
+            after=staged;
+            next=await details(staged);
+            guard(next.annotations?.['workers/tag']===safeTag,'staging tag');
+            console.log('MOBILE_TEMPORARY_REMINDER_EXCLUDED');
+          }
+          guard(same(env,bindings(next)),'bindings changed after normalization');
           guard(same(old.resources.script_runtime,next.resources.script_runtime),'runtime changed');
           console.log('MOBILE_SETTINGS_OK',after.slice(0,8));
           const deploy=async(from,to,label)=>{
             guard(await active()===from,'concurrent deployment');
+            if(to===after)guard(await latest()===to&&Date.now()<Date.parse('2026-12-25T15:52:00Z'),'unexpected staging head or time');
             await api(path+'/deployments',{strategy:'percentage',versions:[{version_id:to,percentage:100}],annotations:{'workers/message':label}});
           };
           const sleep=ms=>new Promise(r=>setTimeout(r,ms));
