@@ -68,7 +68,7 @@ jobs:
           "$RUNNER_TEMP/cli/node_modules/.bin/wrangler" deploy --dry-run --config .output/server/wrangler.json > "$RUNNER_TEMP/dry.log"
       - name: Déployer le candidat sur le Worker staging uniquement
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MG_MOBILE_STAGING_20261225 }}
           ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
         run: |
@@ -79,6 +79,7 @@ jobs:
           import {isDeepStrictEqual as same} from 'node:util';
           const {CLOUDFLARE_API_TOKEN:token,DB,CLIENT_KEY,RUNNER_TEMP}=process.env;
           function guard(ok,key){if(!ok)throw Error(key)}
+          guard(Date.now()<Date.parse('2026-12-25T15:50:00Z'),'staging window closed');
           guard(token && DB==='https://suavbysbjsrfjwwolrnt.supabase.co','configuration');
           const origin='https://mes-garanties-staging.foulquier-f.workers.dev';
           async function api(route,body){
@@ -121,7 +122,9 @@ jobs:
           const after=await latest();guard(before!==after && after!==latestBefore && /^[0-9a-f-]{36}$/.test(after),'version');
           const next=await details(after);
           guard(next.annotations?.['workers/tag']===tag,'tag');
-          guard(same(env,bindings(next)),'bindings changed');
+          const incoming=bindings(next);
+          const changedFields=Object.keys({...env,...incoming}).filter(name=>!same(env[name],incoming[name])).filter(name=>/^[A-Z_]{1,60}$/.test(name));
+          guard(same(env,incoming),'bindings changed '+changedFields.join(','));
           guard(same(old.resources.script_runtime,next.resources.script_runtime),'runtime changed');
           console.log('MOBILE_SETTINGS_OK',after.slice(0,8));
           const deploy=async(from,to,label)=>{
