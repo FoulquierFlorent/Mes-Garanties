@@ -68,7 +68,7 @@ jobs:
           "$RUNNER_TEMP/cli/node_modules/.bin/wrangler" deploy --dry-run --config .output/server/wrangler.json > "$RUNNER_TEMP/dry.log"
       - name: Déployer le candidat sur le Worker staging uniquement
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MG_NATIVE_PUSH_STAGING_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
         run: |
