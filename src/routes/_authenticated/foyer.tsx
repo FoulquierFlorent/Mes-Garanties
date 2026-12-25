@@ -1,3 +1,4 @@
+import { StagingMethods } from "@/components/StagingMethods";
 import { useReceiptAiConsent } from "@/hooks/useReceiptAiConsent";
 import { ReceiptAiPreference } from "@/components/ReceiptAiPreference";
 import { memberFrameColor, FRAME_COLORS } from "@/lib/members";
@@ -291,6 +292,7 @@ function FoyerPage() {
         </div>
         <section className="mt-7 border-t pt-5">
           <h2 className="text-2xl">Mon compte</h2>
+          <StagingMethods />
           <ReceiptAiPreference consent={receiptAiConsent} />
           <SignOutButton />
         </section>
@@ -321,6 +323,7 @@ function FoyerPage() {
       <DeleteAccount sharedItems={0} />
       <section className="mt-7 border-t pt-5">
         <h2 className="text-2xl">Mon compte</h2>
+          <StagingMethods />
         <ReceiptAiPreference consent={receiptAiConsent} />
           <SignOutButton />
       </section>

@@ -6,7 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { signInWithOAuthProvider, type OAuthProvider } from "@/lib/mobile-auth";
 import { isStagingOrigin, type StagingProvider } from "@/lib/staging-oauth-policy";
 import { stagingProviders } from "@/lib/staging-providers";
-import { isIosNative } from "@/lib/platform";
+import { isIosNative, isNativeApp } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -60,7 +60,7 @@ function AuthPage() {
     setEnvironment(staging ? "staging" : "production");
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    if (staging && isIosNative() && import.meta.env["VITE_STAGING_OAUTH_ENABLED"] === "true") {
+    if (staging && (isIosNative() || !isNativeApp()) && import.meta.env["VITE_STAGING_OAUTH_ENABLED"] === "true") {
       timeout = setTimeout(() => controller.abort(), 5000);
       void stagingProviders(controller.signal).then(result => {
         clearTimeout(timeout);
@@ -161,6 +161,11 @@ function AuthPage() {
     if (loading || p === "lovable" || !canUse(p) || mode === "forgot" || mode === "recovery") return;
     setLoading(true);
     try {
+      if (environment === "staging" && !isNativeApp()) {
+        const { beginMethod } = await import("@/lib/staging-account");
+        await beginMethod(p, null);
+        return;
+      }
       const r = await signInWithOAuthProvider(p);
       if (r.cancelled) return;
       if (r.error) {
@@ -200,6 +205,7 @@ function AuthPage() {
       {(canUse("apple") || canUse("google")) && (mode === "in" || mode === "up") && <>
       <div className="my-6 text-center text-xs text-muted-foreground">ou</div>
       <div className="space-y-2">
+        {environment === "staging" && <p className="text-sm text-muted-foreground">Déjà des objets ? Connectez-vous comme d’habitude puis ouvrez Foyer → Mon compte pour associer un autre accès. Un nouvel accès non associé peut ouvrir un compte vide.</p>}
         {canUse("apple") && <button type="button" aria-label="Continuer avec Apple" disabled={loading}
           className="flex h-11 w-full items-center justify-center gap-3 rounded-md bg-black px-4 text-sm font-medium text-white disabled:opacity-50"
           onClick={() => oauth("apple")}>
