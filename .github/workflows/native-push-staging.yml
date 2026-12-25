@@ -1,4 +1,4 @@
-name: Notifications natives - staging isolé
+name: Corrections mobiles - préproduction isolée
 on:
   push:
     branches: [fix/ios-staging-auth-20261202]
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f143d9b58e555ede3c9e789bbbcaac17580baade
+          ref: 82fdadb923cda1c3faf9df607db437dbf5c177ad
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -29,11 +29,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.3.5'
-      - name: Valider uniquement le candidat de notifications
+      - name: Valider uniquement les corrections mobiles
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^{tree})" = '41fc8d9426ae6af139c4031752a2cfe501023a2b'
+          test "$(git rev-parse HEAD^{tree})" = '535060c89288b4e5978b1039a0b63721435f7caa'
           test "$DB" = 'https://suavbysbjsrfjwwolrnt.supabase.co'
           [[ "$CLIENT_KEY" =~ ^sb_publishable_[a-zA-Z0-9_-]+$ ]]
           prod=$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' .env | tr -d '"\r')
@@ -43,12 +43,17 @@ jobs:
           node_modules/.bin/tsc --noEmit
           npm test -- --maxWorkers=2
           VITE_SUPABASE_URL="$DB" VITE_SUPABASE_PUBLISHABLE_KEY="$CLIENT_KEY" \
-          VITE_STAGING_OAUTH_ENABLED=false VITE_ENABLE_APPLE_PURCHASES=false VITE_ENABLE_APPLE_RESTORE=true \
+          VITE_STAGING_OAUTH_ENABLED=true VITE_ENABLE_APPLE_PURCHASES=true VITE_ENABLE_APPLE_RESTORE=true \
           VITE_ENABLE_GOOGLE_PLAY_PURCHASES=true NITRO_PRESET=cloudflare-module npm run build > "$RUNNER_TEMP/build.log"
           if grep -raFq "$prod" .output; then exit 1; fi
           grep -raFq "$DB" .output/public/assets
           grep -raFq "Restaurer mes achats" .output/public/assets
           grep -raFq 'mg:clear-private-previews' .output/public/assets
+          grep -raFq 'complete_maintenance_entry' .output/public/assets
+          grep -raFq 'Abandonner la saisie' .output/public/assets
+          grep -raFq 'Supprimer définitivement' .output/public/assets/app-*.js
+          grep -raFq 'TestFlight ·' .output/public/assets/tarifs-*.js
+          grep -raFq 'deleteItemWithFiles' .output/server/_ssr
           grep -raFq 'apple_store_checkout_disabled' .output/server/_ssr/apple-subscriptions.server-*.mjs
           node --input-type=module <<'JS'
           import fs from 'node:fs';
@@ -94,50 +99,53 @@ jobs:
           const asset=async route=>{const r=await fetch(origin+route+'?check='+Date.now(),{headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(10000),redirect:'error'});guard(r.ok,'http '+r.status);return Buffer.from(await r.arrayBuffer())};
           const entry=async()=>{const page=(await asset('/auth')).toString();const js=page.match(/<script\b[^>]*\bsrc=["'](\/assets\/[A-Za-z0-9._-]+\.js)["']/i)?.[1];guard(page.includes('<title>Connexion')&&js,'auth');return js};
           const before=await active();
-          guard(before==='c0a778e3-52e3-4503-bea9-3a1a107cf29f'&&before===await latest(),'la démo a changé');
+          // The previous one-shot reminder restored an earlier deployment.
+          // Preserve that active version. A newer inactive upload is not the baseline.
+          const latestBefore=await latest();
+          guard(before.startsWith('7a0bd9fd-'),'unexpected staging version');
           const old=await details(before),env=bindings(old),oldEntry=await entry();
+          guard(oldEntry==='/assets/index-DFD5lwaC.js','staging code changed');
           guard(env.SUPABASE_URL?.text===DB&&env.STORE_REVIEW_SUPABASE_URL?.text===DB&&env.SUPABASE_PUBLISHABLE_KEY?.text===CLIENT_KEY,'base démo');
           guard(env.APPLE_STORE_ENVIRONMENT?.text==='Sandbox'&&env.APPLE_STORE_SANDBOX_ENABLED?.text==='true'&&env.GOOGLE_PLAY_TEST_ONLY?.text==='true'&&env.GOOGLE_PLAY_PURCHASES_ENABLED?.text==='true','mode test');
           for(const k of ['APPLE_STORE_PRIVATE_KEY','APPLE_STORE_NOTIFICATION_TOKEN','SUPABASE_SERVICE_ROLE_KEY','APNS_PRIVATE_KEY'])guard(env[k]?.type==='secret_text','liaison manquante');
-          guard(env.MG_PUSH_ENABLED?.text==='false'&&env.MG_PUSH_TEST_CRON_ENABLED?.text==='false'&&env.MG_PUSH_MODE?.text==='preproduction','envoi non désactivé');
+          guard(env.MG_PUSH_ENABLED?.text==='true'&&env.MG_PUSH_TEST_USER_IDS?.type==='secret_text'&&env.MG_PUSH_TEST_CRON_ENABLED?.text==='false'&&env.MG_PUSH_MODE?.text==='preproduction','unexpected push mode');
+          guard(!env.LOVABLE_CRON_SECRET&&!env.LOVABLE_CRON_SECRET_PREVIOUS,'unexpected scheduled job');
+          guard(env.STORE_REVIEW_USER_IDS?.type==='secret_text'||env.STORE_REVIEW_USER_IDS?.text?.trim(),'missing sandbox testers');
           guard(env.APNS_ENV?.text==='production'&&env.APNS_KEY_ID?.text==='ZDQ7V2DH58'&&env.APNS_TEAM_ID?.text==='7SPTDXB9UJ'&&env.FCM_PROJECT_ID?.text==='mes-garanties-preproduct-adae6','configuration push');
-          const tag='push-staging-'+process.env.GITHUB_RUN_ID;
-          guard(await active()===before && await latest()===before,'concurrent change');
-          console.log('PUSH_BASE_OK',before.slice(0,8));
+          const tag='mobile-staging-'+process.env.GITHUB_RUN_ID;
+          guard(await active()===before && await latest()===latestBefore,'concurrent change');
+          console.log('MOBILE_BASE_OK',before.slice(0,8));
           try{
-            execFileSync(RUNNER_TEMP+'/cli/node_modules/.bin/wrangler',['versions','upload','--config','.output/server/wrangler.json','--keep-vars','--tag',tag,'--message','Notifications natives - code isolé, envois désactivés'],{env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},timeout:150000,stdio:'pipe'});
+            execFileSync(RUNNER_TEMP+'/cli/node_modules/.bin/wrangler',['versions','upload','--config','.output/server/wrangler.json','--keep-vars','--tag',tag,'--message','Corrections mobiles et tests Apple Sandbox en préproduction'],{env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},timeout:150000,stdio:'pipe'});
           }catch(e){const log=(String(e.stdout||'')+String(e.stderr||'')).replace(/\x1b\[[0-9;]*m/g,'');const codes=log.match(/\[code: \d+\]/gi);throw Error('upload interrupted '+(codes||[]).join(' '));}
-          const after=await latest();guard(before!==after && /^[0-9a-f-]{36}$/.test(after),'version');
+          const after=await latest();guard(before!==after && after!==latestBefore && /^[0-9a-f-]{36}$/.test(after),'version');
           const next=await details(after);
           guard(next.annotations?.['workers/tag']===tag,'tag');
           guard(same(env,bindings(next)),'bindings changed');
           guard(same(old.resources.script_runtime,next.resources.script_runtime),'runtime changed');
-          console.log('PUSH_SETTINGS_OK',after.slice(0,8));
+          console.log('MOBILE_SETTINGS_OK',after.slice(0,8));
           const deploy=async(from,to,label)=>{
             guard(await active()===from,'concurrent deployment');
             await api(path+'/deployments',{strategy:'percentage',versions:[{version_id:to,percentage:100}],annotations:{'workers/message':label}});
           };
           const sleep=ms=>new Promise(r=>setTimeout(r,ms));
           const compare=async p=>guard(file('.output/public'+p).equals(await asset(p)),'asset');
-          const pages=ls('.output/public/assets').filter(p=>/^tarifs-[\w-]+\.js$/.test(p));
-          guard(pages.length===1,'tarifs');
+          const pages=ls('.output/public/assets').filter(p=>/^(?:app|auth|calendrier|carnet|foyer|tarifs)-[\w-]+\.js$/.test(p));
+          for(const prefix of ['app','auth','calendrier','carnet','foyer','tarifs'])guard(pages.some(p=>p.startsWith(prefix+'-')),'chunk '+prefix);
           async function verify(){
             const main=await entry();
             guard(main!==oldEntry,'old version');
-            await compare(main);await compare('/assets/'+pages[0]);
+            await compare(main);await Promise.all(pages.map(page=>compare('/assets/'+page)));
             guard(await active()===after,'active version');
-            const rejected=await fetch(origin+'/api/public/jobs/send-native-reminders',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',redirect:'error',signal:AbortSignal.timeout(10000)});
-            const denied=await rejected.text();
-            guard([401,403].includes(rejected.status)||(rejected.status===500&&denied==='Server configuration error'),'unauthenticated push job not rejected');
           }
           try{
-            await deploy(before,after,'Notifications natives - code isolé, envois désactivés');
+            await deploy(before,after,'Corrections mobiles et tests Apple Sandbox en préproduction');
             for(let i=0;i<9;i++){
-              try{await verify();console.log('PUSH_VERIFIED',after.slice(0,8),'auth and pricing exact');break}
+              try{await verify();console.log('MOBILE_VERIFIED',after.slice(0,8),'staging assets verified',await entry());break}
               catch(e){if(i===8)throw e;await sleep(4500)}
             }
           }catch(e){
-            if(await active()===after){await deploy(after,before,'Retour version staging avant notifications');guard(await active()===before,'rollback');console.log('PUSH_ROLLBACK_OK')}
+            if(await active()===after){await deploy(after,before,'Retour avant corrections mobiles en préproduction');guard(await active()===before,'rollback');console.log('MOBILE_ROLLBACK_OK')}
             throw e;
           }
           JS

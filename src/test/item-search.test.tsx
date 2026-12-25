@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 
 const { items } = vi.hoisted(() => ({
@@ -46,7 +46,11 @@ vi.mock("@/integrations/supabase/client", () => ({
 import { Route } from "@/routes/_authenticated/app";
 
 describe("recherche d'objets", () => {
-  afterEach(cleanup);
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 12));
+  });
+  afterEach(() => { cleanup(); vi.useRealTimers(); });
   it("filtre par marque, magasin et affiche un message si rien ne correspond", () => {
     const Page = Route.options.component as ComponentType;
     render(<Page />);
@@ -55,9 +59,11 @@ describe("recherche d'objets", () => {
     expect(screen.getByText("Vélo")).toBeTruthy();
     expect(screen.queryByText("Lave-linge")).toBeNull();
     fireEvent.change(input, { target: { value: "bosch" } });
-    expect(screen.getByText("Lave-linge")).toBeTruthy();
+    expect(screen.getByText("Lave-linge", { selector: "a" })).toBeTruthy();
     expect(screen.queryByText("Vélo")).toBeNull();
+    expect(screen.getByText("Lave-linge", { selector: "span" })).toBeVisible();
     fireEvent.change(input, { target: { value: "zzz" } });
+    expect(screen.queryByText("Lave-linge")).toBeNull();
     expect(screen.getByText(/Aucun objet ne correspond/)).toBeTruthy();
   });
 });
