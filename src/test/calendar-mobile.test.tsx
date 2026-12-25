@@ -35,7 +35,7 @@ it("conserve les six garanties, le rappel et l’entretien d’un même jour, m�
   const Calendar = Route.options.component as ComponentType;
   render(<Calendar />);
   const day = screen.getByRole("button", { name: /28 décembre 2026, 8 événement/ });
-  expect(day).toHaveClass("h-auto");
+  expect(day).toHaveClass("h-auto", "min-h-24");
   expect(within(day).getByLabelText("Alertes").closest(".absolute")).toBeNull();
   expect(within(day).getByTitle(/Nettoyer le filtre/)).toBeInTheDocument();
   for (const { label } of WARRANTY_LEGEND) {

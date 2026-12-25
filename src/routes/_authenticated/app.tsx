@@ -410,7 +410,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 onSelect={(file,source)=>{setPhotos(previous=>[...previous,file]);if(source)setF(previous=>({...previous,description:[previous.description,"Source photo : "+source].filter(Boolean).join("\n")}));}} />}
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
-          <div className="safe-area-dialog-actions sticky -bottom-6 -mx-6 border-t bg-background px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+          <div className="safe-area-dialog-actions sticky -bottom-6 -mx-3 border-t bg-background px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
             <Button className="h-auto min-h-11 w-full whitespace-normal" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
           </div>
         </form>

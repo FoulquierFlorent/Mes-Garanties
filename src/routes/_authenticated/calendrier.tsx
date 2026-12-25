@@ -108,8 +108,11 @@ function CalendarPage() {
         {cells.map((d, k) => {
           const ev = d ? events.get(d) ?? [] : [];
           const mv = d ? maintMap.get(d) ?? [] : [];
+          // WebKit can retain the previous grid row height when icons wrap
+          // after rotation. Reserve room only for dates with stacked markers.
+          const stacked = ev.length > 3 || (ev.length > 0 && mv.length > 0) || mv.length > 1;
           return (
-            d ? <Button key={k} variant="ghost" aria-label={`${fmt(d)}, ${ev.length + mv.length} événement(s)`} aria-pressed={selected === d} onClick={() => setSelected(selected === d ? null : d)} className={`h-auto min-h-16 min-w-0 flex-col items-start justify-start gap-1 rounded-none bg-calendar-day p-1 sm:min-h-20 sm:p-1.5 ${selected === d ? `bg-calendar-day ring-2 ring-inset ${d === today ? "ring-destructive" : "ring-primary"}` : d === today ? "ring-2 ring-inset ring-destructive" : ""}`}>
+            d ? <Button key={k} variant="ghost" aria-label={`${fmt(d)}, ${ev.length + mv.length} événement(s)`} aria-pressed={selected === d} onClick={() => setSelected(selected === d ? null : d)} className={`h-auto ${stacked ? "min-h-24" : "min-h-16 sm:min-h-20"} min-w-0 flex-col items-start justify-start gap-1 rounded-none bg-calendar-day p-1 sm:p-1.5 ${selected === d ? `bg-calendar-day ring-2 ring-inset ${d === today ? "ring-destructive" : "ring-primary"}` : d === today ? "ring-2 ring-inset ring-destructive" : ""}`}>
               <span className="flex w-full flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
                 <span className="text-xs text-muted-foreground">{Number(d.slice(8))}</span>
                 {ev.some((e) => e.kind !== "end") && (
