@@ -379,6 +379,13 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      complete_maintenance_entry: {
+        Args: { _id: string; _expected_next: string; _expected_done: string | null; _done: string; _repeat: boolean }
+        Returns: boolean
+      }
+      household_owner_code: { Args: { _household_id: string }; Returns: string | null }
+      accept_household_invitation_private: { Args: { _token: string }; Returns: string }
+      join_household_private: { Args: { _code: string }; Returns: string }
       accept_household_invitation: { Args: { _token: string }; Returns: string }
       can_access_item: {
         Args: { _item: string; _uid: string }

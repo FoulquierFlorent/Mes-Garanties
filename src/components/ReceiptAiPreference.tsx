@@ -20,6 +20,7 @@ export function ReceiptAiPreference({
         type="button"
         variant="outline"
         size="sm"
+        className="h-auto min-h-11 max-w-full whitespace-normal text-center [overflow-wrap:anywhere]"
         disabled={!consent.ready || consent.saving}
         onClick={() => consent.change(!consent.granted)}
       >

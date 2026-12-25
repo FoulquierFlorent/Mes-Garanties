@@ -34,6 +34,8 @@ describe("page de connexion : boutons français Apple/Google, absence de Lovable
   afterEach(() => {
     cleanup();
     mocks.isStaging.mockReturnValue(false);
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it("conserve la saisie et remasque le champ au passage à l’inscription", () => {
@@ -92,5 +94,24 @@ describe("page de connexion : boutons français Apple/Google, absence de Lovable
     expect(screen.queryByRole("button", { name: "Continuer avec Apple" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Continuer avec Google" })).toBeNull();
     expect(STAGING_ORIGIN).toMatch(/^https:\/\//);
+  });
+
+  it.each([
+    [false, true], [true, false], [true, true], [false, false],
+  ])("iOS de test suit la disponibilité du serveur (Apple %s, Google %s)", async (apple, google) => {
+    mocks.isStaging.mockReturnValue(true);
+    vi.stubGlobal("Capacitor", { isNativePlatform: () => true, getPlatform: () => "ios" });
+    vi.stubEnv("VITE_STAGING_OAUTH_ENABLED", "true");
+    vi.stubEnv("VITE_SUPABASE_URL", "https://suavbysbjsrfjwwolrnt.supabase.co");
+    vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_fictitious");
+    const settings = vi.fn(async () => Response.json({ external: { apple, google } }));
+    vi.stubGlobal("fetch", settings);
+    await act(async () => { render(<AuthPage />); });
+    expect(settings).toHaveBeenCalledOnce();
+    expect(!!screen.queryByRole("button", { name: "Continuer avec Apple" })).toBe(apple);
+    expect(!!screen.queryByRole("button", { name: "Continuer avec Google" })).toBe(google);
+    fireEvent.click(screen.getByText("Mot de passe oublié ?"));
+    expect(screen.getByRole("note").textContent).toContain("mesgaranties.com");
+    expect(screen.queryByRole("button", { name: /Continuer avec/ })).toBeNull();
   });
 });

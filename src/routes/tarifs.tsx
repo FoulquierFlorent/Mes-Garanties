@@ -1,3 +1,4 @@
+import { STAGING_SUPABASE_URL } from "@/lib/staging-oauth-policy";
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -116,7 +117,7 @@ function PlanCard({
   const yearly = period === "yearly";
   return (
     <div
-      className={`flex flex-col rounded-lg border bg-card p-8 ${
+      className={`flex min-w-0 flex-col rounded-lg border bg-card p-5 [overflow-wrap:anywhere] sm:p-8 ${
         plan.recommended ? "border-accent/60 ring-1 ring-accent/30" : ""
       }`}
     >
@@ -133,7 +134,7 @@ function PlanCard({
           </p>
         ) : (
           <>
-            <p className="text-4xl font-semibold">
+            <p className={apple && !apple.price ? "text-xl font-semibold" : "text-4xl font-semibold"}>
               {apple
                 ? (apple.price ?? "Indisponible")
                 : formatEuro(yearly ? (plan.yearly ?? 0) : plan.monthly)}
@@ -168,7 +169,7 @@ function PlanCard({
       </ul>
 
       {apple ? (
-        <Button className="mt-8 w-full" disabled={!apple.price || apple.busy} onClick={apple.buy}>
+        <Button className="mt-8 h-auto min-h-11 w-full whitespace-normal" disabled={!apple.price || apple.busy} onClick={apple.buy}>
           {plan.cta}
         </Button>
       ) : plan.monthly !== null ? (
@@ -327,6 +328,11 @@ function Tarifs() {
             : "Le compte Gratuit peut être créé sur le site. Les achats d’abonnement se font dans l’application mobile lorsque la formule est disponible dans votre boutique."}
       </p>
 
+      {store === "apple" && !restoreOnly && import.meta.env["VITE_SUPABASE_URL"] === STAGING_SUPABASE_URL && (
+        <p role="note" className="mt-3 text-sm text-muted-foreground">
+          TestFlight · Les achats de test Apple sont réservés aux comptes de préproduction autorisés.
+        </p>
+      )}
       {!restoreOnly && <PeriodToggle period={period} onChange={setPeriod} native={native} />}
       {native && (
         <div className="mt-4 space-y-2">

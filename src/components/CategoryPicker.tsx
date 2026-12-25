@@ -22,11 +22,11 @@ export function CategoryPicker({ category, onCategory, name, onType }: Props) {
   const choose = (c: string) => { onCategory(c); setOpen(false); setQ(""); };
 
   return (
-    <div className="min-w-0 space-y-2">
+    <div className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
       {!open ? (
-        <button type="button" onClick={() => setOpen(true)} className="flex h-11 w-full items-center gap-2 rounded-md border bg-background px-3 text-left text-sm">
+        <button type="button" onClick={() => setOpen(true)} className="flex min-h-11 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md border bg-background px-3 py-2 text-left text-sm">
           {img && <img src={img} alt="" width={24} height={24} className="h-6 w-6 rounded object-cover" />}
-          <span className="min-w-0 flex-1 truncate">{category}</span>
+          <span className="min-w-0 grow basis-28">{category}</span>
           <span className="text-xs text-muted-foreground">Changer</span>
         </button>
       ) : (
@@ -38,7 +38,7 @@ export function CategoryPicker({ category, onCategory, name, onType }: Props) {
           </div>
           <div className="mt-2 max-h-56 overflow-y-auto">
             {results.types.map(({ c, t }) => (
-              <button key={c + t} type="button" onClick={() => { choose(c); onType(t); }} className="flex w-full items-center justify-between rounded px-2 py-2.5 text-left text-sm hover:bg-muted">
+              <button key={c + t} type="button" onClick={() => { choose(c); onType(t); }} className="flex w-full flex-wrap items-center justify-between gap-x-2 rounded px-2 py-2.5 text-left text-sm hover:bg-muted">
                 <span>{t}</span><span className="text-xs text-muted-foreground">{c}</span>
               </button>
             ))}

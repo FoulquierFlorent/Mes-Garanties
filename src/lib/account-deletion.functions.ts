@@ -35,24 +35,8 @@ export const deleteMyAccount = createServerFn({ method: "POST" })
       const empty = householdIds.filter((h) => !shared.has(h));
       const plan = planAccountDeletion(userId, items ?? [], new Set(empty));
 
-      for (const id of plan.deleteItemIds) {
-        for (const bucket of ["receipts", "item-photos"]) {
-          const storage = supabaseAdmin.storage.from(bucket);
-          while (true) {
-            const { data: files, error: listError } = await storage.list(id, { limit: 100 });
-            if (listError) throw listError;
-            const paths = (files ?? []).map((f) => `${id}/${f.name}`);
-            if (!paths.length) break;
-            const { data: removed, error: removeError } = await storage.remove(paths);
-            if (removeError) throw removeError;
-            if (!removed?.length) throw new Error("storage_cleanup_incomplete");
-          }
-        }
-      }
-      if (plan.deleteItemIds.length) {
-        const { error } = await supabaseAdmin.from("items").delete().in("id", plan.deleteItemIds);
-        if (error) throw error;
-      }
+      const { deleteAccountItems } = await import("./item-deletion.server");
+      await deleteAccountItems(userId, plan.deleteItemIds, empty);
       const { error: profileError } = await supabaseAdmin.from("member_profiles").delete().eq("user_id", userId);
       if (profileError) throw profileError;
       const { error: membershipError } = await supabaseAdmin.from("household_members").delete().eq("user_id", userId);

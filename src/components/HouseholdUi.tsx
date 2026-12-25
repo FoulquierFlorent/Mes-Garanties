@@ -67,7 +67,7 @@ export function SettingRow({ icon, title, hint, open, onToggle, children, tone }
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-muted [&_svg]:h-4 [&_svg]:w-4">{icon}</span>
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-medium">{title}</span>
-          {hint && <span className="block truncate text-xs text-muted-foreground">{hint}</span>}
+          {hint && <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{hint}</span>}
         </span>
         <ChevronRight className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
       </button>

@@ -118,11 +118,11 @@ export function DeleteAccount({ sharedItems }: { sharedItems: number }) {
         }}
       >
         <DialogTrigger asChild>
-          <Button variant="outline" className="mt-3 border-destructive/50 text-destructive">
+          <Button variant="outline" className="mt-3 h-auto min-h-11 max-w-full whitespace-normal border-destructive/50 py-2 text-center leading-snug text-destructive [overflow-wrap:anywhere]">
             Supprimer définitivement mon compte
           </Button>
         </DialogTrigger>
-        <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogContent className="max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere]">
           <DialogHeader>
             <DialogTitle className="font-serif text-2xl font-normal">
               Supprimer votre compte ?
@@ -187,7 +187,7 @@ export function DeleteAccount({ sharedItems }: { sharedItems: number }) {
                 </p>
                 <Button
                   type="button"
-                  className="mt-1"
+                  className="mt-1 h-auto min-h-11 max-w-full whitespace-normal"
                   variant="outline"
                   size="sm"
                   onClick={reconnectApple}
@@ -212,7 +212,7 @@ export function DeleteAccount({ sharedItems }: { sharedItems: number }) {
               <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>
                 Annuler
               </Button>
-              <Button variant="destructive" disabled={!ok || busy} onClick={confirm}>
+              <Button variant="destructive" className="h-auto min-h-11 max-w-full whitespace-normal" disabled={!ok || busy} onClick={confirm}>
                 {busy ? "Suppression…" : "Supprimer définitivement"}
               </Button>
             </div>

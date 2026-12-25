@@ -31,8 +31,8 @@ export function TitaneExports({ plan }: { plan: string }) {
       <p className="text-sm font-medium">Exports pour votre expert-comptable</p>
       <p className="mt-1 text-xs text-muted-foreground">Retrouvez tous les justificatifs et le récapitulatif des achats du foyer.</p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button variant="outline" disabled={busy !== null} onClick={() => download("zip")}><Archive />{busy === "zip" ? "Préparation…" : "Justificatifs (ZIP)"}</Button>
-        <Button variant="outline" disabled={busy !== null} onClick={() => download("csv")}><FileSpreadsheet />{busy === "csv" ? "Préparation…" : "Export comptable (CSV)"}</Button>
+        <Button variant="outline" className="h-auto min-h-9 w-full whitespace-normal px-3 leading-snug sm:w-auto" disabled={busy !== null} onClick={() => download("zip")}><Archive />{busy === "zip" ? "Préparation…" : "Justificatifs (ZIP)"}</Button>
+        <Button variant="outline" className="h-auto min-h-9 w-full whitespace-normal px-3 leading-snug sm:w-auto" disabled={busy !== null} onClick={() => download("csv")}><FileSpreadsheet />{busy === "csv" ? "Préparation…" : "Export comptable (CSV)"}</Button>
       </div>
     </section>
   );

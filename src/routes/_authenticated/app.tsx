@@ -8,10 +8,10 @@ import { buildInventoryCsv } from "@/lib/inventory-csv";
 import { saveOrShareBlob } from "@/lib/authenticated-download";
 import { QUICK_FILTERS, applyQuickFilter, protectedValue, sortByDeadline, type QuickFilter } from "@/lib/deadlines";
 import { toast } from "sonner";
-import { Plus, Trash2, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "lucide-react";
+import { Plus, Bell, CalendarDays, Search, ShieldCheck, MoreHorizontal } from "lucide-react";
 import { isArchived, matchesSearch } from "@/lib/deadlines";
 import { supabase } from "@/integrations/supabase/client";
-import { deleteItemWithFiles } from "@/lib/item-deletion";
+import { DeleteItem } from "@/components/DeleteItem";
 import { canAddItem, FREE_ITEM_LIMIT } from "@/lib/plans";
 import { itemsQuery, householdQuery, CATEGORIES, CATEGORY_TYPES, RETURN_LABELS, todayISO, fmt, formatPrice } from "@/lib/items";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -34,6 +34,7 @@ import { useUserId } from "@/hooks/useUserId";
 import { memberBorderClass } from "@/lib/members";
 import { categoryImage } from "@/lib/category-images";
 import { ReceiptScanner } from "@/components/ReceiptScanner";
+import { DiscardItemDraft } from "@/components/DiscardItemDraft";
 import type { ScanFields } from "@/lib/scan";
 import { InsuranceExport } from "@/components/InsuranceExport";
 import { TitaneExports } from "@/components/TitaneExports";
@@ -44,7 +45,7 @@ import { DEFAULT_LEGAL_CONTEXT, estimateLegalWarranty, type ItemCondition, type 
 
 function LegalSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {
   return <div className="space-y-1"><Label className="text-xs text-muted-foreground">{label}</Label>
-    <Select value={value} onValueChange={onChange}><SelectTrigger aria-label={label} className="h-11 px-3 text-sm"><SelectValue /></SelectTrigger>
+    <Select value={value} onValueChange={onChange}><SelectTrigger aria-label={label} className="h-auto min-h-11 whitespace-normal px-3 text-left text-sm [&>span]:line-clamp-none"><SelectValue /></SelectTrigger>
       <SelectContent>{options.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select></div>;
 }
 
@@ -59,6 +60,8 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [category, setCategory] = useState("Autre");
   const [categoryManual, setCategoryManual] = useState(false);
   const [open, setOpen] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [edited, setEdited] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [f, setF] = useState({ name: "", brand: "", store: "", price: "", purchase_date: todayISO(), order_number: "", order_date: "", warranty_months: 24, description: "" });
   const [alerts, setAlerts] = useState<AlertKey[]>(ALERT_PRESETS.standard);
@@ -148,6 +151,8 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
     return true;
   }
   function resetDraft() {
+      setConfirmDiscard(false);
+      setEdited(false);
       setBatch(null);
       setAlerts(ALERT_PRESETS.standard);
       setAlertMode("standard");
@@ -235,15 +240,32 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       if (error.message === "receipt_upload_failed") { setDetailsOpen(true); toast.error("Objet enregistré, mais justificatif non joint. Réessayez l’envoi ou ajoutez-le depuis la fiche."); } else if (error.message === "receipt_fields_required") { toast.error("Renseignez le nom de l’objet et la date d’achat avant de l’enregistrer."); } else if (error.message === "item_name_too_long") { toast.error("Le nom doit contenir au maximum 50 caractères."); } else if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
     },
   });
+  function closeDraft() {
+    if (m.isPending) return;
+    resetDraft();
+    setOpen(false);
+  }
+  function changeOpen(next: boolean) {
+    if (m.isPending) return;
+    if (next) { setOpen(true); return; }
+    if (edited || savedItemId || scanFiles.length || photos.length || categoryManual ||
+        Object.keys(contracts).length || defectFile || legal !== DEFAULT_LEGAL_CONTEXT ||
+        Object.values(yearsOf).some(years => years !== null) || alertMode !== "standard" ||
+        alerts !== ALERT_PRESETS.standard || f.name) {
+      setConfirmDiscard(true);
+      return;
+    }
+    closeDraft();
+  }
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; if (!next) resetDraft(); setOpen(next); }}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
-      <DialogContent className="max-h-[85dvh] overflow-y-auto">
+      <DialogContent className="max-h-[85dvh] grid-cols-1 overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
-        <form className="min-w-0 space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <form className="min-w-0 space-y-4 [overflow-wrap:anywhere]" onChangeCapture={() => setEdited(true)} onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
           <div role="tablist" aria-label="Mode d’ajout" className="grid grid-cols-2 rounded-lg bg-muted p-1 text-sm">
             {(["scan", "manuel"] as const).map((k) => (
-              <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`h-10 rounded-md transition-colors ${mode === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>{k === "scan" ? "Ajout intelligent" : "Ajout manuel"}</button>
+              <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`min-h-10 rounded-md px-1 py-1.5 transition-colors ${mode === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>{k === "scan" ? "Ajout intelligent" : "Ajout manuel"}</button>
             ))}
           </div>
           {mode === "scan" && !batch && <ReceiptScanner
@@ -362,7 +384,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 </div>
                 <div className="space-y-2">
                   <Label>Alertes</Label>
-                  <div role="radiogroup" aria-label="Mode d'alertes" className="grid grid-cols-2 gap-2">
+                  <div role="radiogroup" aria-label="Mode d'alertes" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-2">
                     {([["standard", "Standard", "1 mois et 1 semaine avant"], ["renforcees", "Renforcées", "6 mois, 3 mois, 1 mois, 1 semaine"], ["personnalisees", "Personnalisées", "À choisir"], ["aucune", "Aucune", "Pas d’alerte pour cet objet"]] as const).map(([k, l, d]) => (
                       <button key={k} type="button" role="radio" aria-checked={alertMode === k} onClick={() => { setAlertMode(k); if (k !== "personnalisees") setAlerts(ALERT_PRESETS[k]); }}
                         className={`rounded-lg border p-2.5 text-left text-sm transition-colors ${alertMode === k ? "border-primary bg-secondary" : "bg-background"}`}>
@@ -389,9 +411,10 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
           <div className="safe-area-dialog-actions sticky -bottom-6 -mx-6 border-t bg-background px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
-            <Button className="h-11 w-full" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
+            <Button className="h-auto min-h-11 w-full whitespace-normal" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
           </div>
         </form>
+        <DiscardItemDraft open={confirmDiscard} saved={!!savedItemId} onCancel={() => setConfirmDiscard(false)} onDiscard={closeDraft} />
       </DialogContent>
     </Dialog>
   );
@@ -410,22 +433,8 @@ function AppPage() {
   const items = sortDeadline ? sortByDeadline(filtered, today0) : filtered;
   const value = protectedValue(allItems, today0);
   const usedCats = [...CATEGORIES.filter((c) => allItems.some((i) => i.category === c)), ...Array.from(new Set(allItems.map((i) => i.category))).filter((c) => !CATEGORIES.includes(c))];
-  const qc = useQueryClient();
   const today = todayISO();
   const firstYearItems = items.filter((i) => firstYearReminder(i.purchase_date) === today);
-  const del = async (id: string) => {
-    const res = await deleteItemWithFiles(id);
-    if (!res.deleted) {
-      toast.error("Impossible de supprimer cet objet.");
-      return;
-    }
-    if (res.fileCleanupWarning) {
-      toast.message("Objet supprimé. Certains fichiers n’ont pas pu être nettoyés immédiatement.");
-    } else {
-      toast.success("Objet et fichiers associés supprimés");
-    }
-    qc.invalidateQueries({ queryKey: ["items"] });
-  };
   const upcoming = items.flatMap((i) => {
     return itemWarranties(i).flatMap((w) => (i.alerts as AlertKey[]).map((a) => ({ item: i, label: w.label, date: alertDate(w.end, a), end: w.end })))
       .filter((x) => x.date <= today && x.end >= today);
@@ -439,15 +448,18 @@ function AppPage() {
                 <div className="flex items-start gap-3">
                   <ItemThumbnail itemId={i.id} category={i.category} />
                   <div className="min-w-0 flex-1">
-                    <Link to="/objet/$id" params={{ id: i.id }} className="font-medium hover:text-accent">{i.name} {i.brand && <span className="text-muted-foreground font-normal">· {i.brand}</span>}</Link>
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 [&>span]:max-w-full">
+                      <Link to="/objet/$id" params={{ id: i.id }} className="min-w-0 font-medium hover:text-accent">{i.name} {i.brand && <span className="text-muted-foreground font-normal">· {i.brand}</span>}</Link>
+                      {(() => { const c = itemCoverage(i, today); return c.status && <StatusBadge value={c.status} />; })()}
+                    </div>
                     {i.return_status !== "none" && <p className="text-xs text-warning">Retour : {RETURN_LABELS[i.return_status] ?? i.return_status}</p>}
-                    <p className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-accent">{i.category}
-                      {i.price != null && <span className="ml-2 normal-case tracking-normal text-muted-foreground">· {formatPrice(i.price)}</span>}
-                      {household && me && i.user_id !== me && <span className="ml-2 normal-case tracking-normal text-muted-foreground">· ajouté par {household.members.find((m) => m.user_id === i.user_id)?.display_name?.trim() || "un membre"}</span>}
+                    <p className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                      <span className="uppercase tracking-wider text-accent">{i.category}</span>
+                      {i.price != null && <span className="tabular-nums">{formatPrice(i.price)}</span>}
+                      {household && me && i.user_id !== me && <span>ajouté par {household.members.find((m) => m.user_id === i.user_id)?.display_name?.trim() || "un membre"}</span>}
                     </p>
                   </div>
-                  {(() => { const c = itemCoverage(i, today); return c.status && <StatusBadge value={c.status} />; })()}
-                  <Button variant="ghost" size="icon" aria-label="Supprimer" onClick={() => del(i.id)}><Trash2 className="h-4 w-4" /></Button>
+                  <DeleteItem id={i.id} name={i.name} shared={!!i.household_id} />
                 </div>
                 <div className="mt-2 space-y-1 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2">
                   {itemWarranties(i).map((w) => {
@@ -456,8 +468,8 @@ function AppPage() {
                     return (
                       <p key={w.key} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                         <WarrantyMarker warrantyKey={w.key} />
-                        <span className="min-w-0 flex-1 truncate">{w.label}</span>
-                        <span className="flex w-full items-center gap-2 pl-8 sm:w-auto sm:pl-0">
+                        <span className="min-w-0 flex-1">{w.label}</span>
+                        <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 pl-8 sm:w-auto sm:pl-0">
                           <span className="text-muted-foreground tabular-nums">jusqu’au {fmt(w.end)}</span>
                           <span className={`inline-flex h-4 shrink-0 items-center rounded-md px-1.5 text-[10px] font-semibold tabular-nums ${ws === "expired" ? "bg-destructive/10 text-destructive" : ws === "soon" ? "bg-warning/10 text-warning" : "bg-success/10 text-success"}`}>
                             {ws === "expired" ? "Expirée" : ws === "soon" ? `${d} j` : "Active"}
@@ -472,14 +484,14 @@ function AppPage() {
           };
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
+    <main className="mx-auto max-w-4xl px-4 py-8 [overflow-wrap:anywhere] sm:px-5 sm:py-10">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-4xl sm:text-5xl">{household ? household.name : "Mes objets"}</h1>
           {household && <p className="mt-2 font-serif text-base italic text-foreground/75">Vos biens comptent. Gardez-en la preuve.</p>}
           {household && <p className="mt-1 text-sm text-muted-foreground">Partagé avec {household.members.length} personne(s)</p>}
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
+        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:shrink-0 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
       </div>
       {allItems.length > 0 && <div className="mt-4 space-y-3"><InsuranceExport items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports plan={household?.plan ?? "gratuit"} /></div>}
       {allItems.length > 0 && (
@@ -520,20 +532,20 @@ function AppPage() {
       {usedCats.length > 0 && (cat === null ? (query.trim() || quick !== "tous" ? null : (
         <div className="mt-6">
           <p className="text-xs uppercase tracking-wider text-muted-foreground">Choisir une catégorie</p>
-          <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-5">
+          <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(min(100%,7.5rem),1fr))] gap-2 sm:grid-cols-5">
             {usedCats.map((c) => (
-              <button key={c} type="button" onClick={() => setCat(c)} className="group overflow-hidden rounded-lg border text-left transition-colors hover:border-primary">
+              <button key={c} type="button" onClick={() => setCat(c)} className="flex min-w-0 flex-col overflow-hidden rounded-lg border text-left transition-colors hover:border-primary">
                 <img src={categoryImage(c) ?? ""} alt="" loading="lazy" width={120} height={64} className="h-14 w-full object-cover" />
-                <span className="block truncate px-2 pt-1 text-xs font-medium">{c}</span>
+                <span className="block px-2 pt-1 text-xs font-medium">{c}</span>
                 <span className="block px-2 pb-1.5 text-[11px] text-muted-foreground">{allItems.filter((i) => i.category === c).length} objet(s)</span>
               </button>
             ))}
           </div>
         </div>
       )) : (
-        <div className="mt-6 flex items-center gap-2">
-          <Button size="sm" variant="outline" className="rounded-full" onClick={() => setCat(null)}>← Toutes les catégories</Button>
-          <span className="flex items-center gap-1.5 text-sm font-medium"><img src={categoryImage(cat) ?? ""} alt="" width={18} height={18} className="h-[18px] w-[18px] rounded-full object-cover" />{cat} · {items.length}</span>
+        <div className="mt-6 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" className="h-auto min-h-8 whitespace-normal rounded-full" onClick={() => setCat(null)}>← Toutes les catégories</Button>
+          <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium"><img src={categoryImage(cat) ?? ""} alt="" width={18} height={18} className="h-[18px] w-[18px] shrink-0 rounded-full object-cover" />{cat} · {items.length}</span>
         </div>
       ))}
 

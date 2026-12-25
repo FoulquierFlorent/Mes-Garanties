@@ -105,7 +105,7 @@ export function InsuranceExport({ items, plan = "gratuit" }: { items: Item[]; pl
           <p className="mt-1 text-sm text-muted-foreground">Vos objets, factures et justificatifs réunis dans un seul document, utile en cas de vol, d’incendie ou de dégât des eaux.</p>
           {plan === "gratuit" && items.length > 0 && (
             <div className="mt-3">
-              <Button variant="outline" onClick={downloadInventory} disabled={busy}>
+              <Button variant="outline" className="h-auto min-h-9 w-full whitespace-normal px-3 leading-snug" onClick={downloadInventory} disabled={busy}>
                 <FileDown /> {busy ? "Préparation…" : "Télécharger mon inventaire PDF"}
               </Button>
               <p className="mt-2 text-xs text-muted-foreground">Un inventaire des objets et de leurs garanties par mois civil.</p>

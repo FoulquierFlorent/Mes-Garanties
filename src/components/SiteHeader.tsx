@@ -14,11 +14,11 @@ export function SiteHeader() {
 
   return (
     <header className="app-header sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:h-16 sm:px-5">
+      <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-1 px-2 py-1 min-[360px]:px-3 sm:min-h-16 sm:px-5">
         <Link to="/" className="shrink-0 font-serif text-xl sm:text-2xl">
           Mes garanties<span className="text-accent">.</span>
         </Link>
-        <nav className="flex min-w-0 items-center gap-0.5 text-sm sm:gap-4">
+        <nav aria-label="Navigation principale" className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5 text-sm sm:gap-4">
           {signedIn ? (
             <>
               <Link to="/calendrier" className="inline-flex min-h-11 items-center border-b-2 border-transparent px-1.5 hover:text-accent sm:px-2" activeProps={{ className: "border-accent font-medium text-accent" }}>Calendrier</Link>

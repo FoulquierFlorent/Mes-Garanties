@@ -32,7 +32,10 @@ function ItemLine({ g, showDates }: { g: ItemDeadlines; showDates: boolean }) {
     <Link to="/objet/$id" params={{ id: g.id }} className="flex items-start gap-3 py-2.5 text-sm hover:text-accent">
       <span className="w-14 shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums">{short(g.date)}</span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2"><span className="truncate font-medium">{g.name}</span><span className="flex shrink-0 items-center gap-1">{hasReminder && <ReminderMarker />}{keys.map((k) => <WarrantyMarker key={k} warrantyKey={k} />)}</span></span>
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 font-medium">{g.name}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-1">{hasReminder && <ReminderMarker />}{keys.map((k) => <WarrantyMarker key={k} warrantyKey={k} />)}</span>
+        </span>
         <span className="block text-xs text-muted-foreground">{g.entries.map((e) => `${e.warranty} · ${e.label}${showDates ? ` (${short(e.date)})` : ""}`).join(" — ")}</span>
       </span>
       <ArrowUpRight className="h-4 w-4 shrink-0" />
@@ -81,10 +84,10 @@ function CalendarPage() {
   const visibleMaint = [...maintMap.entries()].filter(([d]) => (selected ? d === selected : d.startsWith(monthPrefix))).sort().flatMap(([, list]) => list);
 
   return (
-    <main className="mx-auto max-w-4xl px-5 py-12">
+    <main className="mx-auto max-w-4xl px-4 py-12 [overflow-wrap:anywhere] sm:px-5">
       <h1 className="text-4xl sm:text-5xl">Calendrier des garanties</h1>
       <RightBanner variant="whisper" offset={7} className="mt-3" />
-      <div className="mt-6 flex items-center justify-between gap-3">
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-2xl capitalize sm:text-3xl">{first.toLocaleDateString("fr-FR", { month: "long", year: "numeric", timeZone: "UTC" })}</h2>
         <div className="flex gap-1">
           <Button variant="outline" size="icon" aria-label="Mois précédent" onClick={() => shift(-1)}><ChevronLeft className="h-4 w-4" /></Button>
@@ -100,37 +103,39 @@ function CalendarPage() {
       </div>
       <div className="mt-8 grid grid-cols-7 gap-px overflow-hidden rounded-lg border bg-border text-sm">
         {["L", "M", "M", "J", "V", "S", "D"].map((d, k) => (
-          <div key={k} className="bg-secondary p-2 text-center text-xs text-muted-foreground">{d}</div>
+          <div key={k} className="bg-secondary py-2 text-center text-xs text-muted-foreground">{d}</div>
         ))}
         {cells.map((d, k) => {
           const ev = d ? events.get(d) ?? [] : [];
           const mv = d ? maintMap.get(d) ?? [] : [];
           return (
-            d ? <Button key={k} variant="ghost" aria-label={`${fmt(d)}, ${ev.length + mv.length} événement(s)`} aria-pressed={selected === d} onClick={() => setSelected(selected === d ? null : d)} className={`relative h-16 min-w-0 flex-col items-start justify-start gap-0 rounded-none bg-calendar-day p-1.5 sm:h-20 ${selected === d ? `bg-calendar-day ring-2 ring-inset ${d === today ? "ring-destructive" : "ring-primary"}` : d === today ? "ring-2 ring-inset ring-destructive" : ""}`}>
-              <span className="text-xs text-muted-foreground">{Number(d.slice(8))}</span>
-              <div className="mt-1 flex w-full flex-col gap-1">
-                {WARRANTY_LEGEND.map((w) => {
-                  const ends = ev.filter((e) => e.warrantyKey === w.key && e.kind === "end");
-                  return ends.length > 0 ? <WarrantyMarker key={w.key} warrantyKey={w.key} className="w-full" title={ends.map((e) => `${e.name} · ${e.warranty}`).join("\n")} /> : null;
-                })}
-                {mv.length > 0 && (
-                  <span className="flex items-center gap-1" title={mv.map((m) => `${m.itemName} · ${m.title}`).join("\n")}>
-                    {mv.slice(0, 3).map((m) => <span key={m.id} className={`inline-block h-2 w-2 rounded-full ${MAINT_DOT[m.status]}`} />)}
+            d ? <Button key={k} variant="ghost" aria-label={`${fmt(d)}, ${ev.length + mv.length} événement(s)`} aria-pressed={selected === d} onClick={() => setSelected(selected === d ? null : d)} className={`h-auto min-h-16 min-w-0 flex-col items-start justify-start gap-1 rounded-none bg-calendar-day p-1 sm:min-h-20 sm:p-1.5 ${selected === d ? `bg-calendar-day ring-2 ring-inset ${d === today ? "ring-destructive" : "ring-primary"}` : d === today ? "ring-2 ring-inset ring-destructive" : ""}`}>
+              <span className="flex w-full flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
+                <span className="text-xs text-muted-foreground">{Number(d.slice(8))}</span>
+                {ev.some((e) => e.kind !== "end") && (
+                  <span className="flex flex-wrap items-center gap-0.5">
+                    <ReminderMarker />
+                    <Bell aria-label="Alertes" className="size-3! text-muted-foreground" />
                   </span>
                 )}
-              </div>
-              {ev.some((e) => e.kind !== "end") && (
-                <span className="absolute right-1 top-1.5 flex items-center gap-1">
-                  <ReminderMarker />
-                  <Bell aria-label="Alertes" className="h-3 w-3 text-muted-foreground" />
+              </span>
+              <span className="grid w-full grid-cols-2 gap-0.5 empty:hidden [&>span]:w-full [&>span:last-child:nth-child(odd)]:col-span-2">
+                {WARRANTY_LEGEND.map((w) => {
+                  const ends = ev.filter((e) => e.warrantyKey === w.key && e.kind === "end");
+                  return ends.length > 0 ? <WarrantyMarker key={w.key} warrantyKey={w.key} title={ends.map((e) => `${e.name} · ${e.warranty}`).join("\n")} /> : null;
+                })}
+              </span>
+              {mv.length > 0 && (
+                <span className="flex w-full flex-wrap items-center gap-0.5" title={mv.map((m) => `${m.itemName} · ${m.title}`).join("\n")}>
+                  {mv.slice(0, 3).map((m) => <span key={m.id} className={`inline-block h-2 w-2 rounded-full ${MAINT_DOT[m.status]}`} />)}
                 </span>
               )}
-            </Button> : <div key={k} className="h-16 bg-calendar-day sm:h-20" />
+            </Button> : <div key={k} className="bg-calendar-day" />
           );
         })}
       </div>
       <div className="mt-8 space-y-2">
-        <div className="flex items-center justify-between gap-3"><h2 className="text-2xl">{selected ? fmt(selected) : "Échéances du mois"}</h2>{selected && <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Tout le mois</Button>}</div>
+        <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-2xl">{selected ? fmt(selected) : "Échéances du mois"}</h2>{selected && <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Tout le mois</Button>}</div>
         {visibleEvents.length === 0 && visibleMaint.length === 0 && <p className="text-sm text-muted-foreground">{selected ? "Aucune échéance ce jour." : "Aucune échéance ce mois-ci."}</p>}
         {(visibleGroups.length > 0 || visibleMaint.length > 0) && (
           <ul className="divide-y border-y">
@@ -140,7 +145,7 @@ function CalendarPage() {
                 <Link to="/carnet" search={{ objet: m.itemId }} className="flex items-start gap-3 py-2.5 text-sm hover:text-accent">
                   <span className="w-14 shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums">{short(m.date)}</span>
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2"><span className="truncate font-medium">{m.itemName} — {m.title}</span><span className={`inline-block h-2 w-2 shrink-0 rounded-full ${MAINT_DOT[m.status]}`} /></span>
+                    <span className="flex items-center gap-2"><span className="min-w-0 font-medium">{m.itemName} — {m.title}</span><span className={`inline-block h-2 w-2 shrink-0 rounded-full ${MAINT_DOT[m.status]}`} /></span>
                     <span className="block text-xs text-muted-foreground">{MAINT_LABEL[m.status]}</span>
                   </span>
                   <ArrowUpRight className="h-4 w-4 shrink-0" />

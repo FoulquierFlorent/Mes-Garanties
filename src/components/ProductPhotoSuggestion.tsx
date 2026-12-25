@@ -180,12 +180,12 @@ export function ProductPhotoSuggestion({reference,brand,model,localOnly,disabled
     <p className="text-sm font-medium">Recherche de photo en ligne</p>
     <p className="text-xs text-muted-foreground">Seuls le code-barres ou la marque et le modèle sont transmis aux services de recherche de produit, jamais votre justificatif.</p>
     <Input aria-label="Code-barres ou ISBN du produit" placeholder="Code-barres ou ISBN" value={code} disabled={disabled} onChange={e=>{setCode(e.target.value);setSearch(null);}} />
-    <Button type="button" variant="outline" disabled={!codeValid || disabled} onClick={searchCode}>Rechercher par code-barres</Button>
+    <Button type="button" variant="outline" className="h-auto min-h-11 w-full whitespace-normal px-2" disabled={!codeValid || disabled} onClick={searchCode}>Rechercher par code-barres</Button>
     <div className="grid gap-2 sm:grid-cols-2">
       <Input aria-label="Marque pour la recherche de photo" placeholder="Marque" value={searchBrand} disabled={disabled} onChange={e=>{setSearchBrand(e.target.value);setSearch(null);}} />
       <Input aria-label="Modèle pour la recherche de photo" placeholder="Modèle exact" value={searchModel} disabled={disabled} onChange={e=>{setSearchModel(e.target.value);setSearch(null);}} />
     </div>
-    <Button type="button" variant="outline" disabled={!modelValid || disabled} onClick={()=>setSearch({brand:searchBrand.trim(),model:searchModel.trim()})}>Rechercher par marque et modèle</Button>
+    <Button type="button" variant="outline" className="h-auto min-h-11 w-full whitespace-normal px-2" disabled={!modelValid || disabled} onClick={()=>setSearch({brand:searchBrand.trim(),model:searchModel.trim()})}>Rechercher par marque et modèle</Button>
     {search && ("isbn" in search ? <BookCoverSuggestion key={search.isbn} reference={search.isbn} disabled={disabled} onSelect={file=>onSelect(file,"Open Library — " + (isbnCoverUrl(search.isbn) ?? ""))}/> : <CatalogSuggestion key={JSON.stringify(search)} query={search} disabled={disabled} onSelect={onSelect} webFallback={webEnabled ? ("brand" in search ? search : productModelQuery(brand,model)) : undefined}/>)}
   </section>;
 }
