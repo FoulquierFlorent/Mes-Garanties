@@ -5,7 +5,17 @@ import { LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
-import { AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
+import {
+  AlertDialog,
+  AlertDialogTrigger,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogAction,
+} from "@/components/ui/alert-dialog";
 
 export function SignOutButton({ compact = false }: { compact?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -19,8 +29,17 @@ export function SignOutButton({ compact = false }: { compact?: boolean }) {
     try {
       await queryClient.cancelQueries();
       queryClient.clear();
-      const { error } = await supabase.auth.signOut({ scope: "local" });
-      if (error) throw error;
+      try {
+        const { error } = await supabase.auth.signOut({ scope: "local" });
+        if (error) throw error;
+      } catch (error) {
+        // A failed remote revocation can still remove the local session.
+        const current = await supabase.auth.getSession();
+        if (current.error || current.data.session !== null) throw error;
+        toast.info(
+          "Déconnexion effectuée sur cet appareil. Le serveur n’a pas confirmé la déconnexion.",
+        );
+      }
       await navigate({ to: "/auth", replace: true });
       setOpen(false);
     } catch {
@@ -31,20 +50,38 @@ export function SignOutButton({ compact = false }: { compact?: boolean }) {
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={(value) => { if (!pending) setOpen(value); }}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(value) => {
+        if (!pending) setOpen(value);
+      }}
+    >
       <AlertDialogTrigger asChild>
-        <Button variant={compact ? "ghost" : "outline"} size={compact ? "sm" : "default"} className={compact ? "hidden sm:inline-flex" : "mt-3 h-11"}>
+        <Button
+          variant={compact ? "ghost" : "outline"}
+          size={compact ? "sm" : "default"}
+          className={compact ? "hidden sm:inline-flex" : "mt-3 h-11"}
+        >
           {!compact && <LogOut />} {compact ? "Déconnexion" : "Se déconnecter"}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Se déconnecter de Mes Garanties ?</AlertDialogTitle>
-          <AlertDialogDescription>Vos objets, factures et abonnements sont conservés. Vous pourrez vous reconnecter avec votre méthode habituelle.</AlertDialogDescription>
+          <AlertDialogDescription>
+            Vos objets, factures et abonnements sont conservés. Vous pourrez
+            vous reconnecter avec votre méthode habituelle.
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>Annuler</AlertDialogCancel>
-          <AlertDialogAction disabled={pending} onClick={(event) => { event.preventDefault(); void signOut(); }}>
+          <AlertDialogAction
+            disabled={pending}
+            onClick={(event) => {
+              event.preventDefault();
+              void signOut();
+            }}
+          >
             {pending ? "Déconnexion…" : "Se déconnecter"}
           </AlertDialogAction>
         </AlertDialogFooter>
