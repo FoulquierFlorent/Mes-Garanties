@@ -154,8 +154,15 @@ export async function finishMethod() {
   const saved = sessionStorage.getItem(pending);
   if (!saved) return;
   sessionStorage.removeItem(pending);
-  const attempt: Attempt = JSON.parse(saved);
+  let attempt: Attempt | undefined;
   try {
+    const parsed: Attempt | null = JSON.parse(saved);
+    if (
+      !parsed ||
+      (parsed.owner !== null && (typeof parsed.owner !== "string" || !parsed.owner.trim()))
+    )
+      return "login-failed";
+    attempt = parsed;
     const code = p.get("code") ?? "";
     if (
       !["apple", "google"].includes(attempt.provider) ||
@@ -171,20 +178,22 @@ export async function finishMethod() {
     const client = isolatedClient();
     const { data, error } = await client.auth.exchangeCodeForSession(code);
     if (error || !data.session || !data.user) throw Error("invalid_exchange");
-    // Linking creates a second session. Retire only that exchange session,
-    // even when the owner changed in another tab during the redirect.
-    // Regular sign-in transfers the session to the main client instead.
-    if (attempt.owner !== null) {
-      try {
-        const closed = await client.auth.signOut({ scope: "local" });
-        if (closed.error) return "cleanup-failed";
-      } catch {
-        return "cleanup-failed";
-      }
+    // Until handoff, the exchange belongs only to the isolated client.
+    // Always retire it for links and for logins rejected before handoff.
+    let accepted = false;
+    try {
+      const original = await supabase.auth.getSession();
+      if (original.error) throw Error("missing_session");
+      verifyMethod(data.user, attempt, original.data.session?.user.id ?? null);
+      accepted = true;
+    } catch {
+      // Keep any session that was opened in another tab.
     }
-    const original = await supabase.auth.getSession();
-    if (original.error) throw Error("missing_session");
-    verifyMethod(data.user, attempt, original.data.session?.user.id ?? null);
+    if (attempt.owner !== null || !accepted) {
+      const closed = await client.auth.signOut({ scope: "local" }).catch(() => null);
+      if (!closed || closed.error) return attempt.owner ? "cleanup-failed" : "login-failed";
+    }
+    if (!accepted) return attempt.owner ? "link-failed" : "login-failed";
     if (!attempt.owner) {
       const installed = await supabase.auth.setSession({
         access_token: data.session.access_token,
@@ -204,7 +213,7 @@ export async function finishMethod() {
       rememberAppleProviderRefreshToken(data.user.id, data.session.provider_refresh_token);
     return attempt.owner ? "linked" : "signed-in";
   } catch {
-    return attempt.owner ? "link-failed" : "login-failed";
+    return attempt?.owner ? "link-failed" : "login-failed";
   } finally {
     clearAttempt();
   }

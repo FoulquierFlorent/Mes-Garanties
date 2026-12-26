@@ -59,3 +59,25 @@ it("reports an unconfirmed logout without signing out other sessions", async () 
   expect(clients.main.signOut).not.toHaveBeenCalled();
   expect(sessionStorage.getItem(pending)).toBeNull();
 });
+it.each(["apple", "google"])(
+  "retires an unused %s login if another tab signed in",
+  async (provider) => {
+    prepare(provider, null);
+    clients.main.getSession.mockResolvedValue({ data: { session: { user: { id: "other" } } } });
+    expect(await finishMethod()).toBe("login-failed");
+    expect(clients.isolated.signOut).toHaveBeenCalledExactlyOnceWith({ scope: "local" });
+    expect(clients.main.signOut).not.toHaveBeenCalled();
+    expect(clients.main.setSession).not.toHaveBeenCalled();
+  },
+);
+it.each(["{", "null", '{"provider":"google","started":1}'])(
+  "recovers from invalid pending data %s",
+  async (raw) => {
+    prepare("google", null);
+    sessionStorage.setItem(pending, raw);
+    sessionStorage.setItem("mg-preprod-method-login-code-verifier", "fake");
+    expect(await finishMethod()).toBe("login-failed");
+    expect(clients.isolated.exchangeCodeForSession).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem("mg-preprod-method-login-code-verifier")).toBeNull();
+  },
+);
