@@ -15,6 +15,12 @@ export const Route = createFileRoute("/_authenticated")({
     ) {
       const { finishMethod } = await import("@/lib/staging-account");
       const result = await finishMethod();
+      if (result === "cleanup-failed") {
+        toast.error(
+          "Fermeture de la session temporaire non confirmée. Vérifiez vos méthodes de connexion avant de réessayer.",
+        );
+        throw redirect({ to: "/foyer", replace: true });
+      }
       if (result === "linked" || result === "link-failed") {
         if (result === "linked") toast.success("Méthode associée à votre compte.");
         else

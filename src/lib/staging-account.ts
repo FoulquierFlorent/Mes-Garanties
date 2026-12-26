@@ -171,6 +171,17 @@ export async function finishMethod() {
     const client = isolatedClient();
     const { data, error } = await client.auth.exchangeCodeForSession(code);
     if (error || !data.session || !data.user) throw Error("invalid_exchange");
+    // Linking creates a second session. Retire only that exchange session,
+    // even when the owner changed in another tab during the redirect.
+    // Regular sign-in transfers the session to the main client instead.
+    if (attempt.owner !== null) {
+      try {
+        const closed = await client.auth.signOut({ scope: "local" });
+        if (closed.error) return "cleanup-failed";
+      } catch {
+        return "cleanup-failed";
+      }
+    }
     const original = await supabase.auth.getSession();
     if (original.error) throw Error("missing_session");
     verifyMethod(data.user, attempt, original.data.session?.user.id ?? null);
