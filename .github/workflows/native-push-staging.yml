@@ -1,4 +1,4 @@
-name: Reprise de session et déconnexion - préproduction isolée
+name: Fermeture de session temporaire - préproduction isolée
 on:
   push:
     branches: [fix/ios-staging-auth-20261202]
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e849b5773ea76c6c6874bbb07c3ef6e4eb860bd0
+          ref: dad5cb27715280e22054119e2d8d440fd61fc99c
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^{tree})" = '37fb7ca5370b15a99e05be7df2f4558a712b99a6'
+          test "$(git rev-parse HEAD^{tree})" = '48617e2f15ab62da087b9202eeb093fe31a0d367'
           test "$DB" = 'https://suavbysbjsrfjwwolrnt.supabase.co'
           [[ "$CLIENT_KEY" =~ ^sb_publishable_[a-zA-Z0-9_-]+$ ]]
           prod=$(sed -n 's/^VITE_SUPABASE_PROJECT_ID=//p' .env | tr -d '"\r')
@@ -50,6 +50,7 @@ jobs:
           grep -raFq "Restaurer mes achats" .output/public/assets
           grep -raFq 'mg:clear-private-previews' .output/public/assets
           grep -raFq 'Mes méthodes de connexion' .output/public/assets
+          grep -raFq 'cleanup-failed' .output/public/assets
           grep -raFq 'mg-preprod-method' .output/public/assets
           grep -raFq 'complete_maintenance_entry' .output/public/assets
           grep -raFq 'Abandonner la saisie' .output/public/assets
@@ -70,7 +71,7 @@ jobs:
           "$RUNNER_TEMP/cli/node_modules/.bin/wrangler" deploy --dry-run --config .output/server/wrangler.json > "$RUNNER_TEMP/dry.log"
       - name: Déployer le candidat sur le Worker staging uniquement
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MG_SESSION_STAGING_20261226 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MG_LINK_CLEANUP_STAGING_20261226 }}
           ACCOUNT: ${{ vars.STAGING_CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
         run: |
@@ -81,7 +82,7 @@ jobs:
           import {isDeepStrictEqual as same} from 'node:util';
           const {CLOUDFLARE_API_TOKEN:token,DB,CLIENT_KEY,RUNNER_TEMP}=process.env;
           function guard(ok,key){if(!ok)throw Error(key)}
-          guard(Date.now()<Date.parse('2026-12-26T00:56:00Z'),'staging window closed');
+          guard(Date.now()<Date.parse('2026-12-26T17:36:00Z'),'staging window closed');
           guard(token && DB==='https://suavbysbjsrfjwwolrnt.supabase.co','configuration');
           const origin='https://mes-garanties-staging.foulquier-f.workers.dev';
           async function api(route,body){
@@ -105,9 +106,9 @@ jobs:
           // Require the verified preproduction deployment.
           // Preserve that active version. A newer inactive upload is not the baseline.
           const latestBefore=await latest();
-          guard(before.startsWith('b898a6f3-'),'unexpected staging version');
+          guard(before.startsWith('b8429d50-'),'unexpected staging version');
           const old=await details(before),env=bindings(old),oldEntry=await entry();
-          guard(oldEntry==='/assets/index-qee1pXXJ.js','staging code changed');
+          guard(oldEntry==='/assets/index-DltVPhaJ.js','staging code changed');
           guard(env.SUPABASE_URL?.text===DB&&env.STORE_REVIEW_SUPABASE_URL?.text===DB&&env.SUPABASE_PUBLISHABLE_KEY?.text===CLIENT_KEY,'base démo');
           guard(env.APPLE_STORE_ENVIRONMENT?.text==='Sandbox'&&env.APPLE_STORE_SANDBOX_ENABLED?.text==='true'&&env.GOOGLE_PLAY_TEST_ONLY?.text==='true'&&env.GOOGLE_PLAY_PURCHASES_ENABLED?.text==='true','mode test');
           for(const k of ['APPLE_STORE_PRIVATE_KEY','APPLE_STORE_NOTIFICATION_TOKEN','SUPABASE_SERVICE_ROLE_KEY','APNS_PRIVATE_KEY'])guard(env[k]?.type==='secret_text','liaison manquante');
@@ -119,7 +120,7 @@ jobs:
           guard(await active()===before && await latest()===latestBefore,'concurrent change');
           console.log('MOBILE_BASE_OK',before.slice(0,8));
           try{
-            execFileSync(RUNNER_TEMP+'/cli/node_modules/.bin/wrangler',['versions','upload','--config','.output/server/wrangler.json','--keep-vars','--tag',tag,'--message','Reprise de session et déconnexion en préproduction'],{env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},timeout:150000,stdio:'pipe'});
+            execFileSync(RUNNER_TEMP+'/cli/node_modules/.bin/wrangler',['versions','upload','--config','.output/server/wrangler.json','--keep-vars','--tag',tag,'--message','Fermeture de session temporaire en préproduction'],{env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},timeout:150000,stdio:'pipe'});
           }catch(e){const log=(String(e.stdout||'')+String(e.stderr||'')).replace(/\x1b\[[0-9;]*m/g,'');const codes=log.match(/\[code: \d+\]/gi);throw Error('upload interrupted '+(codes||[]).join(' '));}
           let after=await latest();guard(before!==after && after!==latestBefore && /^[0-9a-f-]{36}$/.test(after),'version');
           let next=await details(after);
@@ -129,7 +130,7 @@ jobs:
           console.log('MOBILE_SETTINGS_OK',after.slice(0,8));
           const deploy=async(from,to,label)=>{
             guard(await active()===from,'concurrent deployment');
-            if(to===after)guard(await latest()===to&&Date.now()<Date.parse('2026-12-26T00:59:00Z'),'unexpected staging head or time');
+            if(to===after)guard(await latest()===to&&Date.now()<Date.parse('2026-12-26T17:40:00Z'),'unexpected staging head or time');
             await api(path+'/deployments',{strategy:'percentage',versions:[{version_id:to,percentage:100}],annotations:{'workers/message':label}});
           };
           const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -143,7 +144,7 @@ jobs:
             guard(await active()===after,'active version');
           }
           try{
-            await deploy(before,after,'Reprise de session et déconnexion en préproduction');
+            await deploy(before,after,'Fermeture de session temporaire en préproduction');
             for(let i=0;i<9;i++){
               try{await verify();console.log('MOBILE_VERIFIED',after.slice(0,8),'staging assets verified',await entry());break}
               catch(e){if(i===8)throw e;await sleep(4500)}
