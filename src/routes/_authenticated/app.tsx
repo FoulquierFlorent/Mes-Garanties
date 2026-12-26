@@ -1,4 +1,3 @@
-import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import { useServerFn } from "@tanstack/react-start";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RightBanner } from "@/components/RightBanner";
@@ -460,7 +459,6 @@ function AppPage() {
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
-      <HouseholdSwitcher />
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-4xl sm:text-5xl">{household ? household.name : "Mes objets"}</h1>

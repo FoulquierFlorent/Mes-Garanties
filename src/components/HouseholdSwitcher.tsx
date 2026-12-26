@@ -11,9 +11,9 @@ export function HouseholdSwitcher() {
   } = useSuspenseQuery(householdQuery);
   if (!choices.length) return null;
   return (
-    <div className="mb-5 rounded-xl border bg-card p-3">
+    <div className="my-4">
       <label className="block text-sm font-medium">
-        Espace actif
+        Changer d’espace
         <select
           className="mt-1 block h-11 w-full rounded-md border bg-background px-2 text-base"
           disabled={isFetching || isRefetchError}

@@ -1,4 +1,3 @@
-import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import type { Tables } from "@/integrations/supabase/types";
 import { collectPages } from "@/lib/export-pages";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -225,7 +224,6 @@ function CarnetContent() {
 
   return (
     <main className="mx-auto max-w-3xl px-5 py-12">
-      <HouseholdSwitcher />
       <Button asChild variant="outline" size="sm" className="rounded-full">
         <Link to="/app">← Objets</Link>
       </Button>

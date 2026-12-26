@@ -1,6 +1,7 @@
 import {rememberHousehold} from "@/lib/household-scope";
 import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import { useReceiptAiConsent } from "@/hooks/useReceiptAiConsent";
+import { AccountMethods } from "@/components/AccountMethods";
 import { ReceiptAiPreference } from "@/components/ReceiptAiPreference";
 import { memberFrameColor, FRAME_COLORS } from "@/lib/members";
 import { RightBanner } from "@/components/RightBanner";
@@ -153,7 +154,6 @@ function FoyerContent() {
     };
     return (
       <main className="mx-auto max-w-xl px-4 py-8 sm:px-5 sm:py-10">
-      <HouseholdSwitcher />
         <header className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
           <div className="min-w-0">
             <h1 className="truncate text-4xl sm:text-5xl">{h.name}</h1>
@@ -161,6 +161,7 @@ function FoyerContent() {
           </div>
           {canManage && <Button variant="outline" className="h-11" aria-expanded={showCode} onClick={() => setShowCode(!showCode)}><KeyRound />Code</Button>}
         </header>
+        <HouseholdSwitcher />
         {canManage && showCode && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
             <p className="mr-auto break-all font-mono text-lg tracking-[0.08em] text-accent" aria-label={`Code d'invitation ${h.invite_code}`}>{h.invite_code}</p>
@@ -287,6 +288,7 @@ function FoyerContent() {
         </div>
         <section className="mt-7 border-t pt-5">
           <h2 className="text-2xl">Mon compte</h2>
+          <AccountMethods key={uid} ownerId={uid} />
           <ReceiptAiPreference consent={receiptAiConsent} />
           <SignOutButton />
         </section>
@@ -296,8 +298,8 @@ function FoyerContent() {
 
   return (
     <main className="mx-auto max-w-xl px-5 py-12">
-      <HouseholdSwitcher />
       <h1 className="text-4xl sm:text-5xl">Partager en famille</h1>
+      <HouseholdSwitcher />
       <RightBanner variant="whisper" offset={2} className="mt-3" />
       {!choices.some(choice=>choice.owner) && <>
       <p className="mt-3 text-muted-foreground">Créez un foyer et invitez les personnes de votre maison : tout le monde voit et gère les mêmes objets.</p>
@@ -314,6 +316,7 @@ function FoyerContent() {
       <DeleteAccount sharedItems={0} />
       <section className="mt-7 border-t pt-5">
         <h2 className="text-2xl">Mon compte</h2>
+        <AccountMethods key={uid} ownerId={uid} />
         <ReceiptAiPreference consent={receiptAiConsent} />
           <SignOutButton />
       </section>

@@ -1,4 +1,3 @@
-import {HouseholdSwitcher} from "@/components/HouseholdSwitcher";
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
@@ -83,7 +82,6 @@ function CalendarPage() {
 
   return (
     <main className="mx-auto max-w-4xl px-5 py-12">
-      <HouseholdSwitcher />
       <h1 className="text-4xl sm:text-5xl">Calendrier des garanties</h1>
       <RightBanner variant="whisper" offset={7} className="mt-3" />
       <div className="mt-6 flex items-center justify-between gap-3">
