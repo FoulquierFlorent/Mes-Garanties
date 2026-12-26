@@ -4,8 +4,10 @@ import { STAGING_ORIGIN } from "@/lib/staging-oauth-policy";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  getSession: vi.fn(async () => ({ data: { session: null } })),
-  onAuthStateChange: vi.fn((_listener: (event: string, session: object) => void) => ({ data: { subscription: { unsubscribe: vi.fn() } } })),
+  getSession: vi.fn(async () => ({ data: { session: null as null | { user: { id: string } } } })),
+  onAuthStateChange: vi.fn((_listener: (event: string, session: object) => void) => ({
+    data: { subscription: { unsubscribe: vi.fn() } },
+  })),
   isStaging: vi.fn(() => false),
 }));
 
@@ -28,7 +30,8 @@ vi.mock("@/lib/staging-oauth-policy", async (importOriginal) => {
 
 import { Route } from "@/routes/auth";
 
-const AuthPage = (Route as unknown as { options: { component: React.ComponentType } }).options.component;
+const AuthPage = (Route as unknown as { options: { component: React.ComponentType } }).options
+  .component;
 
 describe("page de connexion : boutons français Apple/Google, absence de Lovable et protection staging", () => {
   afterEach(() => {
@@ -68,11 +71,15 @@ describe("page de connexion : boutons français Apple/Google, absence de Lovable
     const confirmation = screen.getByLabelText("Confirmer le mot de passe") as HTMLInputElement;
     expect(password.type).toBe("password");
     expect(confirmation.type).toBe("password");
-    fireEvent.click(screen.getByRole("button", { name: "Afficher la confirmation du mot de passe" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Afficher la confirmation du mot de passe" }),
+    );
     expect(confirmation.type).toBe("text");
     expect(password.type).toBe("password");
     fireEvent.click(screen.getByRole("button", { name: "Afficher le mot de passe" }));
-    fireEvent.click(screen.getByRole("button", { name: "Masquer la confirmation du mot de passe" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Masquer la confirmation du mot de passe" }),
+    );
     expect(password.type).toBe("text");
     expect(confirmation.type).toBe("password");
   });
@@ -97,21 +104,62 @@ describe("page de connexion : boutons français Apple/Google, absence de Lovable
   });
 
   it.each([
-    [false, true], [true, false], [true, true], [false, false],
-  ])("iOS de test suit la disponibilité du serveur (Apple %s, Google %s)", async (apple, google) => {
-    mocks.isStaging.mockReturnValue(true);
-    vi.stubGlobal("Capacitor", { isNativePlatform: () => true, getPlatform: () => "ios" });
-    vi.stubEnv("VITE_STAGING_OAUTH_ENABLED", "true");
-    vi.stubEnv("VITE_SUPABASE_URL", "https://suavbysbjsrfjwwolrnt.supabase.co");
-    vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_fictitious");
-    const settings = vi.fn(async () => Response.json({ external: { apple, google } }));
-    vi.stubGlobal("fetch", settings);
-    await act(async () => { render(<AuthPage />); });
-    expect(settings).toHaveBeenCalledOnce();
-    expect(!!screen.queryByRole("button", { name: "Continuer avec Apple" })).toBe(apple);
-    expect(!!screen.queryByRole("button", { name: "Continuer avec Google" })).toBe(google);
-    fireEvent.click(screen.getByText("Mot de passe oublié ?"));
-    expect(screen.getByRole("note").textContent).toContain("mesgaranties.com");
-    expect(screen.queryByRole("button", { name: /Continuer avec/ })).toBeNull();
+    [false, true],
+    [true, false],
+    [true, true],
+    [false, false],
+  ])(
+    "iOS de test suit la disponibilité du serveur (Apple %s, Google %s)",
+    async (apple, google) => {
+      mocks.isStaging.mockReturnValue(true);
+      vi.stubGlobal("Capacitor", { isNativePlatform: () => true, getPlatform: () => "ios" });
+      vi.stubEnv("VITE_STAGING_OAUTH_ENABLED", "true");
+      vi.stubEnv("VITE_SUPABASE_URL", "https://suavbysbjsrfjwwolrnt.supabase.co");
+      vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_fictitious");
+      const settings = vi.fn(async () => Response.json({ external: { apple, google } }));
+      vi.stubGlobal("fetch", settings);
+      await act(async () => {
+        render(<AuthPage />);
+      });
+      expect(settings).toHaveBeenCalledOnce();
+      expect(!!screen.queryByRole("button", { name: "Continuer avec Apple" })).toBe(apple);
+      expect(!!screen.queryByRole("button", { name: "Continuer avec Google" })).toBe(google);
+      fireEvent.click(screen.getByText("Mot de passe oublié ?"));
+      expect(screen.getByRole("note").textContent).toContain("mesgaranties.com");
+      expect(screen.queryByRole("button", { name: /Continuer avec/ })).toBeNull();
+    },
+  );
+});
+
+describe("retour de session en préproduction", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    mocks.isStaging.mockReturnValue(false);
   });
+  it.each(["normal", "recovery", "logout", "different", "forgot"])(
+    "refresh: %s",
+    async (scenario) => {
+      vi.useFakeTimers();
+      mocks.navigate.mockClear();
+      mocks.isStaging.mockReturnValue(true);
+      const session = { user: { id: "fixture" } };
+      render(<AuthPage />);
+      const [notify] = mocks.onAuthStateChange.mock.lastCall!;
+      if (scenario === "forgot") fireEvent.click(screen.getByText("Mot de passe oublié ?"));
+      if (scenario === "recovery") act(() => notify("PASSWORD_RECOVERY", session));
+      if (scenario === "normal" || scenario === "different") {
+        mocks.getSession.mockResolvedValueOnce({
+          data: { session: scenario === "normal" ? session : { user: { id: "another" } } },
+        });
+      }
+      await act(async () => {
+        notify("TOKEN_REFRESHED", session);
+        if (scenario === "logout") notify("SIGNED_OUT", {});
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(mocks.navigate).toHaveBeenCalledTimes(scenario === "normal" ? 1 : 0);
+    },
+  );
 });
