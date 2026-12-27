@@ -11,6 +11,10 @@ import { STAGING_ORIGIN } from "@/lib/staging-oauth-policy";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  getUser: vi.fn(async () => ({
+    data: { user: { id: "fixture" } as { id: string } | null },
+    error: null as Error | null,
+  })),
   getSession: vi.fn(async () => ({
     data: { session: null as null | { user: { id: string } } },
   })),
@@ -32,6 +36,7 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
       getSession: mocks.getSession,
+      getUser: mocks.getUser,
       onAuthStateChange: mocks.onAuthStateChange,
     },
   },
@@ -194,4 +199,41 @@ it("ignore une session initiale reçue après une déconnexion", async () => {
   });
   expect(mocks.navigate).not.toHaveBeenCalled();
   cleanup();
+});
+
+describe("reprise depuis une session enregistrée", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+  it.each(["fixture", "autre", null])("vérifie l’identité %s", async (id) => {
+    mocks.getSession.mockResolvedValueOnce({ data: { session: { user: { id: "fixture" } } } });
+    mocks.getUser.mockResolvedValueOnce({
+      data: { user: id ? { id } : null },
+      error: id ? null : new Error("expired"),
+    });
+    await act(async () => {
+      render(<AuthPage />);
+    });
+    expect(mocks.getUser).toHaveBeenCalledOnce();
+    expect(mocks.navigate).toHaveBeenCalledTimes(id === "fixture" ? 1 : 0);
+  });
+  it("ignore une validation tardive après la déconnexion", async () => {
+    mocks.getSession.mockResolvedValueOnce({ data: { session: { user: { id: "fixture" } } } });
+    let release!: () => void;
+    mocks.getUser.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { data: { user: { id: "fixture" } }, error: null };
+    });
+    await act(async () => {
+      render(<AuthPage />);
+    });
+    await act(async () => {
+      mocks.onAuthStateChange.mock.lastCall![0]("SIGNED_OUT", {});
+      release();
+    });
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
 });

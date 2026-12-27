@@ -467,6 +467,11 @@ function AppPage() {
         </div>
         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2"><Button asChild variant="outline" size="icon" aria-label="Calendrier des garanties" title="Calendrier des garanties"><Link to="/calendrier"><CalendarDays /></Link></Button>{allItems.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Plus d’options" title="Plus d’options"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => { void saveOrShareBlob(new Blob([buildInventoryCsv(allItems, today0)], { type: "text/csv;charset=utf-8" }), `inventaire-garanties-${today0}.csv`, { title: "Inventaire des garanties (CSV)" }); }}>Exporter l’inventaire (CSV)</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<AddItem key={household?.id ?? "private"} householdId={household?.id ?? null} scanPhotosLocally={(household?.plan ?? "gratuit") === "gratuit"} blocked={!canAddItem(household?.plan ?? "gratuit", allItems.length)} /></div>
       </div>
+      {!household && allItems.length > 0 && (
+        <p className="mt-4 text-sm text-muted-foreground">
+          L’inventaire PDF est réservé aux objets d’un foyer. Vous pouvez choisir ou créer un foyer dans <Link to="/foyer" className="underline">Foyer</Link>.
+        </p>
+      )}
       {household && allItems.length > 0 && <div key={household.id} className="mt-4 space-y-3"><InsuranceExport householdId={household.id} items={allItems} plan={household?.plan ?? "gratuit"} /><TitaneExports householdId={household.id} plan={household?.plan ?? "gratuit"} /></div>}
       {allItems.length > 0 && (
         <div className="mt-4 rounded-lg border bg-card p-4">

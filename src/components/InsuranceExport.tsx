@@ -103,7 +103,9 @@ export function InsuranceExport({ householdId, items, plan = "gratuit" }: { hous
       toast.error(
         error instanceof Error && error.message === "quota_pdf_mensuel_atteint"
           ? "Votre inventaire PDF a déjà été généré ce mois-ci. Un nouvel export sera disponible le mois prochain."
-          : "L’inventaire PDF n’a pas pu être téléchargé.",
+          : error instanceof Error && error.message === "foyer_requis"
+            ? "Dans Foyer, choisissez un foyer auquel vous avez accès, puis réessayez."
+            : "L’inventaire PDF n’a pas pu être téléchargé.",
       );
     } finally {
       setBusy(false);
@@ -140,7 +142,7 @@ export function InsuranceExport({ householdId, items, plan = "gratuit" }: { hous
                 <FileDown /> {busy ? "Préparation…" : "Télécharger mon inventaire PDF"}
               </Button>
               <p className="mt-2 text-xs text-muted-foreground">
-                Un inventaire des objets et de leurs garanties par mois civil.
+                Un inventaire par mois civil, limité aux objets du foyer sélectionné.
               </p>
             </div>
           )}

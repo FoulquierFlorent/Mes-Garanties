@@ -103,6 +103,19 @@ function AuthPage() {
       void navigate({ to: "/calendrier", replace: true });
     };
     if (recoveryLink) setMode("recovery");
+    // A cached session can outlive a deleted account or a revoked session.
+    // Recheck the identity on the server before resuming the calendar.
+    const resumeVerified = async (id: string, started: number) => {
+      const current = () =>
+        mounted &&
+        !redirected &&
+        !receivingRecovery &&
+        loginScreen.current &&
+        generation === started;
+      if (!current()) return;
+      const { data, error } = await supabase.auth.getUser();
+      if (current() && !error && data.user?.id === id) enter();
+    };
     const { data: subscription } = supabase.auth.onAuthStateChange(
       (event, session) => {
         if (event === "PASSWORD_RECOVERY" && session && mounted) {
@@ -142,7 +155,7 @@ function AuthPage() {
                 current.data.session?.user.id === session.user.id &&
                 loginScreen.current
               )
-                enter();
+                await resumeVerified(session.user.id, started);
             } catch {
               /* Leave the login form available while offline. */
             }
@@ -152,8 +165,8 @@ function AuthPage() {
     );
     supabase.auth
       .getSession()
-      .then(({ data }) => {
-        if (generation === 0 && data.session && loginScreen.current) enter();
+      .then(async ({ data }) => {
+        if (data.session) await resumeVerified(data.session.user.id, 0);
       })
       .catch(() => {
         /* Keep sign-in available if the session cannot be read. */

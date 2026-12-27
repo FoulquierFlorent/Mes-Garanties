@@ -1,13 +1,14 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { SignOutButton } from "@/components/SignOutButton";
 
 export function SiteHeader() {
+  const loginPage = useLocation({ select: (location) => location.pathname === "/auth" });
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSignedIn(!!data.session));
+    // INITIAL_SESSION supplies the starting state without a second, racing read.
     const { data } = supabase.auth.onAuthStateChange((_e, s) => setSignedIn(!!s));
     return () => data.subscription.unsubscribe();
   }, []);
@@ -19,7 +20,7 @@ export function SiteHeader() {
           Mes garanties<span className="text-accent">.</span>
         </Link>
         <nav className="flex min-w-0 items-center gap-0.5 text-sm sm:gap-4">
-          {signedIn ? (
+          {signedIn && !loginPage ? (
             <>
               <Link to="/calendrier" className="inline-flex min-h-11 items-center border-b-2 border-transparent px-1.5 hover:text-accent sm:px-2" activeProps={{ className: "border-accent font-medium text-accent" }}>Calendrier</Link>
               <Link to="/app" className="inline-flex min-h-11 items-center border-b-2 border-transparent px-1.5 hover:text-accent sm:px-2" activeProps={{ className: "border-accent font-medium text-accent" }}>Objets</Link>
