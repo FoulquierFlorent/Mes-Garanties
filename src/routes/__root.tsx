@@ -18,6 +18,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { SiteHeader } from "@/components/SiteHeader";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { isNativeApp } from "@/lib/platform";
+import { markRootHydrated } from "@/lib/hydration-gate";
 
 function NotFoundComponent() {
   return (
@@ -167,6 +168,7 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
   useEffect(() => {
+    markRootHydrated();
     if (isNativeApp()) {
       void import("@/lib/capacitor-bridge").then((m) => m.initCapacitorBridge());
     }
