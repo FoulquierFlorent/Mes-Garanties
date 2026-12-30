@@ -195,14 +195,11 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
   return (
     <div className="rounded-lg border border-dashed p-3">
       <p className="text-sm font-medium">Scanner un justificatif</p>
-      <p className="mt-0.5 text-xs text-muted-foreground">
-        {openAiAvailable === null
-          ? "Préparation du scanner…"
-          : (usePilot || (!scanPhotosLocally && consent.granted))
-            ? "L’analyse à distance est autorisée. Vérifiez les informations détectées avant de les enregistrer."
-            : "Les photos et les PDF compatibles sont lus sur votre appareil. Vérifiez les informations détectées avant de les enregistrer."}
-      </p>
-      {canOfferAi && !consent.granted && <ReceiptAiPreference consent={consent} />}
+      {openAiAvailable === null ? (
+        <p className="text-xs text-muted-foreground">Préparation du scanner…</p>
+      ) : !canOfferAi ? (
+        <p className="text-xs text-muted-foreground">Les justificatifs compatibles sont lus sur votre appareil.</p>
+      ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => camera.current?.click()}>
           <Camera className="h-4 w-4" />Ticket
@@ -214,6 +211,11 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
           <FileText className="h-4 w-4" />Facture PDF
         </Button>
       </div>
+      {canOfferAi && openAiAvailable !== null && (
+        <div className="mt-3 border-t pt-2">
+          <ReceiptAiPreference consent={consent} scanner />
+        </div>
+      )}
       <input ref={camera} type="file" accept="image/*" capture="environment" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
       <input ref={gallery} type="file" accept="image/*" multiple={usePilot} disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
       <input ref={pdf} type="file" accept="application/pdf,.pdf" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
