@@ -35,6 +35,45 @@ const STORES = [
   "Système U", "Hypermarché", "Supermarché", "Magasin",
 ];
 
+// Match a merchant heading, never a substring in a customer name or address.
+const merchantNames = STORES.filter(name => !["E.Leclerc", "Hypermarché", "Supermarché", "Magasin"].includes(name));
+function merchantAtStart(line: string) {
+  const name = line.replace(/^wurth\s+(?=modyf\b)/, "").replace(/^e\s*[.-]?\s*leclerc\b/, "leclerc");
+  return merchantNames.find(store => {
+    const key = fold(store);
+    return name.startsWith(key) && !/[a-z0-9]/.test(name.charAt(key.length));
+  });
+}
+
+function receiptStore(lines: string[]): string | undefined {
+  const normalized = lines.map(fold);
+  const sellers = new Set<string>();
+  const headings = new Set<string>();
+  for (const [index, line] of normalized.entries()) {
+    const seller = line.match(/(?:\b(?:vendu(?:e)? par|sold by)\b|^vendeur\b)\s*[:-]?\s*(.*)$/);
+    if (seller) {
+      // A third-party seller takes precedence over the marketplace.
+      const store = merchantAtStart(seller[1] || normalized[index + 1] || "");
+      if (!store) return undefined;
+      sellers.add(store);
+      continue;
+    }
+    const heading = line.replace(/^(?:facture|magasin|enseigne|hypermarche|supermarche)\b[\s:-]+/, "")
+      .replace(/^(?:https?:\/\/)?www\./, "");
+    const store = merchantAtStart(heading);
+    if (store && (index < 8 || heading === fold(store) || /^amazon(?:\.fr| eu\b)/.test(heading))) {
+      headings.add(store);
+    }
+  }
+  if (sellers.size) return sellers.size === 1 ? [...sellers][0] : undefined;
+  if (headings.size) return headings.size === 1 ? [...headings][0] : undefined;
+  // Require independent order and catalogue clues if the header was cropped.
+  const text = normalized.join("\n");
+  if (/\b(?:commande|order)\b[^\n]{0,20}\b\d{3}-\d{7}-\d{7}\b/.test(text) &&
+      /\basin\s*[:#-]?\s*b0[a-z0-9]{8}\b/.test(text)) return "Amazon";
+  return undefined;
+}
+
 const BRANDS = [
   "Panini Comics", "Würth MODYF", "Kumho", "Tineco", "Roborock", "Dreame", "Samsung", "Apple", "Sony", "LG", "Bosch", "Siemens", "Dyson", "Miele", "Philips", "Nike",
   "Adidas", "Hoka", "Decathlon", "Rockrider", "Quechua", "Chicco", "Britax", "Lego", "HP", "Canon",
@@ -289,7 +328,6 @@ export function parseReceipt(text: string): ScanFields {
   const out: ScanFields = {};
   if (!text.trim()) return out;
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 1);
-  const folded = fold(text);
   const date = findDate(text);
   if (date) out.purchase_date = date;
   // Preserve the invoice date separately when explicitly printed.
@@ -307,7 +345,7 @@ export function parseReceipt(text: string): ScanFields {
   if (order) out.order_number = order;
   const total = findTotal(text);
   if (total) out.price = total;
-  const store = STORES.find(s => folded.includes(fold(s)));
+  const store = receiptStore(lines);
   if (store) out.store = store;
 
   // A printed EAN/ISBN table with an explicit unit TTC column is more reliable

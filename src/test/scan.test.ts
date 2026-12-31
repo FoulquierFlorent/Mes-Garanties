@@ -165,3 +165,31 @@ describe("factures multiarticles", () => {
     expect(parseReceiptItems("BOULANGER\nPar téléphone 09,69\nBouilloire Senya 29,99\nTOTAL 29,99")).toEqual([]);
   });
 });
+
+describe("Enseigne et type de tondeuse", () => {
+  it("distingue la facture Amazon de l'adresse de livraison", () => {
+    const fields = parseReceipt("Facture Amazon.fr\n12 avenue du Général Leclerc\nBraun Tondeuse Homme\nTOTAL 34,90 €");
+    expect(fields).toMatchObject({ store: "Amazon", category: "Santé & beauté", brand: "Braun", price: "34.90" });
+  });
+  it.each([
+    ["24 rue du Marechal Leclerc\nAmazon EU S.à r.l.", "Amazon"],
+    ["Darty\nGarantie vendeur : 2 ans", "Darty"],
+    ["E.Leclerc\nCarte cadeau Amazon", "Leclerc"],
+    ["E. Leclerc Toulouse\nTondeuse à gazon", "Leclerc"],
+    ["Amazon.fr\nVendu par Darty", "Darty"],
+    ["Amazon.fr\nVendu par Boutique Exemple", undefined],
+    ["12 rue du Général Leclerc", undefined],
+    ["Adresse de livraison : M. Leclerc", undefined],
+    ["Début de garantie", undefined],
+    ["Facture\nN° de commande 123-4567890-1234567\nASIN : B012345678", "Amazon"],
+    ["N° de commande 123-4567890-1234567", undefined],
+  ])("identifie l'enseigne de %s", (source, expected) => {
+    expect(parseReceipt(source).store).toBe(expected);
+  });
+  it.each(["Braun Tondeuse Homme", "Tondeuse à barbe", "Tondeuse cheveux", "Tondeuse électrique pour la barbe", "Tondeuse à cheveux pour homme"])("reconnaît %s", name => {
+    expect(resolveReceiptCategory({ name, category: "Maison & jardin" })).toBe("Santé & beauté");
+  });
+  it.each(["Tondeuse à gazon", "Robot tondeuse", "Tondeuse de jardin"])("conserve %s", name => {
+    expect(inferProductCategory(name)).toBe("Maison & jardin");
+  });
+});

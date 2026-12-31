@@ -37,6 +37,10 @@ const normalize = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, 
 
 export function inferProductCategory(name: string | undefined): string | undefined {
   const product = " " + normalize(name ?? "") + " ";
+  // Distinguish grooming tools before the generic garden keyword wins.
+  if (/\btondeuses?\b/.test(product) &&
+      /\b(?:barbe|cheveux|homme|rasage|moustache|corps|visage|beard|hair)\b/.test(product) &&
+      !/\b(?:gazon|pelouse|jardin|autoportee)\b/.test(product)) return "Santé & beauté";
   const scores = CATEGORIES.map(category => {
     const terms = [...(CATEGORY_TYPES[category] ?? []), ...(aliases[category] ?? [])];
     const score = Math.max(0, ...terms.map(normalize).filter(term => term && product.includes(" " + term + " ")).map(term => term.length));
