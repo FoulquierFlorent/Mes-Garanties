@@ -24,7 +24,7 @@ export const CATEGORIES = Object.keys(CATEGORY_TYPES);
 const aliases: Record<string, string[]> = {
   "Électronique": ["télévision", "tv", "téléphone", "ordinateur", "casque audio", "écouteur"],
   "Électroménager": ["cafetière", "fer à repasser", "frigo", "sèche linge", "lave linge", "lave vaisselle", "micro ondes"],
-  "Cuisine": ["air fryer", "airfryer", "robot pâtissier", "grille pain"],
+  "Cuisine": ["poêle", "air fryer", "airfryer", "robot pâtissier", "grille pain"],
   "Meuble": ["commode", "étagère", "chevet"],
   "Sport": ["haltère", "rameur", "tapis de sol", "vélo elliptique"],
   "Jeux": ["PlayStation", "Xbox", "Nintendo Switch", "Lego", "puzzle"],

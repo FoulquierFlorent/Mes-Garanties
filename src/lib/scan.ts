@@ -331,7 +331,55 @@ function productRowCode(name: string) {
   return validProductBarcode(match?.[1] ?? match?.[2] ?? "");
 }
 
+// A recognized layout with no safe rows must not fall through to the amount paid.
+function thermalItems(text: string): ScanFields[] | undefined {
+  const normalized = fold(text);
+  const toyStore = /smyths\s+toys|smythstoys\./.test(normalized);
+  const exchange = toyStore && /retour de marchandise|motif\s*:\s*retour/.test(normalized);
+  const mixed = /total\s+non[- ]+ali[mn]entaire/i.test(normalized);
+  if (!exchange && !mixed) return;
+  const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const purchase_date = findDate(text);
+  const items: ScanFields[] = [];
+  if (exchange) {
+    // The order printed beside the returned item does not identify the new purchase.
+    for (let i = 0; i < lines.length; i++) {
+      const code = lines[i]?.match(/^art\s*\.?\s*\/\s*ean\s+(\d{4,14})$/i)?.[1];
+      const name = lines[i + 1];
+      if (!code || !name || !/\p{L}{3}/u.test(name) || /retour|motif|commande|total/i.test(name)) continue;
+      const row = lines.slice(i + 2, i + 5).find(s => !/^\d+\s+piles?\b/i.test(s));
+      const amounts = row?.match(/^1\s*[x×]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[€A-Z*]*$/i);
+      if (!amounts?.[1] || !amounts[2] || decimalAmount(amounts[1]) !== decimalAmount(amounts[2])) continue;
+      items.push({ name, store: "Smyths Toys", ...(purchase_date ? { purchase_date } : {}), price: decimalAmount(amounts[1]),
+        product_reference: code, category: inferProductCategory(name) ?? "Jeux" });
+    }
+    return items;
+  }
+  const start = lines.findIndex(s => /^total\s+ali[mn]entaire\b/i.test(s));
+  const end = lines.findIndex(s => /^total\s+non[- ]+ali[mn]entaire\b/i.test(s));
+  const subtotal = lines[end]?.match(/(\d+[.,]\d{2})\s*€?$/)?.[1];
+  if (start < 0 || end <= start || !subtotal || end - start > 21) return [];
+  const store = /carrefour\W+market/.test(normalized) ? "Carrefour Market" : receiptStore(lines);
+  let cents = 0;
+  for (const line of lines.slice(start + 1, end)) {
+    const row = line.match(/^(?:\d\s+)?(\p{L}.*?)\s+[;:]?\s*(\d+[.,]\d{2})\s*€?$/u);
+    if (!row?.[1] || !row[2] || /total|remise|reduction|retour|[-−]|\d\s*[x×]\s*\d/i.test(fold(row[1]))) return [];
+    const name = row[1].replace(/^po[eê]le\s+(\d{2})\s*c[mh]$/i, "Poêle $1 cm");
+    const price = decimalAmount(row[2]);
+    cents += Math.round(Number(price) * 100);
+    const category = inferProductCategory(name);
+    items.push({ name, price, ...(store ? { store } : {}), ...(purchase_date ? { purchase_date } : {}),
+      ...(category ? { category } : {}) });
+  }
+  return cents === Math.round(Number(decimalAmount(subtotal)) * 100) ? items : [];
+}
+
 export function parseReceipt(text: string): ScanFields {
+  const thermal = thermalItems(text);
+  if (thermal) {
+    const purchase_date = findDate(text);
+    return thermal[0] ?? (purchase_date ? { purchase_date } : {});
+  }
   const out: ScanFields = {};
   if (!text.trim()) return out;
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 1);
@@ -440,6 +488,8 @@ export function parseReceipt(text: string): ScanFields {
  * Never spread a global warranty/serial/reference or the invoice total across items.
  */
 export function parseReceiptItems(text: string): ScanFields[] {
+  const thermal = thermalItems(text);
+  if (thermal) return thermal.length > 1 ? thermal : [];
   const shared = parseReceipt(text);
   // Structured HT tables: only use a single explicit VAT rate and reconciled row amounts.
   const tableLines = text.split(/\r?\n/);
@@ -533,18 +583,120 @@ export function parseReceiptItems(text: string): ScanFields[] {
   return items.size >= 2 && items.size <= 20 ? [...items.values()] : [];
 }
 
-/** Lit le texte d'une image avec l'OCR français, chargée seulement quand on scanne. */
+/** Compare complete passes so values from different rows never get combined. */
+export function receiptReadScore(text: string, confidence: number) {
+  const fields = parseReceipt(text);
+  return (fields.name ? 4 : 0) + (fields.price ? 3 : 0) + (fields.purchase_date ? 2 : 0)
+    + (fields.store ? 1 : 0) + (fields.product_reference ? 1 : 0)
+    + (parseReceiptItems(text).length > 1 ? 6 : 0)
+    + Math.min(100, Math.max(0, confidence || 0)) / 100;
+}
+
+/** Locally flatten uneven lighting on thermal paper. The original attachment is never changed. */
+async function contrastReceipt(file: Blob) {
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  const canvas = document.createElement("canvas");
+  try {
+    image.src = url;
+    await image.decode();
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    // Look for a bright continuous paper strip between two dark margins.
+    canvas.width = canvas.height = 128;
+    ctx.drawImage(image, 0, 0, 128, 128);
+    const small = ctx.getImageData(0, 0, 128, 128).data;
+    const landscape = image.width > image.height;
+    const profile = Array.from({ length: 128 }, (_, x) => {
+      let sum = 0;
+      for (let y = 0; y < 128; y++) sum += small[4 * (landscape ? x * 128 + y : y * 128 + x) + 1]!;
+      return sum / 128;
+    });
+    const high = Math.max(...profile), low = Math.min(...profile);
+    const bright = (v: number) => v > low + (high - low) * 0.62;
+    const left = profile.findIndex(bright), right = 128 - [...profile].reverse().findIndex(bright);
+    const strip = high - low > 55 && left > 3 && right < 125 && right - left > 24
+      && profile.slice(left, right).every(bright);
+    const rotate = strip && landscape;
+    const span = rotate ? image.height : image.width;
+    const offset = strip ? span * (left + 1) / 128 : 0;
+    const w = strip ? span * (right - left - 2) / 128 : span;
+    const h = rotate ? image.width : image.height;
+    const scale = Math.min(2, 3000 / Math.max(w, h), Math.sqrt(3200000 / (w * h)));
+    const width = canvas.width = Math.max(1, Math.round(w * scale));
+    const height = canvas.height = Math.max(1, Math.round(h * scale));
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, width, height);
+    if (rotate) {
+      ctx.translate(0, height);
+      ctx.rotate(-Math.PI / 2);
+      ctx.drawImage(image, 0, offset, h, w, 0, 0, height, width);
+    } else ctx.drawImage(image, offset, 0, w, h, 0, 0, width, height);
+    const pixels = ctx.getImageData(0, 0, width, height);
+    const gray = new Uint8Array(width * height);
+    const sums = new Int32Array(width);
+    for (let i = 0; i < gray.length; i++) {
+      const j = i * 4;
+      gray[i] = (pixels.data[j]! + 2 * pixels.data[j + 1]! + pixels.data[j + 2]!) >> 2;
+    }
+    const radius = Math.max(12, Math.round(width / 36));
+    // Sliding window uses only one row of sums on mobile.
+    for (let y = 0; y < height; y++) {
+      const top = Math.max(0, y - radius), bottom = Math.min(height - 1, y + radius);
+      const start = y === 0 ? 0 : y + radius;
+      for (let row = start; row <= bottom; row++) {
+        for (let x = 0; x < width; x++) sums[x] = sums[x]! + gray[row * width + x]!;
+      }
+      if (y > radius) {
+        for (let x = 0; x < width; x++) sums[x] = sums[x]! - gray[(top - 1) * width + x]!;
+      }
+      let total = 0;
+      for (let x = 0; x < Math.min(width, radius); x++) total += sums[x]!;
+      for (let x = 0; x < width; x++) {
+        if (x + radius < width) total += sums[x + radius]!;
+        if (x > radius) total -= sums[x - radius - 1]!;
+        const count = (bottom - top + 1) * (Math.min(width, x + radius + 1) - Math.max(0, x - radius));
+        const i = y * width + x;
+        const value = 255 - 7 * (total / count - gray[i]! - 5);
+        pixels.data[4*i] = pixels.data[4*i+1] = pixels.data[4*i+2] = value;
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
+    return blob ? { blob, strip } : null;
+  } finally {
+    URL.revokeObjectURL(url);
+    canvas.width = canvas.height = 0;
+  }
+}
+
 export async function readReceiptText(file: File | Blob, onProgress?: (percent: number) => void): Promise<string> {
-  const { createWorker } = await import("tesseract.js");
+  const { createWorker, PSM } = await import("tesseract.js");
+  let retry = false;
   const worker = await createWorker("fra", 1, {
     logger: (m) => {
-      if (m.status === "recognizing text") onProgress?.(Math.round(m.progress * 100));
+      if (m.status === "recognizing text") onProgress?.(Math.round((retry ? 50 : 0) + m.progress * 50));
     },
   });
   try {
-    const { data } = await worker.recognize(file);
-    return data.text.trim();
+    const enhanced = await contrastReceipt(file).catch(() => null);
+    const preparedFirst = enhanced?.strip ?? false;
+    async function recognize(prepared: boolean) {
+      if (prepared) await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
+      const { data } = await worker.recognize(prepared && enhanced ? enhanced.blob : file, { rotateAuto: prepared });
+      return { text: data.text.trim(), confidence: data.confidence };
+    }
+    const first = await recognize(preparedFirst).catch(() => null);
+    const text = first?.text ?? "";
+    const fields = parseReceipt(text);
+    if (!enhanced || (fields.name && fields.price && fields.purchase_date && (first?.confidence ?? 0) >= 65)
+        || parseReceiptItems(text).length > 1) return text;
+    retry = true;
+    const second = await recognize(!preparedFirst).catch(() => null);
+    return second && receiptReadScore(second.text, second.confidence) > receiptReadScore(text, first?.confidence ?? 0)
+      ? second.text : text;
   } finally {
+    onProgress?.(100);
     await worker.terminate();
   }
 }

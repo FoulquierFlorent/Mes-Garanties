@@ -175,7 +175,10 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
       if (text.trim()) setExtracted(text.slice(0, 1500));
       const parts = describe(fields);
       setDetected(parts.length ? parts : null);
-      setFilled(parts.length
+      setFilled(!isPdf && !fields.name
+        ? (text.trim() ? "Lecture partielle. " : "Lecture impossible. ") +
+          "Objet non identifié. Recadrez la photo sur le ticket, à plat et bien éclairé, ou complétez la fiche à la main."
+        : parts.length
         ? (partialPdf ? "Lecture partielle du PDF — vérifiez toutes les informations avant l’enregistrement." : "Informations détectées — vérifiez-les avant l’enregistrement.")
         : isPdf
           ? "PDF sélectionné : lecture automatique indisponible. Complétez la fiche ; le PDF sera joint lors de l’enregistrement."
@@ -233,7 +236,8 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
         </div>
       )}
       {busy && <p role="status" className="mt-2 text-sm text-muted-foreground">{usePilot ? "Analyse intelligente en cours…" : "Lecture locale du justificatif…"}{progress ? ` ${progress} %` : ""}</p>}
-      {filled && !busy && <p className="mt-2 text-sm text-success">{filled}</p>}
+      {filled && !busy && <p role="status" className={detected?.some(([label]) => label === "Objet")
+        ? "mt-2 text-sm text-success" : "mt-2 text-sm font-medium text-foreground"}>{filled}</p>}
       {detected && !busy && (
         <dl aria-label="Informations détectées" className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/60 p-2 text-sm">
           {detected.map(([k, v]) => (
