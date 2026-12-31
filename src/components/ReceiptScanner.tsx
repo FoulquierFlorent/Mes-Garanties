@@ -1,3 +1,4 @@
+import { joinReceiptViews } from "@/lib/receipt-views";
 import { useReceiptAiConsent } from "@/hooks/useReceiptAiConsent";
 import { useEffect, useRef, useState } from "react";
 import { getOpenAiReceiptAvailability, analyzeReceiptWithOpenAi } from "@/lib/receipt-openai.functions";
@@ -12,15 +13,27 @@ import { resolveReceiptCategory } from "@/lib/item-categories";
 import { mergeReceiptFields } from "@/lib/receipt-ai";
 import { MAX_RECEIPT_IMAGES, MAX_RECEIPT_DATA_LENGTH } from "@/lib/receipt-openai";
 
+function ViewPreview({ file }: { file: File }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!URL.createObjectURL) return;
+    const src = URL.createObjectURL(file);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [file]);
+  return url ? <img src={url} alt="" className="h-12 w-12 shrink-0 rounded border object-contain" /> : null;
+}
+
 type Props = {
   householdId?:string|null;
   onResult: (fields: ScanFields, file: File, text: string, remaining?: ScanFields[], additionalFiles?: File[]) => void;
   disabled?: boolean;
   scanPhotosLocally: boolean;
+  onPendingChange?: (pending: boolean) => void;
 };
 
 /** Scanner de justificatif : ticket photographié, capture d'écran ou facture PDF. */
-export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocally }: Props) {
+export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocally, onPendingChange }: Props) {
   const active = useRef(true);
   const running = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -28,6 +41,12 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
   const gallery = useRef<HTMLInputElement>(null);
   const pdf = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [collecting, setCollecting] = useState(false);
+  const [views, setViews] = useState<File[]>([]);
+  useEffect(() => {
+    onPendingChange?.(busy || collecting);
+    return () => onPendingChange?.(false);
+  }, [busy, collecting, onPendingChange]);
   const [progress, setProgress] = useState(0);
   const [extracted, setExtracted] = useState<string | null>(null);
   const [filled, setFilled] = useState<string | null>(null);
@@ -84,13 +103,26 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
     for (const r of [camera, gallery, pdf]) if (r.current) r.current.value = "";
   }
 
+  function selectViews(list: FileList | null) {
+    const selected = Array.from(list ?? []);
+    if (!selected.length) return;
+    if (!collecting) return void handle(selected);
+    clearInputs();
+    if (views.length + selected.length > MAX_RECEIPT_IMAGES || selected.some(isReceiptPdf)) {
+      setScanError("Choisissez au maximum 5 photos du même ticket.");
+      return;
+    }
+    setScanError(null);
+    setViews([...views, ...selected]);
+  }
+
   async function handle(list: FileList | readonly File[] | null) {
     const files = Array.from(list ?? []);
     const file = files[0];
     if (!file || running.current || disabled || openAiAvailable === null) return;
-    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && (!usePilot || files.some(isReceiptPdf)))) {
+    if (files.length > MAX_RECEIPT_IMAGES || (files.length > 1 && files.some(isReceiptPdf))) {
       setFailedFiles([]);
-      setScanError(usePilot ? "Sélectionnez un PDF ou jusqu’à 5 images du même justificatif." : "Sélectionnez un fichier à la fois pour la lecture sur cet appareil.");
+      setScanError("Sélectionnez un PDF ou jusqu’à 5 images du même justificatif.");
       clearInputs();
       return;
     }
@@ -135,19 +167,35 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
         return;
       }
       let text = "";
+      const alternate: string[] = [];
       let partialPdf = false;
       if (isPdf) {
         try { const result = await readLocalReceiptPdf(file); text = result.text; partialPdf = result.incomplete; } catch { partialPdf = true; }
       }
       // Analyze locally first so a recognizable multi-item invoice never becomes one AI-selected article.
       if (!isPdf) {
-        try { text = await readReceiptText(file, setProgress); } catch { /* paid AI may still be available */ }
+        if (files.length === 1) {
+          try { text = await readReceiptText(file, setProgress); } catch { /* optional fallback below */ }
+        } else {
+          const pages: string[] = [];
+          // Sequentially release each OCR worker before decoding the next mobile photo.
+          for (const [i, source] of files.entries()) {
+            if (!active.current) return;
+            try {
+              pages.push(await readReceiptText(source, n => setProgress(Math.round((100 * i + n) / files.length)), other => alternate.push(other)));
+            } catch { pages.push(""); }
+          }
+          if (!active.current) return;
+          text = joinReceiptViews(pages);
+          if (pages.some(page => !page.trim())) setScanError("Au moins une photo est illisible. Toutes les photos restent jointes. Vérifiez la fiche.");
+        }
       }
       if (!active.current) return;
-      const multiple = text ? parseReceiptItems(text) : [];
+      const multiple = text ? parseReceiptItems(text, alternate.join("\n")) : [];
       if (multiple.length > 1 && multiple[0]) {
         const [first, ...remaining] = multiple;
-        onResult(first!, file, text, remaining);
+        if (files.length > 1) onResult(first!, file, text, remaining, files.slice(1));
+        else onResult(first!, file, text, remaining);
         setDetected(describe(first!));
         setFilled(multiple.length + " articles reconnus. Vérifiez et enregistrez chaque fiche à tour de rôle.");
         setExtracted(text.slice(0, 1500));
@@ -155,7 +203,7 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
       }
       const localFields = text ? parseReceipt(text) : {};
       // Free/local mode must not consume AI credits, including for a PDF.
-      const needsAi = consent.granted && !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
+      const needsAi = files.length === 1 && consent.granted && !openAiAvailable && !scanPhotosLocally && (!isPdf || partialPdf || !localFields.name || !localFields.purchase_date || !localFields.category || !localFields.store || !localFields.brand || !localFields.model || !localFields.product_reference || !localFields.order_number);
       const ai = needsAi ? await tryAi(file) : null;
       if (!active.current) return;
       if (ai) {
@@ -171,7 +219,8 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
       const raw = localFields;
       const localCategory = resolveReceiptCategory(raw);
       const fields: ScanFields = localCategory ? { ...raw, category: localCategory } : { ...raw };
-      onResult(fields, file, text);
+      if (files.length > 1) onResult(fields, file, text, [], files.slice(1));
+      else onResult(fields, file, text);
       if (text.trim()) setExtracted(text.slice(0, 1500));
       const parts = describe(fields);
       setDetected(parts.length ? parts : null);
@@ -185,7 +234,8 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
           : "Photo sélectionnée : aucun texte reconnu. Complétez la fiche à la main.");
     } catch {
       if (!active.current) return;
-      onResult({}, file, "");
+      if (files.length > 1) onResult({}, file, "", [], files.slice(1));
+      else onResult({}, file, "");
       toast.error("Lecture impossible. Le justificatif reste sélectionné ; complétez la fiche.");
       setFilled("Lecture impossible : complétez la fiche à la main.");
     } finally {
@@ -205,20 +255,44 @@ export function ReceiptScanner({ householdId,onResult, disabled, scanPhotosLocal
             : "Les justificatifs compatibles sont lus sur votre appareil."}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => camera.current?.click()}>
-          <Camera className="h-4 w-4" />Ticket
+        <Button type="button" size="sm" variant="outline" disabled={inputDisabled || views.length >= MAX_RECEIPT_IMAGES} onClick={() => camera.current?.click()}>
+          <Camera className="h-4 w-4" />{collecting ? "Prendre une photo" : "Ticket"}
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => gallery.current?.click()}>
+        <Button type="button" size="sm" variant="outline" disabled={inputDisabled || views.length >= MAX_RECEIPT_IMAGES} onClick={() => gallery.current?.click()}>
           <ImageIcon className="h-4 w-4" />Galerie
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => pdf.current?.click()}>
+        {!collecting && <Button type="button" size="sm" variant="outline" disabled={inputDisabled} onClick={() => pdf.current?.click()}>
           <FileText className="h-4 w-4" />Facture PDF
-        </Button>
+        </Button>}
       </div>
-      <input ref={camera} type="file" accept="image/*" capture="environment" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Scanner un ticket de caisse" />
-      <input ref={gallery} type="file" accept="image/*" multiple={usePilot} disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Choisir une capture dans la galerie" />
+      <input ref={camera} type="file" accept="image/*" capture="environment" disabled={inputDisabled} hidden onChange={(e) => selectViews(e.target.files)} aria-label="Scanner un ticket de caisse" />
+      <input ref={gallery} type="file" accept="image/*" multiple disabled={inputDisabled} hidden onChange={(e) => selectViews(e.target.files)} aria-label="Choisir une capture dans la galerie" />
       <input ref={pdf} type="file" accept="application/pdf,.pdf" disabled={inputDisabled} hidden onChange={(e) => handle(e.target.files)} aria-label="Ajouter une facture PDF" />
-      {usePilot && <p className="mt-1 text-xs text-muted-foreground">Galerie : sélectionnez jusqu’à 5 captures du même justificatif. Elles seront analysées ensemble et jointes à la fiche.</p>}
+      {!collecting ? (
+        <button type="button" className="mt-2 py-2 text-sm underline underline-offset-4" disabled={inputDisabled}
+          onClick={() => { setCollecting(true); setFailedFiles([]); setScanError(null); }}>
+          Ticket long · Plusieurs photos
+        </button>
+      ) : (
+        <div className="mt-2 space-y-2 text-sm">
+          <p>Photographiez le même ticket de haut en bas. Cadrez l’enseigne, les articles avec leurs prix, puis la date et le numéro.</p>
+          <p role="status">{views.length} / {MAX_RECEIPT_IMAGES} photos</p>
+          {views.map((view, i) => <div key={i} className="flex items-center justify-between gap-2">
+            <ViewPreview file={view} />
+            <span className="min-w-0 flex-1 truncate">{i + 1}. {view.name}</span>
+            <Button type="button" variant="ghost" size="sm" aria-label={`Retirer la photo ${i+1}`}
+              onClick={() => { setViews(views.filter((_, n) => n !== i)); setScanError(null); }}>Retirer</Button>
+          </div>)}
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" disabled={inputDisabled || !views.length} onClick={() => {
+              setCollecting(false); setViews([]); void handle(views);
+            }}>Lire le ticket</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => {
+              setViews([]); setCollecting(false); setScanError(null);
+            }}>Annuler</Button>
+          </div>
+        </div>
+      )}
       {scanError && !busy && (
         <div className="mt-2 space-y-2 rounded-md border p-3 text-sm">
           <p role="alert">{scanError}</p>

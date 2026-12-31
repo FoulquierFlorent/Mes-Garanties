@@ -332,7 +332,7 @@ function productRowCode(name: string) {
 }
 
 // A recognized layout with no safe rows must not fall through to the amount paid.
-function thermalItems(text: string): ScanFields[] | undefined {
+function thermalItems(text: string, corroboration?: string): ScanFields[] | undefined {
   const normalized = fold(text);
   const toyStore = /s[mnu]yths\s+toys|s[mn]ythstoys\b/.test(normalized);
   const exchange = /retour de marchandise|motif\s*:\s*retour/.test(normalized)
@@ -350,6 +350,12 @@ function thermalItems(text: string): ScanFields[] | undefined {
     return;
   }
   const purchase_date = findDate(text);
+  // Only a clearly labelled ticket identifier belongs to the whole basket.
+  const ticketIds = new Set(lines.flatMap(line => {
+    const id = line.match(/^(?:n[°ºo.]\s*(?:fiscal\s+)?(?:du\s+|de\s+)?ticket|ticket\s*n[°ºo.])\s*[:#]?\s*([a-z0-9-]{3,30})$/i)?.[1];
+    return id && isReference(id) ? [id] : [];
+  }));
+  const ticket = ticketIds.size === 1 ? { order_number: [...ticketIds][0]! } : {};
   const items: ScanFields[] = [];
   if (exchange) {
     // The order printed beside the returned item does not identify the new purchase.
@@ -363,9 +369,9 @@ function thermalItems(text: string): ScanFields[] | undefined {
       const isolatedSale = lines.slice(Math.max(0, i - 3), i).some(s => /motif\s*:\s*retour/i.test(s))
         && lines.slice(i + 3, i + 6).some(s => /^nombre de lignes/i.test(s));
       if (!isolatedSale && !row?.startsWith("1")) continue;
-      const amounts = row?.match(/^1?\s*[x×]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[€A-Z*]*$/i);
+      const amounts = row?.match(/^[1p]?\s*[x×]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[€A-Z*]*$/i);
       if (!amounts?.[1] || !amounts[2] || decimalAmount(amounts[1]) !== decimalAmount(amounts[2])) continue;
-      items.push({ name, ...(toyStore ? { store: "Smyths Toys" } : {}), ...(purchase_date ? { purchase_date } : {}), price: decimalAmount(amounts[1]),
+      items.push({ ...ticket, name, ...(toyStore ? { store: "Smyths Toys" } : {}), ...(purchase_date ? { purchase_date } : {}), price: decimalAmount(amounts[1]),
         product_reference: code, ...(toyStore ? { category: inferProductCategory(name) ?? "Jeux" } : {}) });
     }
     return items;
@@ -374,7 +380,7 @@ function thermalItems(text: string): ScanFields[] | undefined {
   if (!subtotal || end <= start || (start >= 0 && end - start > 21)) return [];
   // When the food heading is lost, only recover consecutive recognizable
   // product rows immediately above a subtotal that balances to the cent.
-  const rowPattern = /^(?:\d\s+)?(\p{L}.*?)\s+[;:|]?\s*(\d+[.,]\d{2})\s*€?$/u;
+  const rowPattern = /^(?:\d°?\s+)?(\p{L}.*?)\s+[;:|]?\s*(\d+[.,]\d{2})\s*€?$/u;
   let from = start + 1;
   if (start < 0) {
     from = end;
@@ -390,10 +396,20 @@ function thermalItems(text: string): ScanFields[] | undefined {
     const price = decimalAmount(row[2]);
     cents += Math.round(Number(price) * 100);
     const category = inferProductCategory(name);
-    items.push({ name, price, ...(store ? { store } : {}), ...(purchase_date ? { purchase_date } : {}),
+    items.push({ ...ticket, name, price, ...(store ? { store } : {}), ...(purchase_date ? { purchase_date } : {}),
       ...(category ? { category } : {}) });
   }
-  return cents === Math.round(Number(decimalAmount(subtotal)) * 100) ? items : [];
+  if (cents === Math.round(Number(decimalAmount(subtotal)) * 100)) return items;
+  // With a damaged subtotal do not prefill a price. Only propose names
+  // independently recognized on both reads, leaving manual price confirmation.
+  if (!corroboration || start < 0 || items.length < 2) return [];
+  const other = corroboration.split(/\r?\n/).map(s => s.trim().match(rowPattern));
+  if (!lines.slice(from, end).every(line => {
+    const row = line.match(rowPattern);
+    return row?.[1] && row[2] && inferProductCategory(row[1]) &&
+      other.some(r => r?.[1] && r[2] && fold(r[1]) === fold(row[1]!) && decimalAmount(r[2]) === decimalAmount(row[2]!));
+  })) return [];
+  return items.map(({ price: _ignored, ...item }) => item);
 }
 
 export function parseReceipt(text: string): ScanFields {
@@ -509,8 +525,8 @@ export function parseReceipt(text: string): ScanFields {
  * Explicit structured tables support integer quantities; ambiguous or unpriced rows are declined.
  * Never spread a global warranty/serial/reference or the invoice total across items.
  */
-export function parseReceiptItems(text: string): ScanFields[] {
-  const thermal = thermalItems(text);
+export function parseReceiptItems(text: string, corroboration?: string): ScanFields[] {
+  const thermal = thermalItems(text, corroboration);
   if (thermal) return thermal.length > 1 ? thermal : [];
   const shared = parseReceipt(text);
   // Structured HT tables: only use a single explicit VAT rate and reconciled row amounts.
@@ -700,7 +716,7 @@ async function contrastReceipt(file: Blob, alternate = false, inverted = false) 
   }
 }
 
-export async function readReceiptText(file: File | Blob, onProgress?: (percent: number) => void): Promise<string> {
+export async function readReceiptText(file: File | Blob, onProgress?: (percent: number) => void, onAlternate?: (text: string) => void): Promise<string> {
   const { createWorker, PSM } = await import("tesseract.js");
   let retry = false;
   const worker = await createWorker("fra", 1, {
@@ -728,8 +744,10 @@ export async function readReceiptText(file: File | Blob, onProgress?: (percent: 
       !/\b(?:total|tva|carte|montant|facture|prix|ticket|vente|retour|magasin|article|description|merci|bancaire)\b/i.test(text);
     const alternate = preparedFirst ? await contrastReceipt(file, true, flip).catch(() => null) : enhanced;
     const second = await recognize(!!alternate, alternate).catch(() => null);
-    return second && receiptReadScore(second.text, second.confidence) > receiptReadScore(text, first?.confidence ?? 0)
-      ? second.text : text;
+    if (!second) return text;
+    const preferSecond = receiptReadScore(second.text, second.confidence) > receiptReadScore(text, first?.confidence ?? 0);
+    onAlternate?.(preferSecond ? text : second.text);
+    return preferSecond ? second.text : text;
   } finally {
     onProgress?.(100);
     await worker.terminate();

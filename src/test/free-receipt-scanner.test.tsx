@@ -141,3 +141,42 @@ describe("Complementary screenshots",()=>{
     expect(result).not.toHaveBeenCalled();
   });
 });
+
+describe("plusieurs vues locales", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    scan.availability.mockResolvedValue({enabled:false});
+    scan.consent.mockReturnValue(false);
+  });
+  it("collects camera shots, allows removal and attaches every remaining view in order", async () => {
+    const result = vi.fn(), pending = vi.fn();
+    const images = ["haut", "flou", "milieu", "bas"].map(s => new File([s], s+".jpg", {type:"image/jpeg"}));
+    scan.ocr.mockResolvedValueOnce("Magasin\nTicket 445566").mockResolvedValueOnce("Ticket 445566\nBouilloire 15,00").mockResolvedValueOnce("12/10/2025");
+    render(<ReceiptScanner scanPhotosLocally onResult={result} onPendingChange={pending}/>);
+    await screen.findByText(/lus sur votre appareil/);
+    fireEvent.click(screen.getByText(/Ticket long/));
+    for (const file of images) fireEvent.change(screen.getByLabelText("Scanner un ticket de caisse"), {target:{files:[file]}});
+    fireEvent.click(screen.getByLabelText("Retirer la photo 2"));
+    expect(scan.ocr).not.toHaveBeenCalled();
+    expect(pending).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByText("Lire le ticket"));
+    await waitFor(()=>expect(result).toHaveBeenCalledExactlyOnceWith({price:"15.00"},images[0],"Magasin\nTicket 445566\nBouilloire 15,00\n12/10/2025",[],images.slice(2)));
+    expect(pending).toHaveBeenLastCalledWith(false);
+    expect(scan.ai).not.toHaveBeenCalled();
+    expect(scan.openai).not.toHaveBeenCalled();
+  });
+  it("limits the gallery to five and preserves a view when a local read fails", async () => {
+    const result=vi.fn();
+    const shots=Array.from({length:6},(_,i)=>new File(["img"],i+".jpg",{type:"image/jpeg"}));
+    render(<ReceiptScanner scanPhotosLocally onResult={result}/>);
+    await screen.findByText(/lus sur votre appareil/);
+    const input=screen.getByLabelText("Choisir une capture dans la galerie");
+    expect(input).toHaveAttribute("multiple");
+    fireEvent.change(input,{target:{files:shots}});
+    expect(scan.ocr).not.toHaveBeenCalled();
+    scan.ocr.mockRejectedValueOnce(new Error()).mockResolvedValueOnce("Total 15,00");
+    fireEvent.change(input,{target:{files:shots.slice(0,2)}});
+    await waitFor(()=>expect(result).toHaveBeenCalledExactlyOnceWith({price:"15.00"},shots[0],"Total 15,00",[],[shots[1]]));
+    expect(screen.getByRole("alert")).toHaveTextContent("illisible");
+  });
+});

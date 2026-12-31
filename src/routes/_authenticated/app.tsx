@@ -76,6 +76,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const confirmPhoto = useServerFn(confirmCatalogPhotoPersistence);
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
   const [photoIdentity, setPhotoIdentity] = useState(() => scanPhotoIdentity({}));
+  const [scanPending, setScanPending] = useState(false);
   const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [scanText, setScanText] = useState("");
   const [batch, setBatch] = useState<{ files: File[]; text: string; pending: ScanFields[]; total: number; index: number } | null>(null);
@@ -244,13 +245,13 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
-        <form className="min-w-0 space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <form className="min-w-0 space-y-4" onSubmit={(e) => { e.preventDefault(); if (!scanPending) m.mutate(); }}>
           <div role="tablist" aria-label="Mode d’ajout" className="grid grid-cols-2 rounded-lg bg-muted p-1 text-sm">
             {(["scan", "manuel"] as const).map((k) => (
               <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`h-10 rounded-md transition-colors ${mode === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>{k === "scan" ? "Ajout intelligent" : "Ajout manuel"}</button>
             ))}
           </div>
-          {mode === "scan" && !batch && <ReceiptScanner householdId={householdId}
+          {mode === "scan" && !batch && <ReceiptScanner householdId={householdId} onPendingChange={setScanPending}
             disabled={m.isPending || savedItemId !== null}
             scanPhotosLocally={scanPhotosLocally}
             onResult={(fields, file, text, remaining = [], additionalFiles = []) => {
@@ -261,6 +262,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
           />}
           {batch && <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
             <p className="font-medium">Facture multiarticles — objet {batch.index} sur {batch.total}</p>
+            {!f.price && <p role="alert">Prix non vérifié. Reportez le prix de cet article depuis le ticket.</p>}
             <p className="text-muted-foreground">Le justificatif sera joint à chaque objet confirmé. Vérifiez le prix et les garanties de cet article.</p>
             {batch.pending.length > 0 && <p className="text-xs">À suivre : {batch.pending.map((p) => p.name).join(", ")}</p>}
             {batch.pending.length > 0 && !savedItemId && <Button type="button" variant="outline" size="sm" disabled={m.isPending} onClick={() => advanceBatch()}>Ignorer cet article</Button>}
@@ -393,7 +395,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />
           </div>
           <div className="safe-area-dialog-actions sticky -bottom-6 -mx-6 border-t bg-background px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
-            <Button className="h-11 w-full" disabled={m.isPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
+            <Button className="h-11 w-full" disabled={m.isPending || scanPending}>{m.isPending ? "Enregistrement…" : savedItemId ? "Réessayer l’envoi des justificatifs" : batch?.pending.length ? "Enregistrer et passer au suivant" : "Enregistrer l’objet"}</Button>
           </div>
         </form>
       </DialogContent>
