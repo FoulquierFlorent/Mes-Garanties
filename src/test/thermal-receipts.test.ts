@@ -40,3 +40,21 @@ it("reconciles non-food items only and ignores the amount paid", () => {
   expect(parseReceiptItems(partial)).toEqual([]);
   expect(parseReceipt(partial).price).toBeUndefined();
 });
+
+it("does not promote noisy OCR and a payment total into an item", () => {
+  for (const text of [
+    "Market\nee 7 POELE R ee | 24.998 EE em\nTOTAL A PAYER 67.21€",
+    "TVA DESCRIPTION QTE x PU MONTANT TTC\nBOUILLOIRE\n4 ARTICLES TOTAL 77.00",
+    "TOTAL ALIMENTAIRE 15.50\nPOELE\nTOTAL 70.50",
+  ]) {
+    expect(parseReceipt(text).price).toBeUndefined();
+    expect(parseReceipt(text).name).toBeUndefined();
+    expect(parseReceiptItems(text)).toEqual([]);
+  }
+});
+
+it("recovers a missing heading only when product prices reconcile", () => {
+  const damaged = basket.replace("TOTAL ALIMENTAIRE 2.00€", "T0T ALI").replace("20 CH", "20 CN").replace("CH ", "CH | ");
+  expect(parseReceiptItems(damaged).map(item => item.name)).toEqual(["Poêle 20 cm", "BOUILLOIRE"]);
+  expect(parseReceiptItems(damaged.replace("37.50", "37.51"))).toEqual([]);
+});

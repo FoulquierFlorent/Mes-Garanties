@@ -336,9 +336,18 @@ function thermalItems(text: string): ScanFields[] | undefined {
   const normalized = fold(text);
   const toyStore = /smyths\s+toys|smythstoys\./.test(normalized);
   const exchange = toyStore && /retour de marchandise|motif\s*:\s*retour/.test(normalized);
-  const mixed = /total\s+non[- ]+ali[mn]entaire/i.test(normalized);
-  if (!exchange && !mixed) return;
   const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const start = lines.findIndex(s => /\btotal\s+ali[mn]ent/i.test(s));
+  const end = lines.findIndex(s => /\btotal\s+non[- ]*ali[mn]ent/i.test(s));
+  if (!exchange && end < 0) {
+    // Don't give the basket total to a single noisy product candidate.
+    const damaged = lines.some(line => /[|¦]\s*\d+[.,]\d{2,}|\d+[.,]\d{3}\s+[a-z]{1,2}\b/i.test(line)
+      && inferProductCategory(line));
+    const till = /description\s+[oq]te\s*[x×]\s*p\.?u|\bmarket\b|\bcarrefour\b/.test(normalized);
+    const basket = /\b(?:[2-9]|\d{2,})\s*articles?\b|\bnon[- ]*ali[mn]ent/.test(normalized);
+    if (start >= 0 || damaged || (till && basket)) return [];
+    return;
+  }
   const purchase_date = findDate(text);
   const items: ScanFields[] = [];
   if (exchange) {
@@ -355,16 +364,23 @@ function thermalItems(text: string): ScanFields[] | undefined {
     }
     return items;
   }
-  const start = lines.findIndex(s => /^total\s+ali[mn]entaire\b/i.test(s));
-  const end = lines.findIndex(s => /^total\s+non[- ]+ali[mn]entaire\b/i.test(s));
   const subtotal = lines[end]?.match(/(\d+[.,]\d{2})\s*€?$/)?.[1];
-  if (start < 0 || end <= start || !subtotal || end - start > 21) return [];
+  if (!subtotal || end <= start || (start >= 0 && end - start > 21)) return [];
+  // When the food heading is lost, only recover consecutive recognizable
+  // product rows immediately above a subtotal that balances to the cent.
+  const rowPattern = /^(?:\d\s+)?(\p{L}.*?)\s+[;:|]?\s*(\d+[.,]\d{2})\s*€?$/u;
+  let from = start + 1;
+  if (start < 0) {
+    from = end;
+    while (from > 0 && end - from < 20 && inferProductCategory(lines[from - 1]?.match(rowPattern)?.[1])) from--;
+  }
   const store = /carrefour\W+market/.test(normalized) ? "Carrefour Market" : receiptStore(lines);
   let cents = 0;
-  for (const line of lines.slice(start + 1, end)) {
-    const row = line.match(/^(?:\d\s+)?(\p{L}.*?)\s+[;:]?\s*(\d+[.,]\d{2})\s*€?$/u);
+  for (const line of lines.slice(from, end)) {
+    const row = line.match(rowPattern);
     if (!row?.[1] || !row[2] || /total|remise|reduction|retour|[-−]|\d\s*[x×]\s*\d/i.test(fold(row[1]))) return [];
-    const name = row[1].replace(/^po[eê]le\s+(\d{2})\s*c[mh]$/i, "Poêle $1 cm");
+    if (/[|¦]|\d+[.,]\d{2}/.test(row[1])) return [];
+    const name = row[1].replace(/^po[eê]le\s+(\d{2})\s*c[mhn]$/i, "Poêle $1 cm");
     const price = decimalAmount(row[2]);
     cents += Math.round(Number(price) * 100);
     const category = inferProductCategory(name);
@@ -593,7 +609,7 @@ export function receiptReadScore(text: string, confidence: number) {
 }
 
 /** Locally flatten uneven lighting on thermal paper. The original attachment is never changed. */
-async function contrastReceipt(file: Blob) {
+async function contrastReceipt(file: Blob, alternate = false) {
   const url = URL.createObjectURL(file);
   const image = new Image();
   const canvas = document.createElement("canvas");
@@ -622,7 +638,7 @@ async function contrastReceipt(file: Blob) {
     const offset = strip ? span * (left + 1) / 128 : 0;
     const w = strip ? span * (right - left - 2) / 128 : span;
     const h = rotate ? image.width : image.height;
-    const scale = Math.min(2, 3000 / Math.max(w, h), Math.sqrt(3200000 / (w * h)));
+    const scale = Math.min(alternate ? 3 : 2, (alternate ? 1850 : 3000) / Math.max(w, h), Math.sqrt(3200000 / (w * h)));
     const width = canvas.width = Math.max(1, Math.round(w * scale));
     const height = canvas.height = Math.max(1, Math.round(h * scale));
     ctx.fillStyle = "white";
@@ -681,9 +697,9 @@ export async function readReceiptText(file: File | Blob, onProgress?: (percent: 
   try {
     const enhanced = await contrastReceipt(file).catch(() => null);
     const preparedFirst = enhanced?.strip ?? false;
-    async function recognize(prepared: boolean) {
+    async function recognize(prepared: boolean, source = enhanced) {
       if (prepared) await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
-      const { data } = await worker.recognize(prepared && enhanced ? enhanced.blob : file, { rotateAuto: prepared });
+      const { data } = await worker.recognize(prepared && source ? source.blob : file, { rotateAuto: prepared });
       return { text: data.text.trim(), confidence: data.confidence };
     }
     const first = await recognize(preparedFirst).catch(() => null);
@@ -692,7 +708,9 @@ export async function readReceiptText(file: File | Blob, onProgress?: (percent: 
     if (!enhanced || (fields.name && fields.price && fields.purchase_date && (first?.confidence ?? 0) >= 65)
         || parseReceiptItems(text).length > 1) return text;
     retry = true;
-    const second = await recognize(!preparedFirst).catch(() => null);
+    // Keep the paper upright on retry instead of comparing it with a sideways full photo.
+    const alternate = preparedFirst ? await contrastReceipt(file, true).catch(() => null) : enhanced;
+    const second = await recognize(!!alternate, alternate).catch(() => null);
     return second && receiptReadScore(second.text, second.confidence) > receiptReadScore(text, first?.confidence ?? 0)
       ? second.text : text;
   } finally {
