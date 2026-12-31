@@ -83,45 +83,14 @@ describe("lecture de justificatifs pour l’offre gratuite", () => {
     fireEvent.click(screen.getByRole("button", { name: "Compléter la fiche" }));
     expect(result).toHaveBeenCalledExactlyOnceWith({}, file, "", [], []);
   });
-  it("keeps local mode available without consent or a remote call", async () => {
-    scan.availability.mockResolvedValue({ enabled: true });
-    render(<ReceiptScanner scanPhotosLocally onResult={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Continuer sans IA" }));
-    expect(screen.getByText("Lecture sur cet appareil")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Ticket" })).toBeEnabled();
-    expect(scan.changeConsent).not.toHaveBeenCalled();
-    expect(scan.openai).not.toHaveBeenCalled();
-    expect(scan.ai).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("Options IA"));
-    expect(screen.getByText("Autoriser l’IA")).toBeVisible();
-  });
-
-  it("collapses consent information only after confirmation and allows withdrawal", async () => {
-    scan.availability.mockResolvedValue({ enabled: true });
-    const view = <ReceiptScanner scanPhotosLocally onResult={vi.fn()} />;
-    const { rerender } = render(view);
-    const notice = await screen.findByText(/Préremplissage par OpenAI/);
-    expect(notice).toHaveTextContent(/OpenAI via Lovable/);
-    fireEvent.click(screen.getByText("En savoir plus"));
-    fireEvent.click(screen.getByText("Autoriser l’IA"));
-    expect(notice).toBeVisible();
-    scan.consent.mockReturnValue(true);
-    rerender(<ReceiptScanner scanPhotosLocally onResult={vi.fn()} />);
-    expect(notice).not.toBeInTheDocument();
-    expect(screen.getByText("Analyse IA activée")).toBeVisible();
-    expect(screen.getByText("En savoir plus").closest("details")).not.toHaveAttribute("open");
-    fireEvent.click(screen.getByText("Retirer l’accord"));
-    expect(scan.changeConsent).toHaveBeenLastCalledWith(false);
-  });
-
   it("lets a pilot account scan locally before accepting, or after withdrawing consent", async () => {
     scan.availability.mockResolvedValue({ enabled: true });
     scan.ocr.mockResolvedValue("Total 15,00");
     const result = vi.fn();
     render(<ReceiptScanner scanPhotosLocally onResult={result} />);
-    const consent = await screen.findByRole("button", { name: "Autoriser l’IA" });
-    fireEvent.click(consent);
-    expect(scan.changeConsent).toHaveBeenCalledWith(true);
+    expect(await screen.findByText(/lus sur votre appareil/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Autoriser|Continuer sans IA|Retirer l’accord/ })).toBeNull();
+    expect(scan.changeConsent).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Choisir une capture dans la galerie"), {
       target: { files: [new File(["photo"], "ticket.jpg", { type: "image/jpeg" })] },
     });
