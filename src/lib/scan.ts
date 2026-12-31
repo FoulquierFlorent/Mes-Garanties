@@ -324,6 +324,13 @@ function explicitReceiptDetails(lines: string[]): ScanFields {
   return out;
 }
 
+// A till may print a GTIN at the start of the product row or after its label.
+// Do not look for bare numbers anywhere else on the document.
+function productRowCode(name: string) {
+  const match = name.match(/^(?:\s*)(\d{13}|\d{12}|\d{14})\s+|\b(?:EAN(?:-13)?|GTIN|UPC|code[- ]barres)\s*[:=]?\s*(\d{8,14})\b/i);
+  return validProductBarcode(match?.[1] ?? match?.[2] ?? "");
+}
+
 export function parseReceipt(text: string): ScanFields {
   const out: ScanFields = {};
   if (!text.trim()) return out;
@@ -414,7 +421,13 @@ export function parseReceipt(text: string): ScanFields {
     const bookCodes = [...new Set(lines.flatMap(line => [...line.matchAll(/\b97[89]\d{10}\b/g)].map(m => m[0])).filter(code => isbnCoverUrl(code)))];
     if (/\b(?:ean|isbn)\b/i.test(text) && bookCodes.length === 1 && bookCodes[0] && !out.product_reference) out.product_reference = bookCodes[0];
     const barcodes = [...new Set(lines.flatMap(line => [...line.matchAll(/(?:EAN(?:-13)?|GTIN|UPC|code[- ]barres)\s*[:=]?\s*(\d{8,14})\b/gi)].map(m => validProductBarcode(m[1] ?? "")).filter((v): v is string => !!v)))];
+    const rowCode = best && productRowCode(best.name);
+    if (rowCode && !barcodes.includes(rowCode)) barcodes.push(rowCode);
     if (!out.product_reference && barcodes.length === 1 && barcodes[0]) out.product_reference = barcodes[0];
+    if (!out.product_reference && !barcodes.length) {
+      const asins = [...new Set([...text.matchAll(/\bASIN\s*[:=#]?\s*(B[0O][A-Z0-9]{8})\b/gi)].map(m => m[1]?.toUpperCase()))];
+      if (asins.length === 1 && asins[0]) out.product_reference = asins[0];
+    }
   }
   if (best && candidates.some(c => c !== best && c.hit && best.hit && fold(c.name) !== fold(best.name) && !fold(c.name).includes(fold(best.name)) && !fold(best.name).includes(fold(c.name)))) {
     delete out.price;
@@ -503,7 +516,9 @@ export function parseReceiptItems(text: string): ScanFields[] {
     if (!Number.isFinite(price) || price <= 0 || price >= 1_000_000) continue;
     const key = fold(name).replace(/\s+/g, " ");
     if (items.has(key)) { ambiguous.add(key); continue; }
+    const code = productRowCode(name);
     items.set(key, {
+      ...(code ? { product_reference: code } : {}),
       name: shortenProductTitle(name), category, price: price.toFixed(2),
       ...(row.brand ? { brand: row.brand } : {}),
       ...(shared.store ? { store: shared.store } : {}),

@@ -21,6 +21,7 @@ import { itemCoverage, StatusBadge } from "@/components/HouseholdUi";
 import { WarrantyMarker } from "@/components/WarrantyMarker";
 import { OfficialSources, WarrantyInfo } from "@/components/WarrantyInfo";
 import { PhotoPicker, ItemThumbnail } from "@/components/ItemPhotos";
+import { scanPhotoIdentity } from "@/lib/product-photo";
 import { ProductPhotoSuggestion } from "@/components/ProductPhotoSuggestion";
 import { uploadItemPhotos } from "@/lib/item-photos";
 import { confirmCatalogPhotoPersistence } from "@/lib/product-photo.functions";
@@ -74,6 +75,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [photos, setPhotos] = useState<File[]>([]);
   const confirmPhoto = useServerFn(confirmCatalogPhotoPersistence);
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
+  const [photoIdentity, setPhotoIdentity] = useState(() => scanPhotoIdentity({}));
   const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [scanText, setScanText] = useState("");
   const [batch, setBatch] = useState<{ files: File[]; text: string; pending: ScanFields[]; total: number; index: number } | null>(null);
@@ -95,6 +97,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   };
   function applyScan(fields: ScanFields, files: File[], text: string) {
   setScanFiles(files);
+  setPhotoIdentity(scanPhotoIdentity(fields));
   setPhotos([]);
   setAlerts(ALERT_PRESETS.standard);
   setAlertMode("standard");
@@ -162,6 +165,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       setPhotos([]);
       setSavedItemId(null);
       setScanFiles([]);
+      setPhotoIdentity(scanPhotoIdentity({}));
       setScanText("");
       setReview(null);
       setCategory("Autre");
@@ -381,9 +385,9 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
                 </div>
               </fieldset>
               {!photos.length && !savedItemId && <ProductPhotoSuggestion
-                key={JSON.stringify([f.description.split("\n").find(line=>/^Référence produit : /i.test(line)) ?? "",f.brand,f.description.split("\n").find(line=>/^Modèle : /i.test(line)) ?? ""])}
-                reference={f.description.split("\n").find(line=>/^Référence produit : /i.test(line))?.replace(/^Référence produit : /i,"").trim() ?? ""}
-                brand={f.brand} model={f.description.split("\n").find(line=>/^Modèle : /i.test(line))?.replace(/^Modèle : /i,"").trim() ?? ""}
+                key={JSON.stringify([photoIdentity, f.brand, batch?.index, scanFiles.length])}
+                reference={photoIdentity.reference}
+                brand={f.brand} model={f.brand === photoIdentity.brand ? photoIdentity.model : ""}
                 localOnly={scanPhotosLocally} scanDerived={scanFiles.length>0} disabled={m.isPending}
                 onSelect={(file,source)=>{setPhotos(previous=>[...previous,file]);if(source)setF(previous=>({...previous,description:[previous.description,"Source photo : "+source].filter(Boolean).join("\n")}));}} />}
               <PhotoPicker files={photos} onChange={setPhotos} disabled={m.isPending} />

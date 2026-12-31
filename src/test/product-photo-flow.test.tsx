@@ -138,3 +138,24 @@ it("retains usable candidates when one preview fails, and keeps the absence mess
   view.rerender(ui("HA99"));
   expect(await screen.findByText(/Aucune photo suffisamment précise/)).toBeInTheDocument();
 });
+
+it("previews the verified reference without sending an ASIN or saving anything before confirmation",async()=>{
+  const selected=vi.fn();
+  const fetchImage=vi.fn().mockResolvedValue({ok:true,blob:async()=>new Blob(["x".repeat(150)],{type:"image/jpeg"})});
+  vi.stubGlobal("fetch",fetchImage);
+  render(<ProductPhotoSuggestion reference="" brand="Braun" model="AIO3565" localOnly={false} disabled={false} scanDerived onSelect={selected}/>);
+  expect(await screen.findByRole("img",{name:/AIO3565/})).toHaveAttribute("src",expect.stringContaining("Braun_AIO3565"));
+  expect(mocks.catalog).not.toHaveBeenCalled();
+  expect(selected).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Utiliser cette photo"}));
+  await waitFor(()=>expect(selected).toHaveBeenCalledOnce());
+  expect(selected.mock.calls[0]?.[1]).toContain("Braun — https://fr.braun.com/");
+});
+
+it("looks up the barcode automatically, leaving manual addition available on failure",async()=>{
+  mocks.catalog.mockRejectedValue(new Error("offline"));
+  render(<ProductPhotoSuggestion reference="4006381333931" brand="" model="" localOnly={false} disabled={false} scanDerived onSelect={vi.fn()}/>);
+  expect(await screen.findByText(/Aucune photo de catalogue/)).toBeInTheDocument();
+  expect(mocks.catalog).toHaveBeenCalledWith({data:{barcode:"4006381333931"}});
+  expect(screen.getByRole("button",{name:"Rechercher par code-barres"})).toBeEnabled();
+});

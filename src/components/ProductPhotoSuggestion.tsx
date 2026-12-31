@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { lookupProductPhoto, lookupModelPhoto, getWebPhotoAvailability, lookupWebProductPhoto, downloadVerifiedProductPhoto } from "@/lib/product-photo.functions";
-import { validProductBarcode, productModelQuery, type ProductPhotoMatch } from "@/lib/product-photo";
+import { verifiedModelPhoto, validProductBarcode, productModelQuery, type ProductPhotoMatch } from "@/lib/product-photo";
 import { BookCoverSuggestion } from "@/components/BookCoverSuggestion";
 import { isbnCoverUrl } from "@/lib/product-photo";
 import { Input } from "@/components/ui/input";
@@ -92,6 +92,8 @@ type Query = { barcode: string } | { brand:string;model:string };
 function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
   query: Query; disabled: boolean; onSelect: (file: File, source?: string) => void; webFallback?:{brand:string;model:string}|undefined;
 }) {
+  const verified = "brand" in query ? verifiedModelPhoto(query.brand, query.model) : undefined;
+  const source = verified ? verified.brand : "Open Products Facts";
   const lookup = useServerFn(lookupProductPhoto);
   const lookupModel = useServerFn(lookupModelPhoto);
   const relay = useServerFn(downloadVerifiedProductPhoto);
@@ -106,6 +108,11 @@ function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
     let active = true;
     setStatus("searching");
     setMatch(null);
+    if (verified) {
+      setMatch(verified);
+      setStatus("ready");
+      return () => { request.current?.abort(); };
+    }
     const timer = setTimeout(() => {
       const result = "barcode" in query ? lookupRef.current.lookup({data:{barcode:query.barcode}}) : lookupRef.current.lookupModel({data:{brand:query.brand,model:query.model}});
       void result.then(value => {
@@ -115,7 +122,7 @@ function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
       }).catch(() => { if (active) setStatus("error"); });
     }, 350);
     return () => { active = false; clearTimeout(timer); request.current?.abort(); };
-  }, [query]);
+  }, [query, verified]);
 
   async function attach() {
     if (!match || disabled || busy) return;
@@ -127,7 +134,7 @@ function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
     try {
       const file = await importProductPhoto([match.imageUrl],"photo-catalogue",relay,controller.signal);
       if (!file) throw new Error("image");
-      if (!controller.signal.aborted) onSelect(file, "Open Products Facts — " + match.sourceUrl);
+      if (!controller.signal.aborted) onSelect(file, source + " — " + match.sourceUrl);
     } catch { setMessage("Image indisponible : ajoutez une photo manuellement."); }
     finally { clearTimeout(timeout); setBusy(false); }
   }
@@ -136,7 +143,7 @@ function CatalogSuggestion({ query, disabled, onSelect, webFallback }: {
   return <section className="space-y-2 rounded-md border p-3">
     <CandidatePreview key={match.imageUrl} candidate={{imageUrl:match.imageUrl,thumbnailUrl:match.imageUrl,sourceUrl:match.sourceUrl,caption:match.name}} />
     <p className="text-sm">{match.name}{match.brand ? " — " + match.brand : ""}</p>
-    <p className="text-xs text-muted-foreground">Source : <a className="underline" href={match.sourceUrl} target="_blank" rel="noopener noreferrer">Open Products Facts</a>. Vérifiez qu’il s’agit du bon produit avant d’ajouter la photo.</p>
+    <p className="text-xs text-muted-foreground">Source : <a className="underline" href={match.sourceUrl} target="_blank" rel="noopener noreferrer">{source}</a>. Vérifiez qu’il s’agit du bon produit avant d’ajouter la photo.</p>
     <Button type="button" variant="outline" disabled={busy || disabled} onClick={() => void attach()}>{busy ? "Ajout…" : "Utiliser cette photo"}</Button>
     {message && <p role="status" className="text-xs">{message}</p>}
   </section>;
@@ -178,7 +185,8 @@ export function ProductPhotoSuggestion({reference,brand,model,localOnly,disabled
   }
   return <section className="space-y-2 rounded-md border p-3">
     <p className="text-sm font-medium">Recherche de photo en ligne</p>
-    <p className="text-xs text-muted-foreground">Seuls le code-barres ou la marque et le modèle sont transmis aux services de recherche de produit, jamais votre justificatif.</p>
+    <p className="text-xs text-muted-foreground">La recherche utilise le code-barres, l’ISBN ou la marque et le modèle. Votre justificatif reste privé.</p>
+    {search && ("isbn" in search ? <BookCoverSuggestion key={search.isbn} reference={search.isbn} disabled={disabled} onSelect={file=>onSelect(file,"Open Library — " + (isbnCoverUrl(search.isbn) ?? ""))}/> : <CatalogSuggestion key={JSON.stringify(search)} query={search} disabled={disabled} onSelect={onSelect} webFallback={webEnabled ? ("brand" in search ? search : productModelQuery(brand,model)) : undefined}/>)}
     <Input aria-label="Code-barres ou ISBN du produit" placeholder="Code-barres ou ISBN" value={code} disabled={disabled} onChange={e=>{setCode(e.target.value);setSearch(null);}} />
     <Button type="button" variant="outline" disabled={!codeValid || disabled} onClick={searchCode}>Rechercher par code-barres</Button>
     <div className="grid gap-2 sm:grid-cols-2">
@@ -186,6 +194,6 @@ export function ProductPhotoSuggestion({reference,brand,model,localOnly,disabled
       <Input aria-label="Modèle pour la recherche de photo" placeholder="Modèle exact" value={searchModel} disabled={disabled} onChange={e=>{setSearchModel(e.target.value);setSearch(null);}} />
     </div>
     <Button type="button" variant="outline" disabled={!modelValid || disabled} onClick={()=>setSearch({brand:searchBrand.trim(),model:searchModel.trim()})}>Rechercher par marque et modèle</Button>
-    {search && ("isbn" in search ? <BookCoverSuggestion key={search.isbn} reference={search.isbn} disabled={disabled} onSelect={file=>onSelect(file,"Open Library — " + (isbnCoverUrl(search.isbn) ?? ""))}/> : <CatalogSuggestion key={JSON.stringify(search)} query={search} disabled={disabled} onSelect={onSelect} webFallback={webEnabled ? ("brand" in search ? search : productModelQuery(brand,model)) : undefined}/>)}
+
   </section>;
 }

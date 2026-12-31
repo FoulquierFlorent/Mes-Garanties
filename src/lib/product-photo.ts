@@ -66,3 +66,46 @@ export function readModelPhotoMatch(raw:unknown,brand:string,model:string): Prod
   }
   return matches.size === 1 ? [...matches.values()][0] : undefined;
 }
+
+// Keep merchant identifiers local. They are not manufacturer model numbers.
+const verifiedModels = [
+  {
+    brand: "Braun", model: "AIO3565", asin: "B0DQWFPGX9",
+    name: "Tondeuse tout-en-un Series 3 AIO3565",
+    sourceUrl: "https://fr.braun.com/fr-fr/male-grooming/stylers-and-trimmers/all-in-one-trimmers/all-in-one-series-3-aio3565",
+    imageUrl: "https://images.ctfassets.net/ezxmov85cyn1/227s2dCqd8LSiZeTgJLDFv/841f39752457fddf810301a97a6d0108/Braun_AIO3565_EU_SecondaryImage05_111743294.jpeg",
+  },
+];
+
+export function verifiedModelPhoto(brand: string, model: string) {
+  return verifiedModels.find(p => normalizePhotoTerm(p.brand) === normalizePhotoTerm(brand)
+    && p.model === model.trim().toUpperCase());
+}
+
+type Identity = Partial<Record<"brand" | "model" | "product_reference" | "name" | "serial_number" |
+  "order_number" | "invoice_number" | "purchase_order_number", string>>;
+
+export function scanPhotoIdentity(fields: Identity) {
+  const clean = (s = "") => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const privateIds = [fields.serial_number, fields.order_number, fields.invoice_number, fields.purchase_order_number]
+    .map(clean).filter(Boolean);
+  const safe = (s: string) => !privateIds.includes(clean(s));
+  const ref = fields.product_reference?.trim() ?? "";
+  const reference = !/^0+$/.test(clean(ref)) && safe(ref) && (validProductBarcode(ref) || isbnCoverUrl(ref)) ? ref : "";
+  const brand = fields.brand?.trim() ?? "";
+  const explicit = fields.model?.trim() ?? "";
+  const asin = ref.toUpperCase().replace(/^BO/, "B0");
+  const known = safe(ref) && verifiedModels.find(p => p.asin === asin && normalizePhotoTerm(p.brand) === normalizePhotoTerm(brand));
+  const validModel = (s: string) => safe(s) && !/^(?:B[0O][A-Z0-9]{8}$|CMD|ORD|INV|FAC|SN[-_]|SERIAL)/i.test(s)
+    && !!productModelQuery(brand,s);
+  const modelToken = (s: string) => /^(?=[A-Z0-9-]{4,24}$)(?=.*\d.*\d)[A-Z]{1,6}-?\d[A-Z0-9-]*$/i.test(s) && validModel(s);
+  // Only a unique model-like token from the product title, never free-form OCR text.
+  const tokens = [...new Set((fields.name ?? "").split(/[\s,;()]+/).filter(modelToken))];
+  const inferred = tokens.length === 1 ? tokens[0] : undefined;
+  let model = "";
+  if (explicit) model = validModel(explicit) && (!known || clean(explicit) === known.model) ? explicit : "";
+  else if (known && !reference) model = tokens.every(t => clean(t) === known.model) ? known.model : "";
+  else if (inferred) model = inferred;
+  else if (!reference && !tokens.length && modelToken(ref)) model = ref;
+  return { reference, brand, model };
+}
