@@ -58,3 +58,18 @@ it("recovers a missing heading only when product prices reconcile", () => {
   expect(parseReceiptItems(damaged).map(item => item.name)).toEqual(["Poêle 20 cm", "BOUILLOIRE"]);
   expect(parseReceiptItems(damaged.replace("37.50", "37.51"))).toEqual([]);
 });
+
+it("requires both sale boundaries when scanning a missing quantity after a return", () => {
+  const faded = exchange.replace("Smyths", "Snyths").replace("1x 44,95", "x 44,95");
+  expect(parseReceipt(faded).price).toBeUndefined();
+  const bounded = faded.replace("Carte Bancaire", "Nombre de lignes 2\nCarte Bancaire");
+  expect(parseReceipt(bounded)).toMatchObject({ name: "Circuit de course", price: "44.95", store: "Smyths Toys" });
+  expect(parseReceipt(bounded.replace("x 44,95", "-1 x 44,95")).price).toBeUndefined();
+  expect(parseReceipt(bounded.replace("x 44,95", "x 44,85")).price).toBeUndefined();
+});
+
+it("rejects table separators as products and cleans OCR punctuation after dimensions", () => {
+  expect(parseReceipt("----Table des taxes----\nTVA 2.00").name).toBeUndefined();
+  expect(parseReceiptItems(basket.replace("20 CH", "20 CH rs"))[0]?.name).toBe("Poêle 20 cm");
+  expect(parseReceiptItems(basket.replace("20 CH", "20 CW ”"))[0]?.name).toBe("Poêle 20 cm");
+});

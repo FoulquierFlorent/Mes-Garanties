@@ -334,8 +334,9 @@ function productRowCode(name: string) {
 // A recognized layout with no safe rows must not fall through to the amount paid.
 function thermalItems(text: string): ScanFields[] | undefined {
   const normalized = fold(text);
-  const toyStore = /smyths\s+toys|smythstoys\./.test(normalized);
-  const exchange = toyStore && /retour de marchandise|motif\s*:\s*retour/.test(normalized);
+  const toyStore = /s[mnu]yths\s+toys|s[mn]ythstoys\b/.test(normalized);
+  const exchange = /retour de marchandise|motif\s*:\s*retour/.test(normalized)
+    && (toyStore || /\/\s*ean\s+\d{4,14}\b/.test(normalized));
   const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const start = lines.findIndex(s => /\btotal\s+ali[mn]ent/i.test(s));
   const end = lines.findIndex(s => /\btotal\s+non[- ]*ali[mn]ent/i.test(s));
@@ -353,14 +354,19 @@ function thermalItems(text: string): ScanFields[] | undefined {
   if (exchange) {
     // The order printed beside the returned item does not identify the new purchase.
     for (let i = 0; i < lines.length; i++) {
-      const code = lines[i]?.match(/^art\s*\.?\s*\/\s*ean\s+(\d{4,14})$/i)?.[1];
+      const code = lines[i]?.match(/^(?:art|firt)\s*\.?\s*\/\s*ean\s+(\d{4,14})$/i)?.[1];
       const name = lines[i + 1];
       if (!code || !name || !/\p{L}{3}/u.test(name) || /retour|motif|commande|total/i.test(name)) continue;
       const row = lines.slice(i + 2, i + 5).find(s => !/^\d+\s+piles?\b/i.test(s));
-      const amounts = row?.match(/^1\s*[x×]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[€A-Z*]*$/i);
+      // If OCR dropped the quantity, require a completed return above this
+      // item and the end-of-items marker below it, plus matching amounts.
+      const isolatedSale = lines.slice(Math.max(0, i - 3), i).some(s => /motif\s*:\s*retour/i.test(s))
+        && lines.slice(i + 3, i + 6).some(s => /^nombre de lignes/i.test(s));
+      if (!isolatedSale && !row?.startsWith("1")) continue;
+      const amounts = row?.match(/^1?\s*[x×]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[€A-Z*]*$/i);
       if (!amounts?.[1] || !amounts[2] || decimalAmount(amounts[1]) !== decimalAmount(amounts[2])) continue;
-      items.push({ name, store: "Smyths Toys", ...(purchase_date ? { purchase_date } : {}), price: decimalAmount(amounts[1]),
-        product_reference: code, category: inferProductCategory(name) ?? "Jeux" });
+      items.push({ name, ...(toyStore ? { store: "Smyths Toys" } : {}), ...(purchase_date ? { purchase_date } : {}), price: decimalAmount(amounts[1]),
+        product_reference: code, ...(toyStore ? { category: inferProductCategory(name) ?? "Jeux" } : {}) });
     }
     return items;
   }
@@ -380,7 +386,7 @@ function thermalItems(text: string): ScanFields[] | undefined {
     const row = line.match(rowPattern);
     if (!row?.[1] || !row[2] || /total|remise|reduction|retour|[-−]|\d\s*[x×]\s*\d/i.test(fold(row[1]))) return [];
     if (/[|¦]|\d+[.,]\d{2}/.test(row[1])) return [];
-    const name = row[1].replace(/^po[eê]le\s+(\d{2})\s*c[mhn]$/i, "Poêle $1 cm");
+    const name = row[1].replace(/^po[eê]le\s+(\d{2})\s*c(?:m|[hnw](?:\s+[A-Za-z]{1,2})?)(?:\s+[”’"']+)?$/i, "Poêle $1 cm");
     const price = decimalAmount(row[2]);
     cents += Math.round(Number(price) * 100);
     const category = inferProductCategory(name);
@@ -463,7 +469,7 @@ export function parseReceipt(text: string): ScanFields {
   const candidates = lines.map((line, index) => {
     const name = cleanLine(line);
     const n = fold(name);
-    if (!isReceiptProductName(name) || STORES.some(s => n === fold(s))) return null;
+    if (/^[-_]{3,}|[-_]{3,}$/.test(name) || !isReceiptProductName(name) || STORES.some(s => n === fold(s))) return null;
     const inferred = inferProductCategory(name);
     const hit = inferred ?? CATEGORY_HINTS.find(([, keys]) => keys.some(k => n.includes(k)))?.[0];
     const brand = BRANDS.find(b => new RegExp("(?:^|[^a-z0-9])" + fold(b).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:$|[^a-z0-9])").test(n));
@@ -609,7 +615,7 @@ export function receiptReadScore(text: string, confidence: number) {
 }
 
 /** Locally flatten uneven lighting on thermal paper. The original attachment is never changed. */
-async function contrastReceipt(file: Blob, alternate = false) {
+async function contrastReceipt(file: Blob, alternate = false, inverted = false) {
   const url = URL.createObjectURL(file);
   const image = new Image();
   const canvas = document.createElement("canvas");
@@ -638,11 +644,19 @@ async function contrastReceipt(file: Blob, alternate = false) {
     const offset = strip ? span * (left + 1) / 128 : 0;
     const w = strip ? span * (right - left - 2) / 128 : span;
     const h = rotate ? image.width : image.height;
-    const scale = Math.min(alternate ? 3 : 2, (alternate ? 1850 : 3000) / Math.max(w, h), Math.sqrt(3200000 / (w * h)));
+    // Keep characters readable without letting full-resolution camera images exhaust mobile memory.
+    const longest = Math.max(w, h);
+    const target = strip && longest > 3000 ? (alternate ? 1850 : 2750)
+      : alternate ? (longest < 1100 ? 1850 : 2750) : 3000;
+    const scale = Math.min(alternate ? 3 : 2, target / longest, Math.sqrt(3200000 / (w * h)));
     const width = canvas.width = Math.max(1, Math.round(w * scale));
     const height = canvas.height = Math.max(1, Math.round(h * scale));
     ctx.fillStyle = "white";
     ctx.fillRect(0, 0, width, height);
+    if (inverted) {
+      ctx.translate(width, height);
+      ctx.scale(-1, -1);
+    }
     if (rotate) {
       ctx.translate(0, height);
       ctx.rotate(-Math.PI / 2);
@@ -708,8 +722,11 @@ export async function readReceiptText(file: File | Blob, onProgress?: (percent: 
     if (!enhanced || (fields.name && fields.price && fields.purchase_date && (first?.confidence ?? 0) >= 65)
         || parseReceiptItems(text).length > 1) return text;
     retry = true;
-    // Keep the paper upright on retry instead of comparing it with a sideways full photo.
-    const alternate = preparedFirst ? await contrastReceipt(file, true).catch(() => null) : enhanced;
+    // A long paper strip gives us an axis, but the heading can be at either end.
+    // Retry in the opposite direction only when no upright anchors survived.
+    const flip = preparedFirst && !fields.purchase_date && !(fields.name && fields.price) &&
+      !/\b(?:total|tva|carte|montant|facture|prix|ticket|vente|retour|magasin|article|description|merci|bancaire)\b/i.test(text);
+    const alternate = preparedFirst ? await contrastReceipt(file, true, flip).catch(() => null) : enhanced;
     const second = await recognize(!!alternate, alternate).catch(() => null);
     return second && receiptReadScore(second.text, second.confidence) > receiptReadScore(text, first?.confidence ?? 0)
       ? second.text : text;
