@@ -3,7 +3,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { RightBanner } from "@/components/RightBanner";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { buildInventoryCsv } from "@/lib/inventory-csv";
 import { saveOrShareBlob } from "@/lib/authenticated-download";
 import { QUICK_FILTERS, applyQuickFilter, protectedValue, sortByDeadline, type QuickFilter } from "@/lib/deadlines";
@@ -75,6 +75,7 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
   const [photos, setPhotos] = useState<File[]>([]);
   const confirmPhoto = useServerFn(confirmCatalogPhotoPersistence);
   const [savedItemId, setSavedItemId] = useState<string | null>(null);
+  const submissionLock = useRef(false);
   const [photoIdentity, setPhotoIdentity] = useState(() => scanPhotoIdentity({}));
   const [scanPending, setScanPending] = useState(false);
   const [scanFiles, setScanFiles] = useState<File[]>([]);
@@ -227,25 +228,43 @@ function AddItem({ householdId, scanPhotosLocally, blocked = false }: { househol
       return { attachmentWarning };
     },
     onSuccess: ({ attachmentWarning }) => {
-      qc.invalidateQueries({ queryKey: ["items"] });
-      qc.invalidateQueries({ queryKey: ["item-thumbnail"] });
-      qc.invalidateQueries({ queryKey: ["item-photos"] });
-      if (advanceBatch()) { if (!attachmentWarning) toast.success("Objet ajouté. Vérifiez le suivant."); return; }
-      resetDraft();
-      setOpen(false);
-      if (!attachmentWarning) toast.success("Objet ajouté");
+      try {
+        qc.invalidateQueries({ queryKey: ["items"] });
+        qc.invalidateQueries({ queryKey: ["item-thumbnail"] });
+        qc.invalidateQueries({ queryKey: ["item-photos"] });
+        if (advanceBatch()) { if (!attachmentWarning) toast.success("Objet ajouté. Vérifiez le suivant."); return; }
+        resetDraft();
+        setOpen(false);
+        if (!attachmentWarning) toast.success("Objet ajouté");
+      } finally {
+        submissionLock.current = false;
+      }
     },
     onError: (error) => {
-      qc.invalidateQueries({ queryKey: ["items"] });
-      if (error.message === "receipt_upload_failed") { setDetailsOpen(true); toast.error("Objet enregistré, mais justificatif non joint. Réessayez l’envoi ou ajoutez-le depuis la fiche."); } else if (error.message === "receipt_fields_required") { toast.error("Renseignez le nom de l’objet et la date d’achat avant de l’enregistrer."); } else if (error.message === "item_name_too_long") { toast.error("Le nom doit contenir au maximum 50 caractères."); } else if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
+      try {
+        qc.invalidateQueries({ queryKey: ["items"] });
+        if (error.message === "receipt_upload_failed") { setDetailsOpen(true); toast.error("Objet enregistré, mais justificatif non joint. Réessayez l’envoi ou ajoutez-le depuis la fiche."); } else if (error.message === "receipt_fields_required") { toast.error("Renseignez le nom de l’objet et la date d’achat avant de l’enregistrer."); } else if (error.message === "item_name_too_long") { toast.error("Le nom doit contenir au maximum 50 caractères."); } else if (error.message === "photos") { setDetailsOpen(true); toast.error("Objet enregistré, mais certaines photos ont échoué. Réessayez l’envoi ou fermez pour les ajouter plus tard."); } else { toast.error(error.message.includes("free_plan_limit") ? `L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets. Passez à Solo ou Famille pour en ajouter d’autres.` : "Impossible d'ajouter l'objet"); }
+      } finally {
+        submissionLock.current = false;
+      }
     },
   });
+  function submitItem() {
+    if (submissionLock.current) return;
+    submissionLock.current = true;
+    try {
+      m.mutate();
+    } catch (error) {
+      submissionLock.current = false;
+      throw error;
+    }
+  }
   return (
     <Dialog open={open} onOpenChange={(next) => { if (m.isPending) return; if (!next) resetDraft(); setOpen(next); }}>
       {blocked ? <Button onClick={() => toast.error(`L’offre Gratuit est limitée à ${FREE_ITEM_LIMIT} objets.`, { action: { label: "Voir les offres", onClick: () => { window.location.href = "/tarifs"; } } })}><Plus className="h-4 w-4" />Ajouter un objet</Button> : <DialogTrigger asChild><Button><Plus className="h-4 w-4" />Ajouter un objet</Button></DialogTrigger>}
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Nouvel objet</DialogTitle></DialogHeader>
-        <form className="min-w-0 space-y-4" onSubmit={(e) => { e.preventDefault(); if (!scanPending) m.mutate(); }}>
+        <form className="min-w-0 space-y-4" onSubmit={(e) => { e.preventDefault(); if (!scanPending) submitItem(); }}>
           <div role="tablist" aria-label="Mode d’ajout" className="grid grid-cols-2 rounded-lg bg-muted p-1 text-sm">
             {(["scan", "manuel"] as const).map((k) => (
               <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`h-10 rounded-md transition-colors ${mode === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>{k === "scan" ? "Ajout intelligent" : "Ajout manuel"}</button>
