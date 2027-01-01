@@ -400,8 +400,7 @@ function thermalItems(text: string, corroboration?: string): ScanFields[] | unde
       ...(category ? { category } : {}) });
   }
   if (cents === Math.round(Number(decimalAmount(subtotal)) * 100)) return items;
-  // With a damaged subtotal do not prefill a price. Only propose names
-  // independently recognized on both reads, leaving manual price confirmation.
+  // Require independent corroboration before suggesting anything on a mismatch.
   if (!corroboration || start < 0 || items.length < 2) return [];
   const other = corroboration.split(/\r?\n/).map(s => s.trim().match(rowPattern));
   if (!lines.slice(from, end).every(line => {
@@ -409,6 +408,36 @@ function thermalItems(text: string, corroboration?: string): ScanFields[] | unde
     return row?.[1] && row[2] && inferProductCategory(row[1]) &&
       other.some(r => r?.[1] && r[2] && fold(r[1]) === fold(row[1]!) && decimalAmount(r[2]) === decimalAmount(row[2]!));
   })) return [];
+  // Recover explicit prices only from two separate, unambiguous OCR passes.
+  // Never treat repeated rows in a single input as a second reading.
+  const signature = (input: string) => {
+    const rows = input.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const starts = rows.flatMap((s, i) => /\btotal\s+ali[mn]ent/i.test(s) ? [i] : []);
+    const ends = rows.flatMap((s, i) => /\btotal\s+non[- ]*ali[mn]ent/i.test(s) ? [i] : []);
+    const a = starts[0], b = ends[0];
+    if (starts.length !== 1 || ends.length !== 1 || a === undefined || b === undefined
+        || b - a !== items.length + 1) return;
+    if (rows.some(s => /\b(remise|reduction|retour|remboursement|avoir|discount|coupon|promo)\b|(?:^|\s)[−-]\s*\d/.test(fold(s)))) return;
+    const sum = rows[b]?.match(/(\d+[.,]\d{2})\s*€?$/)?.[1];
+    if (!sum || !(Number(decimalAmount(sum)) > 0)) return;
+    const names = new Set<string>(), prices = new Set<string>();
+    const pairs: string[][] = [];
+    for (const line of rows.slice(a + 1, b)) {
+      const match = line.match(/^(?:\d°?\s+)?(\p{L}.*?)\s+(\d+[.,]\d{2})\s*€?$/u);
+      if (!match?.[1] || !match[2]) return;
+      const name = fold(match[1]).replace(/\s+/g, " ");
+      const price = decimalAmount(match[2]);
+      if (!/\d/.test(name) || /total|[|¦%]|\d+[.,]\d{2}|\d\s*[x×]\s*\d|\b(qte|quantite|lot de)\b/.test(name)
+          || !isReceiptProductName(name) || names.has(name) || prices.has(price)
+          || !(Number(price) > Number(decimalAmount(sum)) && Number(price) < 1_000_000)) return;
+      names.add(name);
+      prices.add(price);
+      pairs.push([name, price]);
+    }
+    return JSON.stringify(pairs);
+  };
+  const primary = signature(text);
+  if (primary && primary === signature(corroboration)) return items;
   return items.map(({ price: _ignored, ...item }) => item);
 }
 
